@@ -223,6 +223,21 @@ describe('allowUnresolved (§8.2)', () => {
     }
   }
 
+  it('J7: the error is NotResolvedError, a ConfigError and not a ResolveError (as py.hocon; E12 decision 12)', async () => {
+    const index = await import('../src/index.js')
+    expect(index.NotResolvedError).toBe(NotResolvedError)
+    let err: unknown
+    try {
+      deferred('a = ${U}\na = {x = ${?unset}}\nc = ${a}\nb = ${?c.x}').resolve(PARTIAL)
+    } catch (e) {
+      err = e
+    }
+    expect(err).toBeInstanceOf(NotResolvedError)
+    expect(err).toBeInstanceOf(index.ConfigError)
+    expect(err).not.toBeInstanceOf(ResolveError)
+    expect((err as Error).name).toBe('NotResolvedError')
+  })
+
   it('J7: a kept stack whose top is not an object is not an object; the environment answers', () => {
     const cfg = parseStringWithOptions('a = {x = 1}\na = ${U}\nc = ${a}\nb = ${?c.x}', {
       resolveSubstitutions: false,
