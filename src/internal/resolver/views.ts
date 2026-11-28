@@ -79,6 +79,9 @@ type Mapping = {
   readonly pair: string
 }
 
+// A view key joins its pairs with ';' and a pair is `mappingKey:substituteId`.
+// It stays unambiguous because ids are digits only and `pathKey` is JSON, whose
+// quoting delimits every path segment; keep both if either changes.
 function mappingKey(slot: Slot): string {
   if (slot.synth) return `p${pathKey(slot.path)}#${slot.content()}`
   return `s${slot.origin.id}`

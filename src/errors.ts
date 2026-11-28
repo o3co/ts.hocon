@@ -73,8 +73,12 @@ export class ConfigError extends Error {
  *  parent) contains an unresolved substitution placeholder. E12 decision 12.
  *  Use `instanceof NotResolvedError` to detect; also passes `instanceof ConfigError`. */
 export class NotResolvedError extends ConfigError {
-  constructor(path: string) {
-    super(`value at path "${path}" is not resolved (call resolve() first)`, path)
+  /**
+   * @param detail Why the value is not resolved. Defaults to the getter
+   *   case: the Config has not been resolved yet.
+   */
+  constructor(path: string, detail = 'call resolve() first') {
+    super(`value at path "${path}" is not resolved (${detail})`, path)
     this.name = 'NotResolvedError'
   }
 }

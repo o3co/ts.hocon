@@ -17,6 +17,10 @@
 import { describe, expect, it } from 'vitest'
 import { NotResolvedError, ResolveError } from '../src/errors.js'
 import { fromMap, parse, parseStringWithOptions } from '../src/index.js'
+import { tokenize } from '../src/internal/lexer/lexer.js'
+import { parseTokens } from '../src/internal/parser/parser.js'
+import { buildTree } from '../src/internal/resolver/resolver.js'
+import { SubstitutionResolver } from '../src/internal/resolver/substitution-resolver.js'
 
 const ERR = 'ERR'
 
@@ -217,5 +221,28 @@ describe('§10.2 shapes that must not nest the call stack', () => {
     const src =
       'app = ${?overrides}\napp { opts { flags = [], flags += a } }\napp { opts { flags += b, flags += c } }\n'
     expect(parse(src, { env: {} }).toObject()).toEqual({ app: { opts: { flags: ['a', 'b', 'c'] } } })
+  })
+})
+
+// §10.3 arming and region, counted on the resolver itself (the lookups and the
+// weight counted while armed). Values are the reference model's.
+describe('§10.3 arming and region (counts)', () => {
+  const counts = (src: string) => {
+    const opts = { env: {}, baseDir: undefined, readFileSync: (): string => { throw new Error('no files') } }
+    const r = new SubstitutionResolver(buildTree(parseTokens(tokenize(src)), opts), opts)
+    r.resolve()
+    return [r.limits.lookupCount, r.limits.weightCount]
+  }
+  it('a break by reaching EMPTY (case b) arms: the rest of the frame is counted', () => {
+    // `${?a}` in b reaches a's EMPTY below `${?b}`: a re-entry caught by an
+    // optional, so the region runs until the outer `${?b}` finishes, and the
+    // `${?c}` lookup and the join inside it are counted.
+    expect(counts('a : ${?b}\na : {k : 1}\nb = ${?a} ${?c}\nc = 1\n')).toEqual([1, 4])
+  })
+  it('a self re-entry arms nothing', () => {
+    expect(counts('x = ${?x}\nb = ${?c}\nc = 1\n')).toEqual([0, 0])
+  })
+  it('the region ends with the outermost frame', () => {
+    expect(counts('p = ${?q}\nq = ${?p}\nz = ${?c}\nc = 1\n')).toEqual([0, 0])
   })
 })

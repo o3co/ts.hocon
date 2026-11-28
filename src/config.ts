@@ -1,7 +1,8 @@
 import { coerceBoolean, coerceNumber, readBytes, readDuration, readPeriod } from './coerce.js'
 import type { ByteUnit, DurationUnit, Period } from './coerce.js'
-import { ConfigError, NotResolvedError } from './errors.js'
-import { ResolveError } from './errors.js'
+import { ConfigError, NotResolvedError, ResolveError } from './errors.js'
+// Referenced by {@link} in the resolve() docs.
+import type { ResolutionLimitError } from './errors.js'
 import { guardStackDepth } from './internal/depth.js'
 import {
   type Tree,
@@ -85,7 +86,10 @@ export class Config {
       resolveOpts: InternalResolveOptions
     }
   ): Config {
-    return new Config(partialRoot(tree), {
+    // The pending view is built once, here, and the partial root from it.
+    const pending = pendingView(tree)
+    return new Config(stripPlaceholders(pending).stripped, {
+      pending,
       resolved: opts.resolved,
       parseBaseDir: opts.parseBaseDir,
       originDescription: opts.originDescription,
@@ -369,6 +373,14 @@ export class Config {
    * are suppressed (hermetic resolution).
    *
    * E12 decision 3.
+   *
+   * @throws {@link ResolveError} on an unresolvable or circular substitution
+   *   (a cycle aborts even under `allowUnresolved`), or a
+   *   {@link ResolutionLimitError} past a limit after a cycle break.
+   * @throws {@link NotResolvedError} under `allowUnresolved`, when a lookup
+   *   reaches a value kept unresolved that may still hold or hide its key
+   *   (xx.hocon resolution-model §8.2, J7). It aborts the resolve; no optional
+   *   substitution catches it.
    */
   resolve(opts: import('./parse.js').ResolveOptions = {}): Config {
     if (this._resolved) {
@@ -428,6 +440,9 @@ export class Config {
    * equivalent resolved Config, source keys not included).
    *
    * E12 decisions 9, 10.
+   *
+   * @throws The errors of {@link resolve}, and {@link NotResolvedError} when
+   *   `source` is not resolved.
    */
   resolveWith(source: Config, opts: import('./parse.js').ResolveOptions = {}): Config {
     if (!source.isResolved()) {

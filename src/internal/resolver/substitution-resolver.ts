@@ -330,7 +330,10 @@ export class SubstitutionResolver {
       for (let i = 0; i < v.stack.length; i++) {
         const layer = v.stack[i]!
         if (!(layer instanceof Obj)) {
-          if (layer instanceof Unresolved && i > 0) throw new NotResolvedError(pathToKey(path))
+          if (layer instanceof Unresolved && i > 0) throw new NotResolvedError(
+            pathToKey(path),
+            'allowUnresolved: a kept unresolved value below it may hold or hide it',
+          )
           break // J1: a resolved non-object ends the objects
         }
         const f = layer.getField(key)
