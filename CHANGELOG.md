@@ -75,6 +75,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     orders, and never reads an environment variable `a.x.y`.
   - A cycle of optionals written twice resolves as in Lightbend
     (`a = ${?b}x` / `b = ${?a}y`, twice, now gives Lightbend's value).
+  - A lookup that a substituted object's rewrite repeats is a cycle, as in
+    Lightbend, instead of recursing without end: `x = ${?d.k}`,
+    `d = {k = ${?d.k} [1]} ${?a}`, `d.k = [${?c}]`, `d = ${?d}` gives
+    `{d: {k: []}, x: []}` in both line orders (resolution-model round 3).
   - `withFallback` keeps the receiver's keys first at every merged level
     (E12, `dr31` / `dr32`, which were known gaps).
   - A resolved Config merged again (`withFallback`, `resolveWith`) behaves as
