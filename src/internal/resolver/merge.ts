@@ -15,6 +15,7 @@
  */
 
 import { ResolveError } from '../../errors.js'
+import { Substituted } from './substituted.js'
 import {
   Concat,
   Lst,
@@ -208,6 +209,14 @@ export class Overlay extends Obj {
       const o = todo.pop()!
       if (done.has(o)) continue
       done.add(o)
+      // A §5.5 substituted object has its base's keys in its base's order, so
+      // it is walked through, not materialized: a chain of overlays under
+      // substituted wrappers (selfcat, `a = ${a} {k = i}` N times) would
+      // otherwise build every wrapper's field map, O(N³) instead of O(N²).
+      if (o instanceof Substituted) {
+        todo.push(o.base)
+        continue
+      }
       // An overlay whose fields are built already gives the same keys, in the
       // same order, as walking its layers again (only the cost differs).
       if (o instanceof Overlay && o._fields === undefined) {

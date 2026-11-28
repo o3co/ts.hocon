@@ -113,6 +113,16 @@ export class Limits {
   private depth = 0 // active substitution frames (§6.1 step 3)
   private lookups = 0
   private weight = 0
+
+  /** The lookups counted while armed so far (diagnostics and probes). */
+  get lookupCount(): number {
+    return this.lookups
+  }
+
+  /** The weight counted while armed so far (diagnostics and probes). */
+  get weightCount(): number {
+    return this.weight
+  }
   // Written-out weight per resolved value instance, saturated just above B
   // (each instance is weighed once).
   private readonly weights = new Map<Val, number>()

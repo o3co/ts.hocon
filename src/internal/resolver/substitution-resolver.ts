@@ -81,8 +81,8 @@ export class SubstitutionResolver {
   private readonly substituted = new Map<string, Substituted>()
   // §6.1: the active (Subst, View) pairs.
   private readonly active = new Set<string>()
-  // §10.3: the limits after a cycle break.
-  private readonly limits: Limits
+  /** §10.3: the limits after a cycle break (read by the limit probes). */
+  readonly limits: Limits
   private readonly useEnv: boolean
   private readonly allowUnresolved: boolean
 
