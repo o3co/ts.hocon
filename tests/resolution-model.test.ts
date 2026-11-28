@@ -238,6 +238,32 @@ describe('allowUnresolved (§8.2)', () => {
     expect((err as Error).name).toBe('NotResolvedError')
   })
 
+  // The error names the whole requested path, also when the kept value
+  // blocks an earlier segment (Lightbend, dr48: "c.x.y has not been resolved").
+  for (const [name, top, reader, path] of [
+    ['an intermediate segment', 'a = {x = {m = 1}}', 'b = ${?c.x.m}', 'c.x.m'],
+    ['the last segment', 'a = {x = ${?unset}}', 'b = ${?c.x}', 'c.x'],
+    ['a deeper path', 'a = {x = {m = {n = 1}}}', 'b = ${?c.x.m.n}', 'c.x.m.n'],
+  ] as const) {
+    for (const readerFirst of [false, true]) {
+      it(`J7 error path: blocked at ${name} reports ${path} (${readerFirst ? 'reader first' : 'reader last'})`, () => {
+        const body = `a = \${U}\n${top}\nc = \${a}`
+        const src = readerFirst ? `${reader}\n${body}` : `${body}\n${reader}`
+        let err: unknown
+        try {
+          deferred(src).resolve(PARTIAL)
+        } catch (e) {
+          err = e
+        }
+        expect(err).toBeInstanceOf(NotResolvedError)
+        expect((err as NotResolvedError).path).toBe(path)
+        expect((err as Error).message).toBe(
+          `value at path "${path}" is not resolved (allowUnresolved: a kept unresolved value on its path may hold or hide it)`,
+        )
+      })
+    }
+  }
+
   it('J7: a kept stack whose top is not an object is not an object; the environment answers', () => {
     const cfg = parseStringWithOptions('a = {x = 1}\na = ${U}\nc = ${a}\nb = ${?c.x}', {
       resolveSubstitutions: false,

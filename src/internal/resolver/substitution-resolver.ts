@@ -337,16 +337,18 @@ export class SubstitutionResolver {
    * [LB 1.4.10 ConfigDelayedMergeObject.attemptPeekWithPartialResolve]. A
    * stack whose top entry is not an object is not an object: not found.
    */
-  private static child(v: Val, key: string, path: Path): Slot | undefined {
+  private static child(v: Val, key: string, path: Path, requested: Path): Slot | undefined {
     if (v instanceof Obj) return v.getField(key)
     if (v instanceof Partial) {
       let st: Stack | undefined
       for (let i = 0; i < v.stack.length; i++) {
         const layer = v.stack[i]!
         if (!(layer instanceof Obj)) {
+          // The error names the whole path the lookup asked for, also when
+          // the kept value blocks an earlier segment (as Lightbend does).
           if (layer instanceof Unresolved && i > 0) throw new NotResolvedError(
-            pathToKey(path),
-            'allowUnresolved: a kept unresolved value below it may hold or hide it',
+            pathToKey(requested),
+            'allowUnresolved: a kept unresolved value on its path may hold or hide it',
           )
           break // J1: a resolved non-object ends the objects
         }
@@ -393,7 +395,7 @@ export class SubstitutionResolver {
         }
       }
       if (v instanceof Missing) return { slot: undefined, reachedEmpty: false }
-      const nxt = SubstitutionResolver.child(v, path[j + 1]!, [...slot.path, path[j + 1]!])
+      const nxt = SubstitutionResolver.child(v, path[j + 1]!, [...slot.path, path[j + 1]!], path)
       if (nxt === undefined) return { slot: undefined, reachedEmpty: false }
       slot = nxt
     }
