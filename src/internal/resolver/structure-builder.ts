@@ -14,7 +14,7 @@
 
 import { ParseError, ResolveError } from '../../errors.js'
 import type { AstField, AstNode, IncludeQualifier } from '../parser/ast.js'
-import { consolidate, fallback, mergeIncluded } from './merge.js'
+import { consolidate, fallbackInto, mergeIncluded } from './merge.js'
 import { Concat, Lst, Obj, type Path, Scalar, Slot, Subst, type Val, isResolved } from './values.js'
 
 type AstObject = Extract<AstNode, { kind: 'object' }>
@@ -160,7 +160,7 @@ function put(obj: Obj, keys: readonly string[], v: Val, path: Path): void {
     v = new Obj(new Map([[keys[j]!, new Slot(keys[j]!, [v], [...path, ...keys.slice(0, j + 1)])]]), false, false)
   }
   const existing = obj.fields.get(k)
-  if (existing !== undefined) existing.stack = fallback([v], existing.stack, false)
+  if (existing !== undefined) fallbackInto(existing, [v])
   else obj.fields.set(k, new Slot(k, [v], [...path, k]))
 }
 

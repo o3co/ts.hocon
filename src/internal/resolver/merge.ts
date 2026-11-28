@@ -71,6 +71,35 @@ export function fallback(
   return [t, ...existing] // F7
 }
 
+/**
+ * `slot.stack := fallback(top, slot.stack)` at parse time (§2.2), without
+ * copying the slot's stack when the rule puts `top` above it (F3, F4, F6 with
+ * an unresolved object, F7): a key assigned N times builds in O(N) (§10.2).
+ * The rules are {@link fallback}'s; they read only the existing top entry and
+ * the number of entries.
+ */
+export function fallbackInto(slot: Slot, top: Stack): void {
+  if (stackIgnoresFallbacks(top)) {
+    slot.stack = top // F2
+    return
+  }
+  if (top.length > 1 || slot.depth > 1 || isPending(slot.top)) {
+    slot.pushTops(top) // F3 / F4
+    return
+  }
+  const t = top[0]!
+  const e = slot.top
+  if (t instanceof Obj && e instanceof Obj) {
+    slot.stack = [mergeObj(t, e, false)] // F5
+    return
+  }
+  if (t instanceof Obj && isResolved(t)) {
+    slot.stack = [flagged(t)] // F6
+    return
+  }
+  slot.pushTops(top) // F6 (unresolved object) / F7
+}
+
 /** `t` with the flag set (F6). */
 function flagged(t: Obj): Obj {
   if (t instanceof Overlay) return new Overlay([...t.layers], true)
@@ -299,7 +328,7 @@ export class Overlay extends Obj {
 export function mergeIncluded(obj: Obj, included: Obj, path: Path): void {
   for (const [k, s] of included.fields) {
     const existing = obj.fields.get(k)
-    if (existing !== undefined) existing.stack = fallback(s.stack, existing.stack, false)
+    if (existing !== undefined) fallbackInto(existing, s.stack)
     else obj.fields.set(k, new Slot(k, s.stack, [...path, k]))
   }
 }

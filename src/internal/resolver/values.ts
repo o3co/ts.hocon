@@ -78,15 +78,59 @@ export class Slot {
   readonly id = newId()
   readonly origin: Slot
   private _content: string | undefined
+  private _stack: Stack
+  // Entries put on top while building, oldest first (§10.2: a parse-time
+  // append never copies the stack). They join `_stack` when it is read.
+  private _tops: Val[] | undefined
 
   constructor(
     readonly key: string,
-    public stack: Stack,
+    stack: Stack,
     readonly path: Path,
     readonly synth = false,
     origin?: Slot,
   ) {
+    this._stack = stack
     this.origin = origin ?? this
+  }
+
+  /** The stack, top first. */
+  get stack(): Stack {
+    const tops = this._tops
+    if (tops !== undefined) {
+      const st: Stack = []
+      for (let i = tops.length - 1; i >= 0; i--) st.push(tops[i]!)
+      for (const x of this._stack) st.push(x)
+      this._stack = st
+      this._tops = undefined
+    }
+    return this._stack
+  }
+
+  set stack(st: Stack) {
+    this._stack = st
+    this._tops = undefined
+  }
+
+  /** The top entry, without joining pending tops (the builder's fallback). */
+  get top(): Val {
+    const tops = this._tops
+    return tops !== undefined ? tops[tops.length - 1]! : this._stack[0]!
+  }
+
+  /** The number of entries, without joining pending tops. */
+  get depth(): number {
+    return this._stack.length + (this._tops?.length ?? 0)
+  }
+
+  /**
+   * Put `entries` (top first) on top of the stack, while building. Never
+   * mutates an array the slot shares: the pending tops join into a new array
+   * when the stack is next read.
+   */
+  pushTops(entries: Stack): void {
+    const tops = (this._tops ??= [])
+    for (let i = entries.length - 1; i >= 0; i--) tops.push(entries[i]!)
   }
 
   /**
