@@ -6,6 +6,7 @@ import * as nodeModule from 'node:module'
 import * as nodePath from 'node:path'
 import * as nodeUrl from 'node:url'
 import { PackageLookupError, ParseError, ResolveError } from '../../errors.js'
+import type { HoconValue } from '../../value.js'
 import type { AstNode } from '../parser/ast.js'
 import { tokenize } from '../lexer/lexer.js'
 import { parseTokens } from '../parser/parser.js'
@@ -446,8 +447,8 @@ export class IncludeLoader {
     }
 
     if (candidate.endsWith('.properties')) {
-      const props = propertiesToHoconValue(content)
-      return props.kind === 'object' ? treeFromHocon(props) : new Obj()
+      // A .properties file is always an object.
+      return treeFromHocon(propertiesToHoconValue(content) as HoconValue & { kind: 'object' })
     }
 
     const tokens = tokenize(content)
@@ -484,8 +485,8 @@ export class IncludeLoader {
     }
 
     if (candidate.endsWith('.properties')) {
-      const props = propertiesToHoconValue(content)
-      return props.kind === 'object' ? treeFromHocon(props) : new Obj()
+      // A .properties file is always an object.
+      return treeFromHocon(propertiesToHoconValue(content) as HoconValue & { kind: 'object' })
     }
 
     const tokens = tokenize(content)

@@ -362,12 +362,12 @@ export class SubstitutionResolver {
   private find(path: Path, view: View, s: Subst): { slot: Slot | undefined; reachedEmpty: boolean } {
     let slot = this.root.getField(path[0]!)
     if (slot === undefined) return { slot: undefined, reachedEmpty: false }
-    for (let j = 0; j < path.length; j++) {
+    for (let j = 0; ; j++) {
       const st = this.stackOf(slot, view)
       if (st instanceof Empty) {
         // §4.4 own-path exception: the slot's own reference, written in the
         // bottom entry, is simply not found.
-        if (samePath(s.path, slot.path) && st.owned.has(s)) return { slot: undefined, reachedEmpty: false }
+        if (st.owned.has(s) && pathKey(s.path) === pathKey(slot.path)) return { slot: undefined, reachedEmpty: false }
         return { slot: undefined, reachedEmpty: true }
       }
       if (j === path.length - 1) return { slot, reachedEmpty: false }
@@ -378,7 +378,6 @@ export class SubstitutionResolver {
       if (nxt === undefined) return { slot: undefined, reachedEmpty: false }
       slot = nxt
     }
-    return { slot, reachedEmpty: false }
   }
 
   // ---------------------------------------------------------- §6 substitutions
@@ -556,11 +555,5 @@ function shadowed(merged: Stack, e: Val): boolean {
     const s = top.getField(k)
     if (s === undefined || !stackIgnoresFallbacks(s.stack)) return false
   }
-  return true
-}
-
-function samePath(a: Path, b: Path): boolean {
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
   return true
 }

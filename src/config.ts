@@ -458,7 +458,8 @@ export class Config {
       })
     }
 
-    const receiverTree = this._resObjRoot ?? treeFromValue(this.root)
+    // An unresolved Config always holds its tree.
+    const receiverTree = this._resObjRoot!
     const srcTree = treeFromValue(source.root)
 
     const resolveOpts: InternalResolveOptions = {

@@ -6,7 +6,7 @@
  * the deferred API around resolved trees.
  */
 import { describe, expect, it } from 'vitest'
-import { ParseError, ResolutionLimitError, ResolveError } from '../src/errors.js'
+import { NotResolvedError, ParseError, ResolutionLimitError, ResolveError } from '../src/errors.js'
 import { fromMap, parse, parseStringWithOptions } from '../src/index.js'
 import { tokenize } from '../src/internal/lexer/lexer.js'
 import { parseTokens } from '../src/internal/parser/parser.js'
@@ -123,6 +123,40 @@ describe('§10.2 lazy objects', () => {
     const replaced = new Patch(obj({ c: [flagged] }), 'c', new Slot('c', [scalar('2')], ['c']))
     expect(replaced.carries()).toBe(false)
   })
+  it('answers are cached, and keys unresolved in several layers are merged once', () => {
+    const u = (): Val[] => [new Subst(['nope'], true)]
+    const overlay = new Overlay([obj({ u: u(), v: u() }), obj({ u: u() }), obj({}, true)])
+    expect([...overlay.unresolvedKeys()]).toEqual(['u', 'v'])
+    expect(overlay.isResolved()).toBe(false)
+    expect(overlay.isResolved()).toBe(false)
+    expect(overlay.carries()).toBe(true) // the bottom layer's flag (F5)
+    expect(overlay.carries()).toBe(true)
+    const base = obj({ k0: u(), k1: u() })
+    const patch = new Patch(base, 'k0', new Slot('k0', [scalar('1')], ['k0']))
+    expect([...patch.unresolvedKeys()]).toEqual(['k1'])
+    expect(patch.isResolved()).toBe(false)
+    expect(patch.isResolved()).toBe(false)
+    expect(patch.carries()).toBe(false)
+    expect(patch.carries()).toBe(false)
+    expect(patch.getField('k1')!.stack).toHaveLength(1)
+    const plain = obj({ a: [scalar('1')], b: [scalar('1'), scalar('2')] })
+    expect(plain.carries()).toBe(true) // a multi-entry stack that ignores fallbacks
+    expect(plain.carries()).toBe(true)
+    expect([...plain.unresolvedKeys()]).toEqual(['b'])
+    expect([...plain.unresolvedKeys()]).toEqual(['b'])
+  })
+  it('a lazy object inside a plain one answers "resolved" for itself', () => {
+    const lazy = new Overlay([obj({ u: [new Subst(['nope'], true)] })])
+    expect(obj({ a: [lazy] }).isResolved()).toBe(false)
+    expect(obj({ a: [new Overlay([obj({ x: [scalar('1')] })])] }).isResolved()).toBe(true)
+  })
+  it('a slot reads its pending tops (parse-time appends) on top of its stack', () => {
+    const slot = new Slot('a', [scalar('1')], ['a'])
+    slot.pushTops([new Subst(['x'], true)])
+    expect(slot.top).toBeInstanceOf(Subst)
+    expect(slot.depth).toBe(2)
+    expect(slot.stack.map((e) => e.constructor.name)).toEqual(['Subst', 'Scalar'])
+  })
   it('a patch builds its field map, with the key replaced or removed, when iterated', () => {
     const base = obj({ a: [scalar('1')], b: [scalar('2')] })
     expect([...new Patch(base, 'a', undefined).fields.keys()]).toEqual(['b'])
@@ -176,6 +210,17 @@ describe('§10.3 weighing (counts pinned to the reference model)', () => {
     expect(r).toMatchObject({ lookups: 36, weight: 786392 })
   })
 
+  it('a value read inside a region that alone passes the budget is weighed only up to it', () => {
+    // a18 is resolved before the break, so inside the region one lookup
+    // returns all of it. V = 60, B = 600,000. Weighing stops once the value
+    // passes B (§10.3, not normative): the count is B + 1.
+    const lines = ['a0 = {v = 1}']
+    for (let i = 1; i <= 18; i++) lines.push(`a${i} = { x = ${D}{a${i - 1}}, y = ${D}{a${i - 1}} }`)
+    lines.push(`p = ${D}{?q}`, `q = ${D}{?p}${D}{a18}`)
+    const r = counts(lines.join('\n'))
+    expect(r.error).toBeInstanceOf(ResolutionLimitError)
+    expect(r).toMatchObject({ lookups: 1, weight: 600001 })
+  })
   it('the limit can be passed at a join; the error names the concatenation', () => {
     // V = 6, B = 60,000. Each ${s} lookup charges 20,000, then the join
     // charges both pieces again.
@@ -183,6 +228,64 @@ describe('§10.3 weighing (counts pinned to the reference model)', () => {
     expect(() => load(`p = ${D}{?q}\nq = ${D}{?p}${D}{s}${D}{s}\ns = "${s}"\n`)).toThrow(
       /more than 60000 weight units built \(at concatenation in q\)/,
     )
+  })
+})
+
+describe('lookups (§3.3, §3.4)', () => {
+  it('a path through a field that resolves to nothing is not found', () => {
+    expect(load(`x = ${D}{?a.b}\na = ${D}{?nope}`)).toEqual({})
+  })
+  it('a restricted lookup whose middle key resolves to nothing removes it', () => {
+    expect(load(`x = ${D}{?a.b.c}\na = {b = ${D}{?nope}, k = 1}`)).toEqual({ a: { k: 1 } })
+  })
+  it('a found leaf that resolves to nothing stays unresolved under allowUnresolved (§7.2, #123)', () => {
+    const cfg = deferred(`a.x.y = ${D}{?unset}\nb = ${D}{a.x.y}`).resolve({ allowUnresolved: true, useSystemEnvironment: false })
+    expect(cfg.isResolved()).toBe(false)
+    expect(cfg.getConfig('a').toObject()).toEqual({ x: {} })
+  })
+  it('a merged leaf read by several references is rebuilt as the same stack (§3.5)', () => {
+    expect(load(`d { x = [0] }\nc = ${D}{d}\nc { x += 1, x += 2 }\nr = ${D}{c.x}\ns = ${D}{c.x}`)).toEqual({
+      d: { x: [0] },
+      c: { x: [0, 1, 2] },
+      r: [0, 1, 2],
+      s: [0, 1, 2],
+    })
+  })
+  it('under allowUnresolved, an unresolved object hidden by the next piece joins a list after all', () => {
+    const cfg = deferred(`o = {u = ${D}{missing}}\nl = [z]\nb = ${D}{o} {"0" = a, u = 1} ${D}{l}`).resolve({
+      allowUnresolved: true,
+      useSystemEnvironment: false,
+    })
+    expect(cfg.getList('b')).toEqual(['a', 'z'])
+  })
+})
+
+// Generated documents (rv-r2 fuzz set fzA) that reach paths no fixture does;
+// values are the reference model's (010010) and py.hocon's with J7 (010063).
+describe('fuzz regressions', () => {
+  it('fzA/010010: a merged leaf rebuilt with the same entries is the same stack (§3.5)', () => {
+    const src =
+      `c : ${D}{?b}\na.x += 1\nc.k.y : ${D}{?b.k}\nc = [${D}{?d}]\n` +
+      `c.y.k {k : null, k : {x += 1, y += 1, k : {y : 1, y {k += ${D}{?c.k}}}}}\na = ${D}{?a.k}\n`
+    expect(load(src)).toEqual({ c: { y: { k: { k: { x: [1], y: [1], k: { y: { k: [] } } } } } }, a: { x: [1] } })
+  })
+  it('fzA/010063: a memoized object holding an unresolved leaf is read again (allowUnresolved)', () => {
+    const src =
+      `d.x.x = ${D}{?c.y.k}\nd.x.k : [0]\n` +
+      `a.k.y = {k {y = {k : ${D}{?a.x}} ${D}{?c.k}, k = {k += ${D}{d.y}, k += 1}}} ${D}{d.y}\n`
+    const cfg = deferred(src).resolve({ allowUnresolved: true, useSystemEnvironment: false })
+    expect(cfg.isResolved()).toBe(false)
+    expect(cfg.toObject()).toEqual({ d: { x: { k: [0] } }, a: { k: {} } })
+    expect(() => cfg.getValue('a')).toThrow(NotResolvedError)
+  })
+})
+
+describe('§4.4 a lookup that reaches EMPTY below a bottom concatenation', () => {
+  // The EMPTY records the references written inside the bottom entry,
+  // through its object and list pieces. Values are the reference model's.
+  it('from a reference outside the field: a re-entry, caught by the optional', () => {
+    expect(load(`a = {k = ${D}{?z}} ${D}{?b}\na = {m = 1}\nb = ${D}{?a.m}`)).toEqual({ a: { m: 1 }, b: 1 })
+    expect(load(`a = [${D}{?z}] ${D}{?b}\na = {m = 1}\nb = ${D}{?a.m}`)).toEqual({ a: { m: 1 }, b: 1 })
   })
 })
 

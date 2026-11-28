@@ -106,9 +106,12 @@ function flagged(t: Obj): Obj {
   return new Obj(t.fields, true, t.frozen)
 }
 
-/** `fallback(st, nxt)` for a private list `st` (§10.2): F3 / F4 extend it in place. */
+/**
+ * `fallback(st, nxt)` for a private list `st` (§10.2): F3 / F4 extend it in
+ * place. The caller ({@link Overlay.getField}) stops before `st` ignores
+ * fallbacks, so F2 never applies here.
+ */
 export function foldInto(st: Stack, nxt: Stack): Stack {
-  if (stackIgnoresFallbacks(st)) return st
   if (st.length > 1 || nxt.length > 1 || isPending(nxt[0]!) || isPending(st[0]!)) {
     for (const x of nxt) st.push(x)
     return st
