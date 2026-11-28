@@ -59,8 +59,9 @@ function* body(ast: AstObject, path: Path, depth: number): Build<Obj> {
 }
 
 function* applyField(obj: Obj, field: AstField, path: Path, depth: number): Build<void> {
-  if (field.key.length === 0) {
-    if (field.value.kind === 'include') yield* include(obj, field.value, path, depth)
+  // The parser gives an include a field with no key.
+  if (field.value.kind === 'include') {
+    yield* include(obj, field.value, path, depth)
     return
   }
   const keys = field.key
@@ -144,7 +145,7 @@ function* concat(ast: Extract<AstNode, { kind: 'concat' }>, path: Path, depth: n
     }
     pieces.push(yield* value(node, path, depth))
   }
-  if (pieces.length === 1) return pieces[0]!
+  // A separator is dropped only between two other pieces, so at least two remain.
   const joined = consolidate(pieces, true, ast.pos.line, ast.pos.col)
   if (joined.length === 1) return joined[0]!
   return new Concat(joined, path, ast.pos.line, ast.pos.col)

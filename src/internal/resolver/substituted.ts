@@ -59,7 +59,9 @@ export class Substituted extends Obj {
         // Any other child that carries ignored fallbacks is replaced by a
         // reference to the same path, resolved later like any other.
         const s = this.subst
-        const ref = new Subst([...this.path, k], s.optional, s.prefixLen, false, s.line, s.col)
+        // Its marker identity is the document reference at the root of the
+        // creation chain, with its path (§6.1).
+        const ref = new Subst([...this.path, k], s.optional, s.prefixLen, false, s.line, s.col, s.root ?? s)
         f = new Slot(k, [ref], f.path, true)
       }
     }

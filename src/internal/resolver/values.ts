@@ -186,7 +186,7 @@ export class Obj {
     return this._fields!
   }
 
-  /** Whether the full field map has been built (lazy objects; tests). */
+  /** Whether the full field map exists yet (a lazy object builds it on first iteration; §10.2 tests). */
   get fieldsBuilt(): boolean {
     return this._fields !== undefined
   }
@@ -302,6 +302,17 @@ export class Patch extends Obj {
  */
 export class Subst {
   readonly id = newId()
+  /**
+   * The cycle-marker identity (§6.1). A document Subst is marked by its
+   * instance. One that §5.5 creates is marked by the document Subst at the
+   * root of its creation chain together with its path (`root`), so a lookup
+   * that a rewrite repeats is the same marker and re-enters, as in Lightbend,
+   * whose markers compare references by expression (resolution-model round
+   * 3; without it, `x = ${?d.k}` / `d = {k = ${?d.k} [1]} ${?a}` /
+   * `d.k = [${?c}]` / `d = ${?d}` recursed without bound).
+   */
+  readonly markerId: string
+
   constructor(
     readonly path: Path,
     readonly optional: boolean,
@@ -309,7 +320,10 @@ export class Subst {
     readonly listSuffix = false,
     readonly line = 0,
     readonly col = 0,
-  ) {}
+    readonly root?: Subst,
+  ) {
+    this.markerId = root === undefined ? `${this.id}` : `${root.id}@${pathKey(path)}`
+  }
 }
 
 /**
@@ -363,9 +377,6 @@ export class Unresolved {
 /** The type of {@link MISSING}. */
 export class Missing {
   readonly id = newId()
-  toString(): string {
-    return 'MISSING'
-  }
 }
 
 export const MISSING = new Missing()

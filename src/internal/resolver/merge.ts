@@ -48,11 +48,11 @@ function isPending(v: Val): boolean {
  */
 export function fallback(
   top: Stack,
-  existing: Stack | undefined,
+  existing: Stack,
   synth: boolean,
   receiverFirst = false,
 ): Stack {
-  if (existing === undefined) return top // F1
+  // F1 (no existing stack) is the caller's: every caller has one.
   if (stackIgnoresFallbacks(top)) return top // F2: everything below is dropped, never evaluated
   if (top.length > 1) return [...top, ...existing] // F3
   const t = top[0]!
@@ -452,8 +452,9 @@ export function consolidate(pieces: Val[], atParse: boolean, line = 0, col = 0):
   let own: Overlay | undefined // an overlay this call made (resolve time)
   for (const p of pieces) {
     let flat: Val[]
-    if (p instanceof Concat) flat = p.pieces
-    else if (p instanceof Unresolved && p.pieces !== undefined) flat = p.pieces // a partial concatenation substituted in
+    // A resolved piece is never a Concat (it joins when it resolves), and the
+    // parser never nests one; a partial concatenation substituted in is.
+    if (p instanceof Unresolved && p.pieces !== undefined) flat = p.pieces
     else flat = [p]
     for (const q of flat) {
       if (out.length === 0) {

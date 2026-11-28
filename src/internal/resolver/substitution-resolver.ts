@@ -399,8 +399,9 @@ export class SubstitutionResolver {
       // (J7), never on a memoized result.
       view = hit.view
     }
-    // §6.1: only document-slot mappings make a marker fresh (§3.5).
-    const marker = `${s.id}|${view.slotKey}`
+    // §6.1: only document-slot mappings make a marker fresh (§3.5); a Subst
+    // that §5.5 created is marked by its root document Subst and its path.
+    const marker = `${s.markerId}|${view.slotKey}`
     if (this.active.has(marker)) throw new ReEntry('marker', marker) // §6.2 (a)
     this.limits.frameStarted(s) // §10.3: a lookup, counted while armed
     this.active.add(marker)
