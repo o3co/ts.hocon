@@ -306,10 +306,9 @@ export class Subst {
    * The cycle-marker identity (§6.1). A document Subst is marked by its
    * instance. One that §5.5 creates is marked by the document Subst at the
    * root of its creation chain together with its path (`root`), so a lookup
-   * that a rewrite repeats is the same marker and re-enters, as in Lightbend,
-   * whose markers compare references by expression (resolution-model round
-   * 3; without it, `x = ${?d.k}` / `d = {k = ${?d.k} [1]} ${?a}` /
-   * `d.k = [${?c}]` / `d = ${?d}` recursed without bound).
+   * that a rewrite repeats is the same marker and re-enters (resolution-model
+   * §11 J8 [o3co]; without it, `x = ${?d.k}` / `d = {k = ${?d.k} [1]} ${?a}`
+   * / `d.k = [${?c}]` / `d = ${?d}` recursed without bound).
    */
   readonly markerId: string
 
