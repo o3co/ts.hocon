@@ -1,15 +1,23 @@
 import { coerceBoolean, coerceNumber, readBytes, readDuration, readPeriod } from './coerce.js'
 import type { ByteUnit, DurationUnit, Period } from './coerce.js'
 import { ConfigError, NotResolvedError } from './errors.js'
+import { ResolveError } from './errors.js'
+import { guardStackDepth } from './internal/depth.js'
 import {
-  buildPartialHoconFromResObj,
+  type Tree,
   containsPlaceholders,
-  hoconValueToResObj,
+  partialRoot,
+  pendingView,
   resolveTree,
+  resolveWithTree,
+  sameMarks,
+  stripPlaceholders,
+  treeFromValue,
+  treeKeyShape,
   valContainsPlaceholders,
+  withFallbackTree,
 } from './internal/resolver/resolver.js'
-import { isConcat, isResObj, isSubst, mergeUnresolved } from './internal/resolver/types.js'
-import type { ResObj, ResolveOptions as InternalResolveOptions } from './internal/resolver/types.js'
+import type { ResolveOptions as InternalResolveOptions } from './internal/resolver/types.js'
 import { renderHoconFromRoot } from './render-hocon.js'
 import { numericObjectToArray } from './value/numeric-array.js'
 import type { HoconValue, ReadonlyHoconValue, ScalarValueType } from './value.js'
@@ -21,15 +29,15 @@ export class Config {
   readonly _parseBaseDir: string | undefined
   /** @internal origin description for error messages. */
   readonly _originDescription: string | undefined
-  /** @internal ResObj tree for deferred-resolution path. Set when resolved=false. */
-  readonly _resObjRoot: ResObj | undefined
+  /** @internal The unresolved source tree, kept so a later resolve() / withFallback can start over from it. */
+  readonly _resObjRoot: Tree | undefined
   /**
-   * @internal What is still unresolved after a partial resolve
-   * (`allowUnresolved: true`), with resolved values in place. The unresolved
-   * checks read this; `_resObjRoot` keeps the original tree for the next
-   * resolve. Unset when the two are the same (a deferred parse).
+   * @internal The values as they stand now, each unresolved one a
+   * placeholder: where the NotResolvedError checks look. After a partial
+   * resolve (`allowUnresolved: true`) it differs from `_resObjRoot`, whose
+   * resolved paths are stale. Built from `_resObjRoot` on first use otherwise.
    */
-  private readonly _pendingRoot: ResObj | undefined
+  private _pendingView: (HoconValue & { kind: 'object' }) | undefined
   /** @internal ResolveOptions stored for the resolve() call. */
   private readonly _resolveOpts: InternalResolveOptions | undefined
 
@@ -39,8 +47,8 @@ export class Config {
       resolved?: boolean
       parseBaseDir?: string
       originDescription?: string
-      resObjRoot?: ResObj
-      pendingRoot?: ResObj
+      resObjRoot?: Tree
+      pending?: HoconValue & { kind: 'object' }
       resolveOpts?: InternalResolveOptions
     }
   ) {
@@ -48,7 +56,7 @@ export class Config {
     this._parseBaseDir = opts?.parseBaseDir
     this._originDescription = opts?.originDescription
     this._resObjRoot = opts?.resObjRoot
-    this._pendingRoot = opts?.pendingRoot
+    this._pendingView = opts?.pending
     this._resolveOpts = opts?.resolveOpts
   }
 
@@ -69,7 +77,7 @@ export class Config {
   /** @internal Construct an unresolved Config carrying a ResObj tree.
    *  Used by parseStringWithOptions (deferred path) in T6. */
   static _fromUnresolvedResObj(
-    tree: ResObj,
+    tree: Tree,
     opts: {
       parseBaseDir?: string
       originDescription?: string
@@ -77,8 +85,7 @@ export class Config {
       resolveOpts: InternalResolveOptions
     }
   ): Config {
-    const partialRoot = buildPartialHoconFromResObj(tree)
-    return new Config(partialRoot, {
+    return new Config(partialRoot(tree), {
       resolved: opts.resolved,
       parseBaseDir: opts.parseBaseDir,
       originDescription: opts.originDescription,
@@ -333,12 +340,16 @@ export class Config {
   withFallback(fallback: Config | undefined): Config {
     if (fallback == null) return this
 
-    const selfTree = this._resObjRoot ?? hoconValueToResObj(this.root)
-    const fbTree = fallback._resObjRoot ?? hoconValueToResObj(fallback.root)
-    const merged = mergeUnresolved(selfTree, fbTree)
+    // Merges the unresolved *source* trees (§8.3): after a partial resolve,
+    // the result starts over from the source, so a path that had resolved
+    // reads as unresolved again until the next resolve(), which gives the same
+    // final values. A resolved Config's tree keeps its strings' quotedness and
+    // its objects' ignoresFallbacks (convert.ts).
+    const selfTree = this._resObjRoot ?? treeFromValue(this.root)
+    const fbTree = fallback._resObjRoot ?? treeFromValue(fallback.root)
+    const merged = withFallbackTree(selfTree, fbTree)
     const hasPlaceholders = containsPlaceholders(merged)
-    const partialRoot = buildPartialHoconFromResObj(merged)
-    return new Config(partialRoot, {
+    return new Config(partialRoot(merged), {
       resolved: !hasPlaceholders,
       parseBaseDir: this._parseBaseDir,
       originDescription: this._originDescription,
@@ -381,30 +392,24 @@ export class Config {
       originDescription: this._originDescription,
     }
 
-    const resolved = resolveTree(tree, resolveOpts)
-    if (resolved.kind !== 'object') throw new Error('resolve: expected object root')
+    const resolved = guardResolve(() => resolveTree(tree, resolveOpts), this._originDescription)
 
-    // If allowUnresolved=true, some fields may still be SubstPlaceholders
-    // (returned as HoconValue by the resolver via `s as unknown as HoconValue`,
-    // or as concat-placeholder-in-place when resolveConcat returns the placeholder).
-    // Strip them out so getters throw NotResolvedError for those paths.
-    // Use stripped.hadPlaceholders (not containsPlaceholders(tree)) — the original tree
-    // always has placeholders for any input with substitutions, but the resolved output
-    // may have none (all substitutions resolved successfully). hadPlaceholders from the
-    // strip result correctly reflects whether unresolved placeholders remain.
+    // Under allowUnresolved the result may still hold placeholders. Strip them
+    // out so getters throw NotResolvedError for those paths; the result with
+    // placeholders is what the unresolved checks read.
     if (opts.allowUnresolved) {
-      const { stripped, hadPlaceholders } = stripPlaceholderFields(resolved)
+      const { stripped, hadPlaceholders } = stripPlaceholders(resolved)
       return new Config(stripped, {
         resolved: !hadPlaceholders,
         parseBaseDir: this._parseBaseDir,
         originDescription: this._originDescription,
         resObjRoot: hadPlaceholders ? tree : undefined,
-        pendingRoot: hadPlaceholders ? hoconValueToResObj(resolved) : undefined,
+        pending: hadPlaceholders ? resolved : undefined,
         resolveOpts: hadPlaceholders ? resolveOpts : undefined,
       })
     }
 
-    return new Config(resolved as HoconValue & { kind: 'object' }, {
+    return new Config(resolved, {
       resolved: true,
       parseBaseDir: this._parseBaseDir,
       originDescription: this._originDescription,
@@ -437,9 +442,8 @@ export class Config {
       })
     }
 
-    const receiverTree = this._resObjRoot ?? hoconValueToResObj(this.root)
-    const srcTree = hoconValueToResObj(source.root)
-    const merged = mergeUnresolved(receiverTree, srcTree)
+    const receiverTree = this._resObjRoot ?? treeFromValue(this.root)
+    const srcTree = treeFromValue(source.root)
 
     const resolveOpts: InternalResolveOptions = {
       ...(this._resolveOpts ?? { env: {}, baseDir: undefined, readFileSync: () => { throw new Error('no files') } }),
@@ -448,31 +452,28 @@ export class Config {
       originDescription: this._originDescription,
     }
 
-    const resolved = resolveTree(merged, resolveOpts)
-    if (resolved.kind !== 'object') throw new Error('resolveWith: expected object root')
+    const resolved = guardResolve(() => resolveWithTree(receiverTree, srcTree, resolveOpts), this._originDescription)
 
-    // Filter: keep only paths that exist in the receiver's original shape.
-    // Use receiverTree (the ResObj with placeholder keys included) to build
-    // the shape — this.root omits placeholder keys, which would wrongly filter
-    // them out even after they've been resolved by source.
-    const receiverShapeForFilter = resObjToKeyShape(receiverTree)
-    const filtered = filterByReceiverShape(resolved, receiverShapeForFilter)
+    // Filter: keep only paths that exist in the receiver's shape (E12
+    // decision 9), built from the receiver's tree: this.root omits
+    // placeholder keys, which would wrongly filter them out even after the
+    // source resolved them.
+    const filtered = filterByReceiverShape(resolved, treeKeyShape(receiverTree))
 
-    // If allowUnresolved=true, some fields may still be SubstPlaceholders.
-    // Strip them and track resolution status (same pattern as resolve()).
+    // Under allowUnresolved, strip what is still unresolved (as resolve() does).
     if (opts.allowUnresolved) {
-      const { stripped, hadPlaceholders } = stripPlaceholderFields(filtered)
+      const { stripped, hadPlaceholders } = stripPlaceholders(filtered)
       return new Config(stripped, {
         resolved: !hadPlaceholders,
         parseBaseDir: this._parseBaseDir,
         originDescription: this._originDescription,
         resObjRoot: hadPlaceholders ? receiverTree : undefined,
-        pendingRoot: hadPlaceholders ? hoconValueToResObj(filtered) : undefined,
+        pending: hadPlaceholders ? filtered : undefined,
         resolveOpts: hadPlaceholders ? resolveOpts : undefined,
       })
     }
 
-    return new Config(filtered as HoconValue & { kind: 'object' }, {
+    return new Config(filtered, {
       resolved: true,
       parseBaseDir: this._parseBaseDir,
       originDescription: this._originDescription,
@@ -584,48 +585,50 @@ export class Config {
     return current
   }
 
+  /** The pending view: the values as they stand now, each unresolved one a placeholder. */
+  private get _pending(): (HoconValue & { kind: 'object' }) | undefined {
+    if (this._pendingView === undefined && this._resObjRoot !== undefined) {
+      this._pendingView = pendingView(this._resObjRoot)
+    }
+    return this._pendingView
+  }
+
   /** Whether `path` names a field in the unresolved tree (a placeholder included). */
   private _unresolvedTreeHas(path: string): boolean {
-    let cur: ResObj | undefined = this._pendingRoot ?? this._resObjRoot
-    const segments = splitConfigPath(path)
-    for (let i = 0; cur !== undefined && i < segments.length; i++) {
-      const val = cur.fields.get(segments[i]!)
+    let cur: unknown = this._pending
+    for (const seg of splitConfigPath(path)) {
+      const o = cur as HoconValue | undefined
+      if (o === undefined || valIsPlaceholder(o) || o.kind !== 'object') return false
+      const val = o.fields.get(seg)
       if (val === undefined) return false
-      if (i === segments.length - 1) return true
-      cur = isResObj(val) ? val : undefined
+      cur = val
     }
-    return false
+    return true
   }
 
   /**
-   * _subtreeHasPlaceholders — walk the unresolved tree (`_pendingRoot` after a
-   * partial resolve, else `_resObjRoot`) to the given path and return true if
-   * the subtree there contains any unresolved placeholder.
-   * Used by getConfig / getList (T2) to detect transitive unresolved placeholders
-   * in object / array subtrees that would otherwise appear to be "resolved" in the
-   * partial HoconValue root (because individual leaf fields are omitted rather than
-   * the whole subtree when their value is a direct placeholder scalar, but object
-   * sub-containers are retained in the partial root with the placeholder-keyed
-   * fields omitted from them — so the object appears "present but empty-ish").
+   * _subtreeHasPlaceholders — whether `path` (or an ancestor on the way to it)
+   * is unresolved, in the pending view. Used by the getters to tell an
+   * unresolved path (NotResolvedError) from an absent one, and to detect
+   * unresolved values inside an object or array subtree that the partial root
+   * shows with those fields omitted.
    */
   private _subtreeHasPlaceholders(path: string): boolean {
-    const tree = this._pendingRoot ?? this._resObjRoot
+    const tree = this._pending
     if (!tree) return false
-    const segments = splitConfigPath(path)
-    let cur: ResObj = tree
-    for (const seg of segments) {
-      const val = cur.fields.get(seg)
-      if (val === undefined) return false
-      if (isResObj(val)) {
-        cur = val
-      } else {
-        // Leaf value at this path — placeholder directly, or a HoconValue
-        // (e.g. array) whose contents include placeholders.
-        return valContainsPlaceholders(val)
+    let cur: unknown = tree
+    for (const seg of splitConfigPath(path)) {
+      const o = cur as HoconValue
+      if (valIsPlaceholder(o) || o.kind !== 'object') {
+        // A placeholder (or an array holding one) where an object should be:
+        // the path below it is unresolved, not absent.
+        return valContainsPlaceholders(o)
       }
+      const val = o.fields.get(seg)
+      if (val === undefined) return false
+      cur = val
     }
-    // cur is now the ResObj at the given path — check for any placeholders in it
-    return containsPlaceholders(cur)
+    return valContainsPlaceholders(cur)
   }
 
   private requireScalar(path: string): { raw: string; valueType: ScalarValueType } {
@@ -721,58 +724,17 @@ function hoconToJs(v: HoconValue, nullPrototype = false): unknown {
   }
 }
 
-/**
- * resObjToKeyShape — converts a ResObj to a HoconValue-shaped object that
- * includes ALL keys (even placeholder-valued ones) as synthetic scalars.
- * Used by resolveWith to build the receiver's key shape for filtering —
- * this.root omits placeholder keys, but we want to include them in the
- * filter so that resolved values for those keys appear in the result.
- */
-function resObjToKeyShape(tree: ResObj): HoconValue & { kind: 'object' } {
-  const fields = new Map<string, HoconValue>()
-  for (const [k, v] of tree.fields) {
-    if (isSubst(v) || isConcat(v)) {
-      // Placeholder: represent as a synthetic scalar so the key is present in the shape.
-      fields.set(k, { kind: 'scalar', raw: '', valueType: 'null' })
-    } else if (isResObj(v)) {
-      fields.set(k, resObjToKeyShape(v))
-    } else {
-      fields.set(k, v as HoconValue)
-    }
-  }
-  return { kind: 'object', fields }
+/** Whether `v` is an unresolved value of the pending view. */
+function valIsPlaceholder(v: unknown): boolean {
+  return valContainsPlaceholders(v) && (v as { kind?: unknown }).kind === undefined
 }
 
 /**
- * stripPlaceholderFields — removes fields that are SubstPlaceholders masquerading
- * as HoconValues (the resolver returns `s as unknown as HoconValue` when
- * allowUnresolved=true). Returns the cleaned object and whether any were stripped.
+ * Run a resolve, turning stack exhaustion on a document nested too deeply
+ * for the engine into a ResolveError (see internal/depth).
  */
-function stripPlaceholderFields(
-  v: HoconValue & { kind: 'object' },
-): { stripped: HoconValue & { kind: 'object' }; hadPlaceholders: boolean } {
-  const fields = new Map<string, HoconValue>()
-  let hadPlaceholders = false
-  for (const [k, val] of v.fields) {
-    // SubstPlaceholders are tagged with _kind; HoconValues have `kind`.
-    if ((val as { _kind?: string })._kind === 'subst-placeholder' ||
-        (val as { _kind?: string })._kind === 'concat-placeholder') {
-      hadPlaceholders = true
-      // Omit the field — getter will throw NotResolvedError.
-    } else if (val.kind === 'object') {
-      const inner = stripPlaceholderFields(val)
-      if (inner.hadPlaceholders) hadPlaceholders = true
-      fields.set(k, inner.stripped)
-    } else if (val.kind === 'array' && valContainsPlaceholders(val)) {
-      // A placeholder anywhere in an array (nested arrays and objects too):
-      // omit the field, as a deferred parse does, so getList throws
-      // NotResolvedError instead of reading the placeholder as null.
-      hadPlaceholders = true
-    } else {
-      fields.set(k, val)
-    }
-  }
-  return { stripped: { kind: 'object', fields }, hadPlaceholders }
+function guardResolve<T>(fn: () => T, origin: string | undefined): T {
+  return guardStackDepth(fn, (msg) => new ResolveError(origin ? `${origin}: ${msg}` : msg, '', 0, 0))
 }
 
 /**
@@ -796,7 +758,7 @@ function filterByReceiverShape(
       fields.set(k, rv)
     }
   }
-  return { kind: 'object', fields }
+  return sameMarks(resolved, { kind: 'object', fields })
 }
 
 /**

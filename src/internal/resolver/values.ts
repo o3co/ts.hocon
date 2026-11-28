@@ -1,0 +1,441 @@
+/**
+ * Values of the resolution model (xx.hocon `docs/resolution-model.md` §1).
+ *
+ * The structure builder turns the AST into these values, the resolver walks
+ * them, and `convert.ts` turns the result into the public `HoconValue` types.
+ * Nothing outside `internal/resolver` sees them.
+ *
+ * - {@link Scalar}, {@link Lst}, {@link Obj}, {@link Subst}, {@link Concat} are
+ *   the five value kinds of §1.1.
+ * - {@link Slot} is the pair (object, key) that holds a **stack**: every
+ *   assignment of the key that was not dropped, top (latest) first. A stack is
+ *   a plain array and never contains a stack.
+ * - An object is read through {@link Obj.getField} / {@link Obj.fieldKeys} /
+ *   {@link Obj.fields}. Objects built while resolving are lazy (§10.2): the
+ *   merge overlay (`Overlay` in merge.ts), the restricted {@link Patch}, and the
+ *   §5.5 `Substituted`. They compute a field only when it is asked for, and the
+ *   full field map only when the object is iterated.
+ * - {@link Partial} is a multi-entry merged value. It exists only while
+ *   resolving under a restriction (§3.4).
+ * - {@link Unresolved} is what stays unresolved under `allowUnresolved` (§8.2).
+ * - {@link MISSING} is "no value" (an undefined optional, an empty
+ *   concatenation, a stack where nothing contributed).
+ *
+ * Identity matters: a {@link Subst} occurrence, a {@link Concat} and a
+ * {@link Slot} are memoized and marked by instance (§5, §6). Every value and
+ * slot therefore carries a unique numeric `id`, which the memo and view keys
+ * use.
+ */
+
+import type { ScalarValueType } from '../../value.js'
+
+export type Path = readonly string[]
+
+let nextId = 0
+/** A fresh identity for a value, a slot or a substitute. */
+export function newId(): number {
+  return ++nextId
+}
+
+/**
+ * A string, number, boolean or null. `raw` is the source text (or the joined
+ * text of a concatenation). `quoted` records whether a string was written
+ * quoted: only an unquoted whitespace string after a list or an object is
+ * dropped by a concatenation (§1.3 rule 3).
+ */
+export class Scalar {
+  readonly id = newId()
+  constructor(
+    readonly raw: string,
+    readonly valueType: ScalarValueType,
+    readonly quoted: boolean,
+  ) {}
+
+  isUnquotedString(): boolean {
+    return this.valueType === 'string' && !this.quoted
+  }
+}
+
+/** A list. Each item is one value; items are not stacks. */
+export class Lst {
+  readonly id = newId()
+  constructor(readonly items: Val[]) {}
+}
+
+/**
+ * The pair (object, key) holding a stack (§1.1).
+ *
+ * `path` is the key's full path from the document root. `synth` is true for a
+ * slot created while resolving (§3.5, a merged leaf): a view maps it by its
+ * path and its entries ({@link content}), not by identity. `origin` is the
+ * slot this slot stands for: itself, or the slot whose view-mapped stack it
+ * carries through a restricted lookup (§3.4), or that a §5.5 rewrite derives
+ * from. A derived slot keeps `synth`: an alias of a merged leaf is that merged
+ * leaf, never a document slot (§10.1). A view maps a document slot through its
+ * origin.
+ */
+export class Slot {
+  readonly id = newId()
+  readonly origin: Slot
+  private _content: string | undefined
+
+  constructor(
+    readonly key: string,
+    public stack: Stack,
+    readonly path: Path,
+    readonly synth = false,
+    origin?: Slot,
+  ) {
+    this.origin = origin ?? this
+  }
+
+  /**
+   * A merged leaf's identity besides its path (§3.5): the entry instances it
+   * is built from. A slot derived from another (an alias of §3.4, a §5.5
+   * rewrite) answers with its origin's, so it has the same identity. Only
+   * asked for while resolving, when stacks no longer change.
+   */
+  content(): string {
+    if (this.origin !== this) return this.origin.content()
+    if (this._content === undefined) this._content = stackKey(this.stack)
+    return this._content
+  }
+}
+
+/** The entry instances of a stack, as a key. */
+export function stackKey(st: Stack): string {
+  let s = ''
+  for (const x of st) s += `${x.id},`
+  return s
+}
+
+/**
+ * An object: an insertion-ordered map from key to {@link Slot}. `flag` is
+ * ignoresFallbacks (§1.2), set only by the F6 rule of §2.1.
+ *
+ * `frozen` objects never change again, so "resolved" and "carries ignored
+ * fallbacks" are computed once (§10.2). The structure builder makes its
+ * objects unfrozen and freezes the tree when it is done ({@link freeze});
+ * everything made while resolving is frozen from the start.
+ */
+export class Obj {
+  readonly id = newId()
+  protected _fields: Map<string, Slot> | undefined
+  protected _flag: boolean
+  frozen: boolean
+  _res: boolean | undefined
+  _car: boolean | undefined
+  _unres: string[] | undefined
+
+  constructor(fields?: Map<string, Slot>, flag = false, frozen = true) {
+    this._fields = fields ?? new Map()
+    this._flag = flag
+    this.frozen = frozen
+  }
+
+  get flag(): boolean {
+    return this._flag
+  }
+
+  /** The full field map. A lazy object builds it on first use. */
+  get fields(): Map<string, Slot> {
+    return this._fields!
+  }
+
+  /** Whether the full field map has been built (lazy objects; tests). */
+  get fieldsBuilt(): boolean {
+    return this._fields !== undefined
+  }
+
+  getField(k: string): Slot | undefined {
+    return this.fields.get(k)
+  }
+
+  fieldKeys(): string[] {
+    return [...this.fields.keys()]
+  }
+
+  /** §1.2: every field holds one resolved entry. */
+  isResolved(): boolean {
+    if (this._res === undefined || !this.frozen) this._res = resolvedTree(this)
+    return this._res
+  }
+
+  /**
+   * The keys whose field is not a single resolved value (§10.2 item 5). A
+   * plain object lists them once; an object built while resolving yields them
+   * lazily, without building its field map.
+   */
+  *unresolvedKeys(): Generator<string> {
+    if (this._unres === undefined || !this.frozen) {
+      const out: string[] = []
+      for (const [k, s] of this.fields) if (!fieldResolved(s)) out.push(k)
+      this._unres = out
+    }
+    yield* this._unres
+  }
+
+  /** §5.5: flagged, or a child stack carries ignored fallbacks. */
+  carries(): boolean {
+    if (this._car === undefined || !this.frozen) {
+      let c = this.flag
+      if (!c) {
+        for (const s of this.fields.values()) {
+          if (carriesStack(s.stack)) {
+            c = true
+            break
+          }
+        }
+      }
+      this._car = c
+    }
+    return this._car
+  }
+}
+
+/**
+ * §3.4 restricted object: `base` with one key replaced (`field`) or removed
+ * (`field` undefined), without copying the other keys (§10.2).
+ */
+export class Patch extends Obj {
+  constructor(
+    readonly base: Obj,
+    readonly key: string,
+    readonly field: Slot | undefined,
+  ) {
+    super(undefined, base.flag)
+    this._fields = undefined // built on first iteration
+  }
+
+  override get fields(): Map<string, Slot> {
+    if (this._fields === undefined) {
+      const out = new Map(this.base.fields)
+      if (this.field === undefined) out.delete(this.key)
+      else out.set(this.key, this.field)
+      this._fields = out
+    }
+    return this._fields
+  }
+
+  override getField(k: string): Slot | undefined {
+    return k === this.key ? this.field : this.base.getField(k)
+  }
+
+  override *unresolvedKeys(): Generator<string> {
+    // §10.2 item 5: only the replaced key can differ from the base, so no
+    // field map is built.
+    for (const k of this.base.unresolvedKeys()) if (k !== this.key) yield k
+    if (this.field !== undefined && !fieldResolved(this.field)) yield this.key
+  }
+
+  override isResolved(): boolean {
+    if (this._res === undefined) this._res = this.unresolvedKeys().next().done === true
+    return this._res
+  }
+}
+
+/**
+ * One `${…}` / `${?…}` occurrence.
+ *
+ * `path` is the full path, relativized by an include (§7.1); `prefixLen` is
+ * the number of segments the include added, so `path.slice(prefixLen)` is the
+ * path as written. `listSuffix` marks `${X[]}` (S13c). `line` / `col` locate
+ * it for error messages.
+ */
+export class Subst {
+  readonly id = newId()
+  constructor(
+    readonly path: Path,
+    readonly optional: boolean,
+    readonly prefixLen = 0,
+    readonly listSuffix = false,
+    readonly line = 0,
+    readonly col = 0,
+  ) {}
+}
+
+/**
+ * A value concatenation that still has a {@link Subst} among its pieces after
+ * parse-time consolidation (§1.4). `fpath` is the path of the field the
+ * concatenation is written in; the concatenation memo keys on the view's
+ * mappings strictly below it (§5.2).
+ */
+export class Concat {
+  readonly id = newId()
+  constructor(
+    readonly pieces: Val[],
+    readonly fpath: Path,
+    readonly line = 0,
+    readonly col = 0,
+  ) {}
+}
+
+/**
+ * A merged value with several entries, top first (§3.2, §3.4). Produced only
+ * by a stack walk under a restriction.
+ */
+export class Partial {
+  readonly id = newId()
+  constructor(readonly stack: Stack) {}
+}
+
+/**
+ * What stays unresolved under `allowUnresolved` (§8.2): an undefined required
+ * substitution, a concatenation holding one, or a merge stack holding one. It
+ * absorbs the list item it appears in. `value` is the model value that could
+ * not be resolved (undefined for a merge stack whose unresolved part is nested
+ * in an entry). For a concatenation, `pieces` are its pieces joined as far as
+ * they go; a concatenation it is substituted into joins them again, so a type
+ * error among known pieces still raises (as in Lightbend, which flattens a
+ * partial concatenation). For a merge stack, `stack` is every entry an
+ * unrestricted walk kept, top first: entries stay apart only when one is or
+ * holds something unresolved, which neither merges nor ends the walk (§3.2;
+ * Lightbend's delayed merge goes on below it too). A field keeps them as its
+ * stack.
+ */
+export class Unresolved {
+  readonly id = newId()
+  constructor(
+    readonly value: Subst | Concat | undefined,
+    readonly pieces?: Val[],
+    readonly stack?: Val[],
+  ) {}
+}
+
+/** The type of {@link MISSING}. */
+export class Missing {
+  readonly id = newId()
+  toString(): string {
+    return 'MISSING'
+  }
+}
+
+export const MISSING = new Missing()
+
+export type Val = Scalar | Lst | Obj | Subst | Concat | Partial | Unresolved
+export type Stack = Val[]
+/** What resolving a value can give: a value or MISSING. */
+export type Result = Val | Missing
+
+/** A field holds a single resolved value. */
+export function fieldResolved(s: Slot): boolean {
+  return s.stack.length === 1 && isResolved(s.stack[0]!)
+}
+
+/** §1.2: no Subst and no stack with more than one entry anywhere inside. */
+export function isResolved(v: Val): boolean {
+  if (v instanceof Scalar) return true
+  if (v instanceof Lst) return v.items.every(isResolved)
+  if (v instanceof Obj) return v.isResolved()
+  return false
+}
+
+/**
+ * `root` is resolved: walked without recursion through plain objects and
+ * lists, so a deeply nested document does not exhaust the stack. A lazy object
+ * (overlay, patch, substituted) answers for itself. When the answer is yes,
+ * every frozen plain object on the way is resolved too and remembers it.
+ */
+function resolvedTree(root: Obj): boolean {
+  const seen: Obj[] = []
+  const todo: Val[] = []
+  for (const s of root.fields.values()) {
+    if (s.stack.length !== 1) return false
+    todo.push(s.stack[0]!)
+  }
+  while (todo.length > 0) {
+    const v = todo.pop()!
+    if (v instanceof Scalar) continue
+    if (v instanceof Lst) {
+      for (const i of v.items) todo.push(i)
+      continue
+    }
+    if (v instanceof Obj && v.constructor === Obj) {
+      if (v.frozen && v._res !== undefined) {
+        if (!v._res) return false
+        continue
+      }
+      seen.push(v)
+      for (const s of v.fields.values()) {
+        if (s.stack.length !== 1) return false
+        todo.push(s.stack[0]!)
+      }
+      continue
+    }
+    if (v instanceof Obj) {
+      if (!v.isResolved()) return false
+      continue
+    }
+    return false // a substitution, a concatenation, a partial stack
+  }
+  for (const o of seen) if (o.frozen) o._res = true
+  return true
+}
+
+/**
+ * §1.2: a scalar always; a list when it is resolved; an object by its flag; a
+ * substitution, a concatenation (and anything else) never.
+ */
+export function ignoresFallbacks(v: Val): boolean {
+  if (v instanceof Scalar) return true
+  if (v instanceof Lst) return isResolved(v)
+  if (v instanceof Obj) return v.flag
+  return false
+}
+
+/** §1.2: a stack ignores fallbacks exactly when its *last* entry does. */
+export function stackIgnoresFallbacks(st: Stack): boolean {
+  return ignoresFallbacks(st[st.length - 1]!)
+}
+
+/**
+ * §5.5 "carries ignored fallbacks" for a stack: one entry carries it, or a
+ * multi-entry stack ignores fallbacks or has an entry that carries it.
+ * Scalars, lists, substitutions and concatenations never carry it.
+ */
+export function carriesStack(st: Stack): boolean {
+  if (st.length === 1) {
+    const e = st[0]!
+    return e instanceof Obj && e.carries()
+  }
+  return stackIgnoresFallbacks(st) || st.some((e) => e instanceof Obj && e.carries())
+}
+
+/** §5.3 presence: whether a resolved value has the whole `path`. */
+export function hasPath(v: Val, path: Path): boolean {
+  let cur: Val = v
+  for (const k of path) {
+    const s = cur instanceof Obj ? cur.getField(k) : undefined
+    if (s === undefined || s.stack.length !== 1) return false
+    cur = s.stack[0]!
+  }
+  return true
+}
+
+/**
+ * Mark every object of a finished tree frozen (§10.2). A frozen object's
+ * subtree is frozen already, so the walk stops there.
+ */
+export function freeze(v: Val): void {
+  const todo: Val[] = [v]
+  while (todo.length > 0) {
+    const x = todo.pop()!
+    if (x instanceof Obj) {
+      if (x.frozen) continue
+      x.frozen = true
+      x._res = undefined // anything computed while it could still change
+      x._car = undefined
+      x._unres = undefined
+      for (const s of x.fields.values()) for (const e of s.stack) todo.push(e)
+    } else if (x instanceof Lst) {
+      for (const i of x.items) todo.push(i)
+    } else if (x instanceof Concat) {
+      for (const p of x.pieces) todo.push(p)
+    }
+  }
+}
+
+/** A path as a memo-key fragment (unambiguous for any segment text). */
+export function pathKey(p: Path): string {
+  return JSON.stringify(p)
+}

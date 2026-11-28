@@ -17,7 +17,7 @@ export type IncludeQualifier =
 export type AstNode =
   | { kind: 'object'; fields: AstField[]; pos: Pos }
   | { kind: 'array'; items: AstNode[]; pos: Pos }
-  | { kind: 'scalar'; raw: string; valueType: ScalarValueType; pos: Pos; _separator?: boolean }
+  | { kind: 'scalar'; raw: string; valueType: ScalarValueType; pos: Pos; _separator?: boolean; quoted?: boolean }
   | { kind: 'concat'; nodes: AstNode[]; pos: Pos }
   | { kind: 'subst'; segments: Segment[]; optional: boolean; listSuffix: boolean; pos: Pos }
   | { kind: 'include'; qualifier: IncludeQualifier; path: string; required: boolean; pos: Pos }

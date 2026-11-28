@@ -403,13 +403,11 @@ Section headings (S1–S26) match the template exactly for cross-impl matrix ali
   status: ✅
 - **S13a.3** Self-ref before any prior value → undefined → error — §Self-Referential (L767)
   tests: tests/resolver.test.ts (S13a.3 describe block)
-  status: ✅ — the ⚠️ recorded here was stale: a 2026-05-13 probe observed
-  `circular substitution: a`, but the #120 self-reference widening (isOwner +
-  containsSubstByPath short-circuit, cross-impl with rs.hocon v1.5.1) has since routed
-  `a = ${a}` (no prior value) to `could not resolve substitution: ${a}` — the "undefined"
-  classification the spec asks for. A genuine two-step cycle (`a = ${b}, b = ${a}`) still
-  reports `circular substitution` (S13a.8). Both classifications are now pinned by tests
-  (2026-08-17) so a regression to the cycle message fails the suite.
+  status: ✅ — an error either way. Since the resolution layer (xx.hocon
+  docs/resolution-model.md §4.4, E23-am3, Lightbend 1.4.10), `a = ${a}` with a single
+  assignment makes no look-back view and is a cycle (`… is part of a cycle`), even with
+  `a` set in the environment; the bottom entry of a stacked field (`a = ${a}`,
+  `a = {k : 1}`) is the "undefined" classification (`could not resolve substitution`).
 - **S13a.4** Optional self-ref `${?foo}` disappears silently — §Self-Referential (L776)
   tests: tests/resolver.test.ts:291
   status: ✅

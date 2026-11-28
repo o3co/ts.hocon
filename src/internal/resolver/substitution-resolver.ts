@@ -1,725 +1,492 @@
-import { ResolveError } from '../../errors.js'
-import { numericObjectToArray } from '../../value/numeric-array.js'
-import type { HoconValue } from '../../value.js'
-import type { Segment } from '../lexer/token.js'
+/**
+ * Phase 2: resolve the model tree, top down and lazily.
+ *
+ * xx.hocon `docs/resolution-model.md` §3 (walking stacks, lookup, restricted
+ * resolution), §6 (cycles, with the interim rule of §6.3) and §7.2 (lookup
+ * order and the environment). Views are in views.ts, the memo in memo.ts, the
+ * merge rules in merge.ts and the §10.3 limits in limits.ts; this module only
+ * decides *where* each of them is consulted and *what* is done with the
+ * answer.
+ *
+ * A `${}` is resolved only when a value is taken out: the root object is
+ * resolved field by field (§3.1), and a substitution resolves only the
+ * ancestors on its path, each restricted to the next key (§3.3, §3.4).
+ */
+
+import { NotResolvedError, ResolveError } from '../../errors.js'
+import { Limits } from './limits.js'
+import { Memo } from './memo.js'
+import { Overlay, consolidate, fallback, foldEntries } from './merge.js'
+import { Substituted } from './substituted.js'
+import type { ResolveOptions } from './types.js'
+import { pathToKey } from './utils.js'
 import {
-  isConcat,
-  isResObj,
-  isSubst,
-  type ResObj,
-  type ResolveOptions,
-  type ResolverValue,
-  type SubstPlaceholder,
-  separatorValues,
-} from './types.js'
-import { containsSubstByPath, stringSegmentsToKey } from './fold-self-ref.js'
-import {
-  deepMergeHoconValues,
-  lookupPath,
-  lookupResObj,
-  segmentsToKey,
-} from './utils.js'
+  Concat,
+  Lst,
+  MISSING,
+  Missing,
+  Obj,
+  Partial,
+  Patch,
+  type Path,
+  type Result,
+  Scalar,
+  Slot,
+  type Stack,
+  Subst,
+  Unresolved,
+  type Val,
+  hasPath,
+  isResolved,
+  pathKey,
+  stackIgnoresFallbacks,
+  stackKey,
+} from './values.js'
+import { Empty, ROOT_VIEW, type Substitute, Substitutes, type View } from './views.js'
+
+/**
+ * §6.2: a re-entry, caught by the innermost active substitution frame (§6.3).
+ * `kind` is `marker` for an active `(Subst, View)` needed again (case a) and
+ * `empty` for a lookup that reached EMPTY (case b). `marker` is, in case (a),
+ * the pair needed again (§10.3: when it is the catching frame's own, the break
+ * is a self re-entry). Not an Error: it never leaves the resolver, and a
+ * dense web of optional cycles throws it often, so it carries no stack trace.
+ */
+class ReEntry {
+  constructor(
+    readonly kind: 'marker' | 'empty',
+    readonly marker?: string,
+  ) {}
+}
+
+// Identities of stacks (plain arrays) for memo keys.
+const stackIds = new WeakMap<Stack, number>()
+let nextStackId = 0
+function stackId(st: Stack): number {
+  let id = stackIds.get(st)
+  if (id === undefined) {
+    id = ++nextStackId
+    stackIds.set(st, id)
+  }
+  return id
+}
 
 export class SubstitutionResolver {
-  private resolving = new Set<string>()
-  private cache = new Map<string, HoconValue>()
-  // Tracks ConcatPlaceholder nodes currently being iterated by resolveConcat.
-  // Used by isSelfRef detection: fires only when found === a concat currently
-  // mid-iteration (i.e. we are inside found's own resolution), preventing the
-  // "foofoo" double-count without misfiring when an external field looks up the
-  // same concat via a substitution (multi-reviewer convergence fix).
-  //
-  // Spec deviation: the S13a.13 spec ★1 decision #1 specified path-equality
-  // preservation for self-ref detection. Round-2 multi-agent-review surfaced a
-  // false-positive on external lookups (`a = ${?a}foo; b = ${a}`), so the
-  // criterion was tightened to node-membership-in-iterating-set — strictly
-  // narrower than path-equality. Spec amendment deferred to a follow-up
-  // xx.hocon PR (see Phase 6 #3f close-out notes).
-  // A Set (not a WeakSet) so the priorReentry state can list its members;
-  // entries are removed in `finally`, so nothing outlives its iteration.
-  private resolvingConcats = new Set<object>()
-  // Path stack tracking the full dotted path of the field currently being
-  // assigned in `resolveResObj`. Leaf keys are pushed on entry to each
-  // `(key, val)` iteration and popped on exit, so nested objects build up
-  // the full path (e.g. `["o", "history"]` while resolving `o.history`).
-  //
-  // Used to tighten self-ref detection at the L192 found-lookup site:
-  // a substitution `${X}` whose looked-up value contains a Subst pointing
-  // at `X` is only a true self-reference when the field currently being
-  // assigned is `X` (or a descendant of `X`). Without this guard, an
-  // external lookup like `b = ${o}` (where o has a self-referential
-  // field) would mis-fire and short-circuit to o's prior, returning the
-  // wrong value for b. The is_owner gate (rfp prefix-matches s.segments)
-  // narrows the check to the owner case only.
-  //
-  // Cross-impl with rs.hocon v1.5.1's resolving_field_path (same purpose,
-  // same prefix-match semantics).
-  private resolvingFieldPath: string[] = []
+  private readonly memo = new Memo()
+  private readonly substitutes = new Substitutes(foldEntries)
+  // §3.5: a merged leaf rebuilt by another lookup is the same stack, interned
+  // by its entry instances.
+  private readonly interned = new Map<string, Stack>()
+  // §5.5: one Substituted per (value, substitution).
+  private readonly substituted = new Map<string, Substituted>()
+  // §6.1: the active (Subst, View) pairs.
+  private readonly active = new Set<string>()
+  // §10.3: the limits after a cycle break.
+  private readonly limits: Limits
+  private readonly useEnv: boolean
+  private readonly allowUnresolved: boolean
 
-  // S13a.12 recursion guard: field keys whose prior is currently being
-  // resolved through the prefix-self-ref branch. Saved priors are
-  // prefix-self-ref-free by the fold invariant, so re-entry only happens on
-  // a shape the fold could not see through (a live subst mid-navigation) —
-  // report it as a cycle instead of recursing forever.
-  private resolvingPrefixPriors = new Set<string>()
   /**
-   * Interim guard for the in-progress branch of `resolveSubst` (the ts
-   * counterpart of go.hocon#218 / rs.hocon#199). Per substitution key, the
-   * resolver state at each enclosing resolution of that key's saved prior. A
-   * prior can reach another in-progress key whose prior comes back here; that
-   * re-entry is legal and usually terminates, because the state has changed
-   * and the second pass takes different branches. A re-entry whose state
-   * equals an enclosing one repeats it, as `a = ${?b}` / `b = ${?a}` written
-   * twice did until the recursion limit fired: that cycle cannot be broken,
-   * so the optional form is nonexistent and the required form is an error,
-   * as in Lightbend.
-   *
-   * The state is the resolver state known to steer the branches a
-   * substitution takes here: the in-progress set, the S13a.12 prefix-prior
-   * guard set (`resolvingPrefixPriors`), the field path up to the longest
-   * substitution path in the document (`maxSubstLen`; the prefix branch and
-   * the owner checks compare the field path only against a substitution's
-   * segments, so deeper elements never matter), the concatenations being
-   * iterated (`resolvingConcats`, which the self-ref check consults), and
-   * the scope the prior is resolved in. Review found loadable configs that
-   * each omission changed. There are finitely many such states, so the
-   * nesting is finite. The cache is deliberately left out: a
-   * cycle through nested objects adds a deeper cache key on every lap, so a
-   * state that included it would never repeat. The full fix is the resolver
-   * redesign in o3co/xx.hocon#67 / #125.
+   * `documents` are the documents resolved together, which V of §10.3 counts
+   * (default: the root alone).
    */
-  private priorReentry = new Map<string, string[]>()
-  /** Longest substitution path (segments) in the document; see priorReentry. */
-  private readonly maxSubstLen: number
-  /** Value nodes the cache may still take; see VALUE_NODES_PER_SOURCE_NODE. */
-  private valueBudget: number
-  /**
-   * Where the priorReentry guard has cut a cycle. The value and work budgets
-   * apply only inside a computation that contains a cut, so acyclic input —
-   * deep nesting, long paths, repeated references — is never charged, and
-   * neither is a field resolved beside or after the one that held the cut
-   * (ts.hocon#241 review: a cut in one field made an unrelated 500-level
-   * literal chain under another key exceed the cap). A cut marks every field
-   * open at that moment, since each of them contains it: `cutFields` is how
-   * many of the outermost open fields are marked, and closing a field drops
-   * it. A cut outside any field marks the whole resolution. A cut can happen
-   * on input that loads (a re-entry the guard refuses where base found the
-   * same answer another way); that no such input changes result is
-   * established by differential, not by construction.
-   */
-  private cutFields = 0
-  private openFields = 0
-  private cutOutsideField = false
-  /** Objects numbered by `identity`. */
-  private identities = new Map<object, number>()
-  /**
-   * Substitutions resolved since the first cut; see WORK_AFTER_CUT. After a
-   * cut the guard lets every re-entry in a new state through, and the number
-   * of such states can grow exponentially with the cycle, so this bounds the
-   * CPU the way the value budget bounds the size.
-   */
-  private workAfterCut = 0
-
   constructor(
-    private root: ResObj,
-    private opts: ResolveOptions,
+    private readonly root: Obj,
+    private readonly opts: ResolveOptions,
+    documents?: readonly Obj[],
   ) {
-    const stats = documentStats(root)
-    this.maxSubstLen = stats.maxSubstLen
-    this.valueBudget = Math.min(stats.sourceNodes * VALUE_NODES_PER_SOURCE_NODE, MAX_VALUE_BUDGET)
+    this.limits = new Limits(documents ?? [root], opts.originDescription)
+    this.useEnv = opts.useSystemEnvironment !== false
+    this.allowUnresolved = opts.allowUnresolved === true
   }
 
-  /** The resolver state compared by the priorReentry guard. */
-  private reentryState(scope: ResObj): string {
-    return JSON.stringify([
-      [...this.resolving].sort(),
-      [...this.resolvingPrefixPriors].sort(),
-      this.resolvingFieldPath.slice(0, this.maxSubstLen),
-      [...this.resolvingConcats].map(c => this.identity(c)).sort((x, y) => x - y),
-      this.identity(scope),
-    ])
+  /** §3.1: the root object, resolved in the root view. */
+  resolve(): Obj {
+    return this.resolveObj(this.root, ROOT_VIEW, undefined)
   }
 
-  /**
-   * Charge `units` to the post-cut work budget (see WORK_AFTER_CUT). Called
-   * only once a cut has happened.
-   */
-  private chargeWork(units: number, s: SubstPlaceholder): void {
-    this.workAfterCut += units
-    if (this.workAfterCut <= WORK_AFTER_CUT) return
-    const key = segmentsToKey(s.segments)
-    throw new ResolveError(
-      this.originPrefix() + `substitution cycle too complex to resolve: ${key}`,
-      key,
-      s.line,
-      s.col,
-    )
+  // ---------------------------------------------------------- §3.2 stacks
+
+  /** §4.1: a slot's stack is its substitute when the view maps it. */
+  private stackOf(slot: Slot, view: View): Substitute {
+    return view.get(slot) ?? slot.stack
   }
 
   /**
-   * Work units for building and comparing one re-entry snapshot: it grows
-   * with the keys it holds and is compared against every enclosing snapshot
-   * of the same key, so a dense cycle under long keys made each call
-   * expensive though the number of calls stayed small (ts review round 2,
-   * pd_120_2000; the same unit as rs).
+   * §3.2 `valueOf(slot, view, restrict)`, with the stack memo of §5.3. The
+   * caller has checked that the slot is not EMPTY in the view.
    */
-  private snapshotUnits(depth: number): number {
-    let bytes = 0
-    for (const k of this.resolving) bytes += k.length
-    for (const k of this.resolvingPrefixPriors) bytes += k.length
-    for (let i = 0; i < Math.min(this.resolvingFieldPath.length, this.maxSubstLen); i++) bytes += this.resolvingFieldPath[i]!.length
-    bytes += this.resolvingConcats.size * 4
-    return (depth + 1) * (1 + Math.floor(bytes / 16))
-  }
-
-  /** Whether the current computation contains a cut (see cutFields). */
-  private charging(): boolean {
-    return this.cutFields > 0 || this.cutOutsideField
-  }
-
-  /** A stable number per object, for the priorReentry state. */
-  private identity(o: object): number {
-    let id = this.identities.get(o)
-    if (id === undefined) {
-      id = this.identities.size + 1
-      this.identities.set(o, id)
+  private valueOf(slot: Slot, view: View, restrict: Path | undefined): Result {
+    let st = this.stackOf(slot, view) as Stack
+    const below = view.below(slot.path)
+    const base = `${slot.id}|${stackId(st)}|${below}|`
+    const full = this.memo.stack(`${base}-`)
+    if (full !== undefined) {
+      if (restrict === undefined) return full
+      // A full result answers a restricted request, except for presence: a
+      // path the full result lacks (at any depth) is decided by the restricted
+      // walk, on the raw value (J2).
+      if (hasPath(full, restrict)) return full
     }
-    return id
-  }
-
-  /** Returns a prefix for error messages, including origin info when set. */
-  private originPrefix(): string {
-    return this.opts.originDescription ? `${this.opts.originDescription}: ` : ''
-  }
-
-  resolve(): HoconValue {
-    return this.resolveResObj(this.root)
-  }
-
-  private resolveResObj(obj: ResObj): HoconValue {
-    const result = new Map<string, HoconValue>()
-    for (const [key, val] of obj.fields) {
-      // The push/pop span covers BOTH the value resolution and the
-      // prior-chain resolution below: a prior belongs to this field's value
-      // stack, so a substitution inside it must see the full field path.
-      // With the field popped, a prior's reference into a sibling of this
-      // field (`a`'s prior holding `${bar.nested.x}` while resolving
-      // `bar.nested.a`) would satisfy the S13a.12 prefix-self-ref test
-      // against the truncated path [bar, nested] and mis-route to the
-      // prior of `nested` instead of the final tree.
-      this.resolvingFieldPath.push(key)
-      this.openFields++
-      const fullCacheKey = stringSegmentsToKey(this.resolvingFieldPath)
-      this.cache.delete(fullCacheKey)
-      try {
-        const resolved = this.resolveVal(val, obj)
-        if (resolved !== undefined) {
-          // Delayed merge: if both current and prior resolve to objects, deep merge
-          if (resolved.kind === 'object') {
-            const prior = obj.priorValues.get(key)
-            if (prior !== undefined) {
-              const priorResolved = this.resolveVal(prior, obj)
-              if (
-                priorResolved !== undefined &&
-                priorResolved.kind === 'object'
-              ) {
-                const finalValue = deepMergeHoconValues(
-                  priorResolved as HoconValue & { kind: 'object' },
-                  resolved as HoconValue & { kind: 'object' },
-                )
-                result.set(key, finalValue)
-                this.cacheValue(fullCacheKey, finalValue)
-                continue
-              }
-            }
-          }
-          result.set(key, resolved)
-          this.cacheValue(fullCacheKey, resolved)
-        } else {
-          // Unresolved optional substitution: fall back to prior value per HOCON spec
-          const prior = obj.priorValues.get(key)
-          if (prior !== undefined) {
-            const priorResolved = this.resolveVal(prior, obj)
-            if (priorResolved !== undefined) {
-              result.set(key, priorResolved)
-              this.cacheValue(fullCacheKey, priorResolved)
-            }
-          }
+    const key = restrict === undefined ? `${base}-` : `${base}${pathKey(restrict)}`
+    if (restrict !== undefined) {
+      const hit = this.memo.stack(key)
+      if (hit !== undefined) return hit
+    }
+    // The walk (W1–W5): the entries top first, each folded under the result
+    // so far, until the result ignores fallbacks.
+    if (slot.synth && st.length > 1) {
+      const ik = stackKey(st)
+      const held = this.interned.get(ik)
+      if (held === undefined) this.interned.set(ik, st)
+      else st = held
+    }
+    let merged: Stack | undefined
+    let owned = false // merged is a list of this walk's own
+    let own: Overlay | undefined // the walk's own merge overlay (§10.2)
+    for (let i = 0; i < st.length; i++) {
+      const e = st[i]!
+      if (merged !== undefined && stackIgnoresFallbacks(merged)) break // W1 cut
+      let r: Result
+      if (e instanceof Subst || e instanceof Concat) {
+        // W3 look-back: below this entry, the slot shows the rest of its stack
+        // (a merged leaf by its path and entries, §3.5). A single entry makes
+        // no view.
+        const inner = st.length > 1 ? view.with(slot, this.substitutes.get(st, i + 1)) : view
+        r = e instanceof Subst ? this.resolveSubst(e, inner, restrict) : this.resolveConcat(e, inner)
+      } else if (merged !== undefined && shadowed(merged, e)) {
+        continue // W2 shadow skip
+      } else if (e instanceof Obj) {
+        r = this.resolveObj(e, view, restrict) // W4 forward
+      } else {
+        r = this.resolveValue(e, view, restrict)
+      }
+      if (r instanceof Missing) continue // W5: a missing entry contributes nothing
+      const rs = entries(r)
+      if (merged === undefined) {
+        merged = rs
+        owned = false
+      } else if (
+        merged.length === 1 &&
+        rs.length === 1 &&
+        merged[0] instanceof Obj &&
+        rs[0] instanceof Obj &&
+        !merged[0].flag
+      ) {
+        // F5 object over object: one overlay per walk, extended in place.
+        if (merged[0] !== own) {
+          own = new Overlay([merged[0]])
+          merged = [own]
+          owned = true
         }
-      } finally {
-        // `continue` routes through here too — every exit pops.
-        this.resolvingFieldPath.pop()
-        this.openFields--
-        if (this.cutFields > this.openFields) this.cutFields = this.openFields
+        own.append(rs[0])
+      } else if (merged.length > 1 || rs.length > 1 || rs[0] instanceof Unresolved || merged[0] instanceof Unresolved) {
+        // F3 / F4 / F7 append (F2 cannot apply: W1 cut above), into a list of
+        // the walk's own, so a long stack is not copied per entry (§10.2).
+        if (!owned) {
+          merged = [...merged]
+          owned = true
+        }
+        for (const x of rs) merged.push(x)
+      } else {
+        merged = fallback(merged, rs, true)
+        owned = false
       }
     }
-    return { kind: 'object', fields: result }
+    if (merged === undefined) return MISSING
+    let result: Val
+    if (merged.length === 1) {
+      result = merged[0]!
+    } else if (restrict !== undefined) {
+      result = new Partial(merged)
+    } else {
+      // Unrestricted, entries stay apart only when one is unresolved
+      // (allowUnresolved): the stack stays unresolved, with every entry it
+      // kept.
+      const top = merged.find((x): x is Unresolved => x instanceof Unresolved)
+      result = new Unresolved(top?.value, undefined, merged)
+    }
+    this.memo.putStack(key, result)
+    return result
   }
 
-  /** S13a.12: walk resolved-object fields by segment text. A missing segment
-   * or a walk into a scalar/array is path-absent → undefined. */
-  private navigateResolved(v: HoconValue, remainder: string[]): HoconValue | undefined {
-    let cur: HoconValue = v
-    for (const seg of remainder) {
-      if (cur.kind !== 'object') return undefined
-      const next = cur.fields.get(seg)
-      if (next === undefined) return undefined
-      cur = next
+  // ---------------------------------------------------------- §3.4 / §3.6 values
+
+  private resolveValue(v: Val, view: View, restrict: Path | undefined): Result {
+    if (v instanceof Scalar) return v
+    if (v instanceof Lst) {
+      if (restrict !== undefined) return v // §3.4: a list is returned unchanged
+      const items: Val[] = []
+      for (const item of v.items) {
+        const r = this.resolveValue(item, view, undefined)
+        if (!(r instanceof Missing)) items.push(r) // §7.3: a missing item is dropped
+      }
+      return new Lst(items)
     }
-    return cur
+    if (v instanceof Obj) return this.resolveObj(v, view, restrict)
+    if (v instanceof Subst) return this.resolveSubst(v, view, restrict)
+    if (v instanceof Concat) return this.resolveConcat(v, view)
+    // allowUnresolved: a memoized object can hold one as a leaf; reading it
+    // again leaves it unresolved.
+    if (v instanceof Unresolved) return v
+    throw new ResolveError(`internal: cannot resolve ${v.constructor.name}`, '', 0, 0)
+  }
+
+  private resolveObj(o: Obj, view: View, restrict: Path | undefined): Obj {
+    if (restrict === undefined) {
+      // §3.6: every key in order; an EMPTY slot is absent (§4.3), a missing
+      // value is omitted.
+      const out = new Map<string, Slot>()
+      for (const [k, s] of o.fields) {
+        if (this.stackOf(s, view) instanceof Empty) continue
+        const r = this.valueOf(s, view, undefined)
+        if (!(r instanceof Missing)) out.set(k, new Slot(k, entries(r), s.path))
+      }
+      return new Obj(out, o.flag)
+    }
+    // §3.4: only key k changes, as a patch of the original (§10.2). An EMPTY
+    // slot stays, so that find reaches it.
+    const k = restrict[0]!
+    const rest = restrict.slice(1)
+    const child = o.getField(k)
+    if (child === undefined) return o
+    const st = this.stackOf(child, view)
+    if (st instanceof Empty) return o
+    if (rest.length === 0) {
+      // The leaf stays raw. If the view maps it, it carries the mapped stack
+      // but is still the same slot (its origin; a merged leaf stays a merged
+      // leaf, §10.1), so a merge sees the look-back and a further look-back
+      // advances it.
+      if (st === child.stack) return o
+      return new Patch(o, k, new Slot(k, st, child.path, child.synth, child.origin))
+    }
+    const r = this.valueOf(child, view, rest)
+    if (r instanceof Missing) return new Patch(o, k, undefined)
+    return new Patch(o, k, new Slot(k, entries(r), child.path, true))
   }
 
   /**
-   * Cache a resolved field value under `key` and each of its descendants
-   * under their own paths, deducting every entry's nodes from the value
-   * budget (see VALUE_NODES_PER_SOURCE_NODE).
+   * §1.3 with the concatenation memo of §5.2. Pieces resolve unrestricted,
+   * even under a restriction (§3.4).
    */
-  private cacheValue(key: string, value: HoconValue): void {
-    this.chargeValueBudget(key, value, Math.floor(key.length / 16))
-    this.cache.set(key, value)
-    if (value.kind !== 'object') return
-    for (const [childKey, child] of value.fields) {
-      this.cacheValue(`${key}.${stringSegmentsToKey([childKey])}`, child)
+  private resolveConcat(c: Concat, view: View): Result {
+    const key = `${c.id}|${view.below(c.fpath, true)}`
+    const hit = this.memo.concat(key)
+    if (hit !== undefined) return hit
+    const resolved: Val[] = []
+    let unresolved: Unresolved | undefined
+    for (const p of c.pieces) {
+      const r = p instanceof Subst ? this.resolveSubst(p, view, undefined) : this.resolveValue(p, view, undefined)
+      if (r instanceof Missing) continue // §1.3: an omitted optional piece
+      if (r instanceof Unresolved) {
+        // allowUnresolved: the concatenation stays unresolved, but the other
+        // pieces are still resolved, so a cycle in them aborts, and they are
+        // still joined below, so a type error between two known pieces raises
+        // (Lightbend leaves the reference as an unjoinable piece and joins the
+        // rest).
+        unresolved = unresolved ?? r
+      }
+      resolved.push(r)
     }
+    let result: Result = MISSING // every piece omitted
+    if (resolved.length > 0) {
+      if (unresolved === undefined) this.limits.joined(resolved, c) // §10.3: charged before the join
+      const joined = consolidate(resolved, false, c.line, c.col)
+      if (unresolved !== undefined) {
+        // Kept, not joined: weighed by its pieces when a lookup returns it (§10.3).
+        const kept = new Unresolved(c, joined)
+        this.limits.kept(kept, resolved)
+        return kept
+      }
+      if (joined.length !== 1) {
+        // An unresolved object next to a list cannot be joined yet. A type
+        // mismatch already known still raised above.
+        if (this.allowUnresolved) return new Unresolved(c, joined)
+        throw new ResolveError('internal: concatenation did not join', '', c.line, c.col)
+      }
+      result = joined[0]!
+    }
+    const again = this.memo.concat(key) // first completed result wins
+    if (again !== undefined) return again
+    if (!(result instanceof Missing)) this.memo.putConcat(key, result) // MISSING is not stored
+    return result
   }
 
   /**
-   * Deduct a value about to be cached from the value budget, once the guard
-   * has cut a cycle in the current computation (see cutFields); elsewhere,
-   * nothing is charged.
+   * §3.4 `child(v, key)`: descend one key of an object, or of the object
+   * layers on top of a partial stack (§11 J1), folding the key's raw stacks
+   * top first and stopping once the fold ignores fallbacks (W1).
+   *
+   * §8.2 / J7: under allowUnresolved, a kept unresolved value below an object
+   * layer may still hold or hide the key. Reaching it before the fold ignores
+   * fallbacks fails the lookup with NotResolved, which nothing catches
+   * [LB 1.4.10 ConfigDelayedMergeObject.attemptPeekWithPartialResolve]. A
+   * stack whose top entry is not an object is not an object: not found.
    */
-  private chargeValueBudget(key: string, value: HoconValue, extra = 0): void {
-    if (!this.charging()) return
-    // Stop counting once over the remaining budget: a shared array can be
-    // exponentially large while cheap to build (ts review round 2, arr40).
-    const n = extra + valueNodesUpTo(value, this.valueBudget - extra)
-    if (n > this.valueBudget) {
-      throw new ResolveError(
-        this.originPrefix() +
-          `resolved value too large: ${key} keeps growing (a cycle through nested objects?)`,
-        key,
-        0,
-        0,
-      )
+  private static child(v: Val, key: string, path: Path): Slot | undefined {
+    if (v instanceof Obj) return v.getField(key)
+    if (v instanceof Partial) {
+      let st: Stack | undefined
+      for (let i = 0; i < v.stack.length; i++) {
+        const layer = v.stack[i]!
+        if (!(layer instanceof Obj)) {
+          if (layer instanceof Unresolved && i > 0) throw new NotResolvedError(pathToKey(path))
+          break // J1: a resolved non-object ends the objects
+        }
+        const f = layer.getField(key)
+        if (f === undefined) continue
+        st = st === undefined ? f.stack : fallback(st, f.stack, true)
+        if (stackIgnoresFallbacks(st)) break // cut (W1): nothing below can contribute
+      }
+      return st === undefined ? undefined : new Slot(key, st, path, true)
     }
-    this.valueBudget -= n
+    return undefined
   }
 
-  private resolveVal(v: ResolverValue, scope: ResObj): HoconValue | undefined {
-    if (isSubst(v)) {
-      const resolved = this.resolveSubst(v, scope)
-      // After a cut, also charge every substitution result as it is produced,
-      // so an array or string that doubles on every lap of a cycle is stopped
-      // while it is being built, not after its field is complete (a ring of
-      // `a_i = [${?a_i+1}, ${?a_i+1}]` written twice; go.hocon#223 /
-      // rs.hocon#203 review).
-      if (resolved !== undefined) this.chargeValueBudget(segmentsToKey(v.segments), resolved)
-      return resolved
-    }
-    if (isConcat(v)) {
-      // Mark this ConcatPlaceholder as mid-iteration so that resolveSubst can
-      // detect a true self-ref (the substitution's found value IS this concat,
-      // currently being iterated) vs an external lookup of the same field.
-      this.resolvingConcats.add(v)
-      try {
-        const concatResult = this.resolveConcat(v.nodes, scope, v.line, v.col)
-        return concatResult  // may be undefined (all-optional-undef or allowUnresolved)
-      } finally {
-        this.resolvingConcats.delete(v)
+  // ---------------------------------------------------------- §3.3 lookup
+
+  /**
+   * `find(path, view)`: the leaf slot, or undefined. `reachedEmpty` is true
+   * when the walk reached an EMPTY slot that counts as a re-entry (§4.4).
+   */
+  private find(path: Path, view: View, s: Subst): { slot: Slot | undefined; reachedEmpty: boolean } {
+    let slot = this.root.getField(path[0]!)
+    if (slot === undefined) return { slot: undefined, reachedEmpty: false }
+    for (let j = 0; j < path.length; j++) {
+      const st = this.stackOf(slot, view)
+      if (st instanceof Empty) {
+        // §4.4 own-path exception: the slot's own reference, written in the
+        // bottom entry, is simply not found.
+        if (samePath(s.path, slot.path) && st.owned.has(s)) return { slot: undefined, reachedEmpty: false }
+        return { slot: undefined, reachedEmpty: true }
       }
+      if (j === path.length - 1) return { slot, reachedEmpty: false }
+      // Only the ancestors are resolved, each restricted to the rest.
+      const v = this.valueOf(slot, view, path.slice(j + 1))
+      if (v instanceof Missing) return { slot: undefined, reachedEmpty: false }
+      const nxt = SubstitutionResolver.child(v, path[j + 1]!, [...slot.path, path[j + 1]!])
+      if (nxt === undefined) return { slot: undefined, reachedEmpty: false }
+      slot = nxt
     }
-    if (isResObj(v)) return this.resolveResObj(v)
-    const hv = v as HoconValue
-    if (hv.kind === 'array') {
-      // S13.12 (HOCON.md L635): an element that resolves to nothing (an
-      // undefined optional substitution) is NOT added — Lightbend yields
-      // [1, 3] for `[1, ${?missing}, 3]`, never [1, null, 3]. A literal
-      // `null` element resolves to a null scalar (not undefined) and is kept.
-      const items: HoconValue[] = []
-      for (const item of hv.items) {
-        const resolved = this.resolveVal(item as ResolverValue, scope)
-        if (resolved === undefined) continue
-        items.push(resolved)
-      }
-      return { kind: 'array', items }
-    }
-    return hv
+    return { slot, reachedEmpty: false }
   }
 
-  private resolveSubst(
-    s: SubstPlaceholder,
-    scope: ResObj,
-  ): HoconValue | undefined {
-    if (this.charging()) this.chargeWork(1, s)
-    if (s.knownAbsent) {
-      // A required substitution folded to knownAbsent (S13a.12 prefix fold
-      // with no below value at the navigated path) is the spec's "undefined"
-      // classification — an error, not a silent disappearance. The `+=`
-      // chain-bottom sentinel (go.hocon#134) is always `${?…}` and keeps the
-      // silent path. allowUnresolved leaves the placeholder in place, and the
-      // key keeps the `[]` suffix so `${X[]}` reports (and, under
-      // allowUnresolved, occupies) its own path.
-      if (!s.optional) {
-        if (this.opts.allowUnresolved) return s as unknown as HoconValue
-        const k = s.listSuffix
-          ? `${segmentsToKey(s.segments)}[]`
-          : segmentsToKey(s.segments)
-        throw new ResolveError(
-          `${this.originPrefix()}could not resolve substitution: \${${k}}`,
-          k,
-          s.line,
-          s.col,
-        )
+  // ---------------------------------------------------------- §6 substitutions
+
+  /** §6.1 (with the substitution memo of §5.1) around the lookup of §7.2. */
+  private resolveSubst(s: Subst, view: View, restrict: Path | undefined): Result {
+    const hit = this.memo.subst(s)
+    if (hit !== undefined) {
+      const result = hit.result
+      const again =
+        restrict !== undefined &&
+        restrict.length > 0 &&
+        (isKeptStack(result) || (result instanceof Obj && !hasPath(result, restrict)))
+      if (!again) return result
+      // §5.3 presence: decided by a restricted resolution in the view that
+      // produced the memoized result. A kept stack (§8.2) is always resolved
+      // again under the restriction: presence is judged on the raw stack
+      // (J7), never on a memoized result.
+      view = hit.view
+    }
+    // §6.1: only document-slot mappings make a marker fresh (§3.5).
+    const marker = `${s.id}|${view.slotKey}`
+    if (this.active.has(marker)) throw new ReEntry('marker', marker) // §6.2 (a)
+    this.limits.frameStarted(s) // §10.3: a lookup, counted while armed
+    this.active.add(marker)
+    let mark = this.memo.mark()
+    let cycleBreak = false
+    let r: Result
+    try {
+      // §7.2 steps 1–2: the full path, then (only if not found) the path as
+      // written in an included file.
+      let { slot, reachedEmpty } = this.find(s.path, view, s)
+      if (slot === undefined && s.prefixLen > 0) {
+        const second = this.find(s.path.slice(s.prefixLen), view, s)
+        slot = second.slot
+        reachedEmpty = reachedEmpty || second.reachedEmpty
+      }
+      // §5.4: what find memoized is kept if the leaf's resolution re-enters.
+      mark = this.memo.mark()
+      if (slot === undefined) {
+        const env = this.fromEnv(s) // step 3
+        if (env !== undefined) r = env
+        else if (reachedEmpty) throw new ReEntry('empty') // §6.2 (b)
+        else r = this.undefinedSubst(s) // step 4
+      } else {
+        // The leaf resolves under the caller's restriction (§3.3). Found means
+        // present: a found leaf that is MISSING never falls back to the
+        // original path or the environment (#123).
+        r = this.valueOf(slot, view, restrict)
+        if (r instanceof Obj) r = this.substitutedOf(r, s)
+        if (r instanceof Missing && !s.optional) {
+          if (!this.allowUnresolved) throw this.error(s, 'could not resolve substitution')
+          r = new Unresolved(s)
+        }
+      }
+      if (restrict === undefined && !(r instanceof Missing)) this.limits.lookedUp(r, s) // §10.3: what an unrestricted lookup built
+    } catch (e) {
+      if (!(e instanceof ReEntry)) throw e
+      // §6.3 [interim]: the innermost active frame catches. Work done since
+      // the frame's mark is abandoned (§5.4).
+      this.memo.rollback(mark)
+      if (!s.optional) throw this.error(s, 'circular substitution', 'is part of a cycle')
+      r = MISSING
+      cycleBreak = e.kind === 'marker'
+      // §10.3: an optional break arms the limits, unless the substitution met
+      // only itself (`x = ${?x}`).
+      this.limits.cycleBreak(e.kind === 'marker' && e.marker === marker)
+    } finally {
+      this.active.delete(marker)
+      this.limits.frameFinished() // the outermost frame closes the region
+    }
+    if (restrict === undefined || r instanceof Missing || isResolved(r)) {
+      if (this.memo.hasSubst(s)) {
+        // first completed result wins
+        if (restrict === undefined) return this.memo.subst(s)!.result
+        return r
+      }
+      // MISSING is remembered only when it broke a cycle (§5.1).
+      if (!(r instanceof Missing) || cycleBreak) this.memo.putSubst(s, r, view)
+    }
+    return r
+  }
+
+  /** §5.5, once per (value, substitution): a rebuilt merged leaf then has the same entries (§3.5). */
+  private substitutedOf(r: Obj, s: Subst): Substituted {
+    if (r instanceof Substituted) return r // already rewritten (see Substituted)
+    const key = `${r.id}|${s.id}`
+    let held = this.substituted.get(key)
+    if (held === undefined) {
+      held = new Substituted(r, s, s.path)
+      this.substituted.set(key, held)
+    }
+    return held
+  }
+
+  /** §7.2 step 3 (E17): the full dotted path first, then the original. */
+  private fromEnv(s: Subst): Val | undefined {
+    if (!this.useEnv) return undefined
+    const names = [s.path.join('.')]
+    if (s.prefixLen > 0) names.push(s.path.slice(s.prefixLen).join('.'))
+    if (s.listSuffix) {
+      // S13c: NAME_0, NAME_1, … as a list; the first name whose _0 is set wins
+      // entirely.
+      for (const base of names) {
+        if (this.envVar(`${base}_0`) === undefined) continue
+        const items: Val[] = []
+        for (let i = 0; ; i++) {
+          const v = this.envVar(`${base}_${i}`)
+          if (v === undefined) break
+          items.push(new Scalar(v, 'string', true))
+        }
+        return new Lst(items)
       }
       return undefined
     }
-
-    // S13a.12 (HOCON.md L791): a substitution whose target lies INSIDE the
-    // field currently being resolved (the field path is a proper prefix of
-    // the target path, e.g. `foo : ${foo.a}` while resolving `foo`) is
-    // self-referential and resolves against the field's "below" value — its
-    // saved prior — never the final tree, which would see the layers ABOVE
-    // the substitution. The exact-key case (`foo : ${foo}`) keeps its
-    // existing prior machinery further down.
-    {
-      const rfp = this.resolvingFieldPath
-      const sTexts = s.segments.map(seg => seg.text)
-      if (
-        rfp.length > 0 &&
-        rfp.length < sTexts.length &&
-        stringSegmentsToKey(sTexts.slice(0, rfp.length)) === stringSegmentsToKey(rfp)
-      ) {
-        const guardKey = stringSegmentsToKey(rfp)
-        const prior = scope.priorValues.get(rfp[rfp.length - 1]!)
-        if (prior !== undefined && !this.resolvingPrefixPriors.has(guardKey)) {
-          this.resolvingPrefixPriors.add(guardKey)
-          try {
-            const priorResolved = this.resolveVal(prior, scope)
-            if (priorResolved !== undefined) {
-              const navigated = this.navigateResolved(priorResolved, sTexts.slice(rfp.length))
-              if (navigated !== undefined) return navigated
-            }
-          } finally {
-            this.resolvingPrefixPriors.delete(guardKey)
-          }
-        }
-        if (s.optional) return undefined
-        if (this.opts.allowUnresolved) return s as unknown as HoconValue
-        const k = s.listSuffix
-          ? `${segmentsToKey(s.segments)}[]`
-          : segmentsToKey(s.segments)
-        throw new ResolveError(
-          `${this.originPrefix()}could not resolve substitution: \${${k}}`,
-          k,
-          s.line,
-          s.col,
-        )
-      }
-    }
-
-    // Cache key includes listSuffix to prevent `${X}` and `${X[]}` collisions:
-    // both resolve via different code paths (scalar fallback vs resolveEnvList)
-    // and can produce different values, so they must occupy distinct cache slots.
-    // Pin: tests/env-var-list.test.ts S13c cache-disambiguation regression.
-    const key = s.listSuffix
-      ? `${segmentsToKey(s.segments)}[]`
-      : segmentsToKey(s.segments)
-
-    if (this.cache.has(key)) return this.cache.get(key)!
-
-    if (this.resolving.has(key)) {
-      // Cycle detected: try prior value for self-referential substitutions.
-      // Use s.segments.length > 1 (same criterion as the resolvingConcats short-circuit
-      // below) to correctly handle dotted-path-at-root (e.g. ${foo.a} where prefixLen=0
-      // but segments.length=2).
-      let prior: ResolverValue | undefined
-      if (s.segments.length > 1) {
-        const leafSeg = s.segments[s.segments.length - 1]?.text ?? ''
-        const parentScope = lookupResObj(
-          this.root,
-          s.segments.slice(0, s.segments.length - 1),
-        )
-        prior = parentScope?.priorValues.get(leafSeg)
-      } else {
-        const rootSeg = s.segments[0]?.text ?? ''
-        prior =
-          scope.priorValues.get(rootSeg) ?? this.root.priorValues.get(rootSeg)
-      }
-      const outer = this.priorReentry.get(key)
-      if (prior !== undefined && this.charging()) this.chargeWork(this.snapshotUnits(outer?.length ?? 0), s)
-      const state = prior === undefined ? '' : this.reentryState(scope)
-      if (prior !== undefined && !outer?.includes(state)) {
-        // Clone the resolving set so that resolving the prior value can re-resolve
-        // other paths currently in the set, while key (still present in the clone)
-        // continues to guard against infinite recursion on the same path.
-        const saved = this.resolving
-        this.resolving = new Set(saved)
-        const stack = outer ?? []
-        stack.push(state)
-        this.priorReentry.set(key, stack)
-        try {
-          return this.resolveVal(prior, scope)
-        } finally {
-          this.resolving = saved
-          stack.pop()
-          if (stack.length === 0) this.priorReentry.delete(key)
-        }
-      }
-      // No prior, or re-entering it would repeat an enclosing resolution
-      // (see priorReentry): the cycle cannot be broken here.
-      if (prior !== undefined) {
-        if (this.openFields === 0) this.cutOutsideField = true
-        else this.cutFields = this.openFields
-      }
-      if (s.optional) return undefined
-      throw new ResolveError(
-        this.originPrefix() + `circular substitution: ${key}`,
-        key,
-        s.line,
-        s.col,
-      )
-    }
-
-    this.resolving.add(key)
-    try {
-      const found = lookupPath(this.root, s.segments)
-      if (found !== undefined) {
-        // S13a.13 / spec L841: if `found` is a ConcatPlaceholder that is currently
-        // mid-iteration (its nodes are being evaluated by an outer resolveConcat that
-        // called resolveSubst on one of those nodes), then this substitution IS a
-        // self-ref inside that concat.  Short-circuit to prior (or no-prior) to avoid
-        // the outer concat double-counting its own literal suffix (e.g. "foofoo" instead
-        // of "foo" for a = ${?a}foo with no prior a).
-        //
-        // Critically, resolvingConcats.has(found) is FALSE when an *external* field
-        // (e.g. b = ${a}) looks up field a — found is not mid-iteration there, so
-        // resolveVal(found) proceeds normally and the cycle guard inside handles any
-        // internal self-ref correctly.  This is the multi-reviewer convergence fix
-        // (go.hocon + rs.hocon independently flagged the regression).
-        // #120-equivalent widening: the pre-fix check only fired when `found`
-        // was a ConcatPlaceholder currently mid-iteration. For value-interior
-        // self-references (array element or object field-value, e.g.
-        // `a = [${a}, "x"]` or `o = { history = ${o}, v = 2 }`), `found` is
-        // a HoconValue array or a ResObj — not a Concat — so the pre-fix
-        // check missed them and the resolver fell through to resolveVal(found),
-        // which recursively re-entered the same value and overflowed the
-        // stack. The widening adds a path-based check (is_owner gate + walk
-        // through Subst / Concat / array / object / ResObj for the same
-        // target segments) that fires for any wrapping shape. The is_owner
-        // gate preserves the Phase 6 #3f false-positive guard: only fire
-        // when the field currently being resolved IS the substitution's
-        // target (or a descendant). Cross-impl with rs.hocon v1.5.1.
-        const rfp = this.resolvingFieldPath
-        const isOwner =
-          rfp.length >= s.segments.length &&
-          s.segments.every((seg, i) => rfp[i] === seg.text)
-        const isSelfRef =
-          (isConcat(found) && this.resolvingConcats.has(found)) ||
-          (isOwner && containsSubstByPath(found, s.segments))
-        if (isSelfRef) {
-          let prior: ResolverValue | undefined
-          if (s.segments.length > 1) {
-            const leafSeg = s.segments[s.segments.length - 1]?.text ?? ''
-            const parentScope = lookupResObj(
-              this.root,
-              s.segments.slice(0, s.segments.length - 1),
-            )
-            prior = parentScope?.priorValues.get(leafSeg)
-          } else {
-            const rootSeg = s.segments[0]?.text ?? ''
-            prior =
-              scope.priorValues.get(rootSeg) ??
-              this.root.priorValues.get(rootSeg)
-          }
-          if (prior !== undefined) {
-            const result = this.resolveVal(prior, scope)
-            if (result !== undefined) this.cache.set(key, result)
-            return result
-          }
-          // No prior: short-circuit (spec L841).
-          if (s.optional) return undefined
-          throw new ResolveError(
-            `${this.originPrefix()}could not resolve substitution: \${${key}}`,
-            key,
-            s.line,
-            s.col,
-          )
-        }
-        let result = this.resolveVal(found, scope)
-        // Delayed merge in substitution context: if the resolved value is an object
-        // and there's a prior value for the leaf segment that also resolves to an object,
-        // deep merge them (prior as base, current on top).
-        // For non-relativized paths: only single-segment (e.g. ${a}), not multi-segment
-        // (e.g. ${a.b}) which would incorrectly merge the prior of 'a'.
-        // For relativized paths: effective segment count (after prefix) must be 1.
-        const effectiveLen = s.segments.length - s.prefixLen
-        if (
-          effectiveLen === 1 &&
-          result !== undefined &&
-          result.kind === 'object'
-        ) {
-          const leafSeg = s.segments[s.segments.length - 1]?.text ?? ''
-          // Find the prior value: for relativized paths, walk from root to the parent scope
-          let prior: ResolverValue | undefined
-          if (s.prefixLen > 0) {
-            const parentScope = lookupResObj(
-              this.root,
-              s.segments.slice(0, s.segments.length - 1),
-            )
-            prior = parentScope?.priorValues.get(leafSeg)
-          } else {
-            prior =
-              scope.priorValues.get(leafSeg) ??
-              this.root.priorValues.get(leafSeg)
-          }
-          if (prior !== undefined) {
-            const priorResolved = this.resolveVal(prior, scope)
-            if (
-              priorResolved !== undefined &&
-              priorResolved.kind === 'object'
-            ) {
-              result = deepMergeHoconValues(
-                priorResolved as HoconValue & { kind: 'object' },
-                result as HoconValue & { kind: 'object' },
-              )
-            }
-          }
-        }
-        if (result !== undefined) this.cache.set(key, result)
-        return result
-      }
-
-      // S14c.2 (xx.hocon#22 C4): original-path config fallback for relativized substitutions.
-      //
-      // When a substitution inside an included file references an ancestor-scope variable
-      // that doesn't exist at the relativized path, try the ORIGINAL (non-relativized) path
-      // against the merged root. This matches Lightbend's "resolve against the fully merged
-      // tree" behaviour — included files see ancestor variables that don't exist at the
-      // include's prefix scope.
-      //
-      // Tried only after the relativized lookup misses, so the relativized path still wins
-      // when both exist. Tried BEFORE env-var fallback so config values take precedence over
-      // env vars (matching Lightbend 1.4.6 ResolveSource.java:100-130 ordering).
-      //
-      // Delayed-merge mirror: when the fallback resolves to an Object AND the original path
-      // is single-segment AND root has a prior value for that segment, deep-merge prior +
-      // current — same rule the primary lookup applies (lines 286-323 above). Without this,
-      // `y = { a: 1 }; y = ${z}; z = { b: 2 }; bar { include "..." }` where inner does
-      // `ref = ${y}` would yield `bar.ref = { b: 2 }` via the fallback while `y` at root
-      // would yield `{ a: 1, b: 2 }` — a silent divergence. See R2 in cluster spec §8.
-      //
-      // Ported from rs.hocon substitution_resolver.rs:443-493 (rs.hocon#44 / PR #117).
-      if (s.prefixLen > 0 && s.segments.length > s.prefixLen) {
-        const originalSegments = s.segments.slice(s.prefixLen)
-        const fallbackFound = lookupPath(this.root, originalSegments)
-        if (fallbackFound !== undefined) {
-          let result = this.resolveVal(fallbackFound, scope)
-          // Delayed-merge mirror: single-segment original path + root object → deep merge prior.
-          if (originalSegments.length === 1 && result !== undefined && result.kind === 'object') {
-            const rootSeg = originalSegments[0]?.text ?? ''
-            const prior = this.root.priorValues.get(rootSeg)
-            if (prior !== undefined) {
-              const priorResolved = this.resolveVal(prior, scope)
-              if (priorResolved !== undefined && priorResolved.kind === 'object') {
-                result = deepMergeHoconValues(
-                  priorResolved as HoconValue & { kind: 'object' },
-                  result as HoconValue & { kind: 'object' },
-                )
-              }
-            }
-          }
-          if (result !== undefined) this.cache.set(key, result)
-          return result
-        }
-      }
-
-      // S13c: env-var list expansion — gated on useSystemEnvironment (E12 gate)
-      if (s.listSuffix && this.opts.useSystemEnvironment !== false) {
-        const result = this.resolveEnvList(s)
-        if (result !== undefined) {
-          this.cache.set(key, result)
-          return result
-        }
-        // No _0 found in any candidate base — do NOT fall through to scalar fallback.
-        if (s.optional) return undefined
-        // Don't append `[]` to `key` — after the listSuffix-aware cache key
-        // change (Codex C1 fix), `key` already ends in `[]`. Build the env-base
-        // name once from segments for the "(no environment variables …)" hint.
-        const envBase = s.segments.map((seg: Segment) => seg.text).join('.')
-        throw new ResolveError(
-          `${this.originPrefix()}could not resolve substitution: \${${key}} (no environment variables ${envBase}_0, ${envBase}_1, … set)`,
-          key,
-          s.line,
-          s.col,
-        )
-      } else if (s.listSuffix) {
-        // useSystemEnvironment=false: treat listSuffix as unresolvable
-        if (s.optional) return undefined
-        if (this.opts.allowUnresolved) return s as unknown as HoconValue
-        throw new ResolveError(
-          `${this.originPrefix()}could not resolve substitution: \${${key}}`,
-          key,
-          s.line,
-          s.col,
-        )
-      }
-
-      // Env var fallback — use raw dot-join (no quoting) to match Lightbend behavior.
-      // Only consulted when useSystemEnvironment is not explicitly false (E12 gate).
-      if (this.opts.useSystemEnvironment !== false) {
-        const envKey = s.segments.map((seg: Segment) => seg.text).join('.')
-        const envVal =
-          this.envVar(envKey) ??
-          (s.prefixLen > 0
-            ? this.envVar(s.segments.slice(s.prefixLen).map((seg: Segment) => seg.text).join('.'))
-            : undefined)
-        if (envVal !== undefined) {
-          const result: HoconValue = { kind: 'scalar', raw: envVal, valueType: 'string' }
-          this.cache.set(key, result)
-          return result
-        }
-      }
-
-      if (s.optional) return undefined
-      if (this.opts.allowUnresolved) {
-        // Leave unresolved: return the placeholder as-is so the ResObj output
-        // retains it for containsPlaceholders / later resolution passes.
-        return s as unknown as HoconValue
-      }
-      throw new ResolveError(
-        `${this.originPrefix()}could not resolve substitution: \${${key}}`,
-        key,
-        s.line,
-        s.col,
-      )
-    } finally {
-      this.resolving.delete(key)
-    }
-  }
-
-  /**
-   * S13c: scan environment for NAME_0, NAME_1, … and return an Array<Scalar(String)>.
-   *
-   * Candidate bases follow the same fully-qualified→bare order used by the scalar
-   * env fallback. The first base whose _0 key is present wins entirely — no
-   * cross-base merging (spec §Relativized fallback precedence rules).
-   *
-   * Returns the HoconValue Array if any candidate base has _0, or undefined if
-   * none do (caller applies optional/required handling).
-   */
-  private resolveEnvList(s: SubstPlaceholder): HoconValue | undefined {
-    const bases = this.candidateBases(s)
-    for (const base of bases) {
-      const key0 = base + '_0'
-      if (this.envVar(key0) === undefined) continue
-      // _0 is present — scan _0, _1, … until first absent index
-      const items: HoconValue[] = []
-      for (let i = 0; ; i++) {
-        const v = this.envVar(base + '_' + i)
-        if (v === undefined) break
-        items.push({ kind: 'scalar', raw: v, valueType: 'string' })
-      }
-      return { kind: 'array', items }
+    for (const name of names) {
+      const value = this.envVar(name)
+      if (value !== undefined) return new Scalar(value, 'string', true)
     }
     return undefined
   }
@@ -734,252 +501,55 @@ export class SubstitutionResolver {
     return Object.prototype.hasOwnProperty.call(this.opts.env, name) ? this.opts.env[name] : undefined
   }
 
-  /**
-   * Return the candidate base names for env-var-list lookup, in precedence order.
-   * Mirrors the fully-qualified→bare fallback used by the scalar env path.
-   */
-  private candidateBases(s: SubstPlaceholder): string[] {
-    const full = s.segments.map((seg: Segment) => seg.text).join('.')
-    if (s.prefixLen === 0) return [full]
-    const bare = s.segments.slice(s.prefixLen).map((seg: Segment) => seg.text).join('.')
-    return [full, bare]
+  /** §7.2 step 4: nothing found anywhere. */
+  private undefinedSubst(s: Subst): Result {
+    if (s.optional) return MISSING
+    if (s.listSuffix && this.useEnv) {
+      const base = s.path.join('.')
+      throw this.error(s, 'could not resolve substitution', `(no environment variables ${base}_0, ${base}_1, … set)`)
+    }
+    if (this.allowUnresolved) return new Unresolved(s)
+    throw this.error(s, 'could not resolve substitution')
   }
 
-  private resolveConcat(nodes: ResolverValue[], scope: ResObj, line = 0, col = 0): HoconValue | undefined {
-    const rawResolved = nodes.map((n) => this.resolveVal(n, scope))
-
-    // If allowUnresolved=true, any resolved "value" that is actually a SubstPlaceholder
-    // (returned as `s as unknown as HoconValue`) means the concat cannot fully resolve.
-    // Return the placeholder cast as HoconValue so stripPlaceholderFields can detect and
-    // strip it — this correctly marks the whole concat field as unresolved
-    // (hadPlaceholders=true, getter → NotResolvedError). Returning undefined would work
-    // for NotResolvedError but would make isResolved() a false-positive (the field would
-    // appear absent, not placeholder-marked).
-    if (this.opts.allowUnresolved) {
-      for (const v of rawResolved) {
-        if (v !== undefined && isSubst(v as ResolverValue)) {
-          return v  // placeholder cast as HoconValue — stripped by stripPlaceholderFields
-        }
-      }
-    }
-
-    const resolved = rawResolved.filter((v): v is HoconValue => v !== undefined)
-
-    // All nodes were optional and all resolved to undefined → field omitted (HOCON spec).
-    if (resolved.length === 0) return undefined
-    if (resolved.length === 1) return resolved[0] as HoconValue
-
-    // Filter parser-inserted separator whitespace (tracked via separatorValues WeakSet),
-    // NOT user-authored values like '' or ' ' which should prevent object merging.
-    const nonSep = resolved.filter((v) => !separatorValues.has(v))
-
-    if (nonSep.length === 0) {
-      // All resolved values are parser-inserted separators (e.g. concat collapsed to
-      // whitespace tokens after optional substitutions resolved away). Concatenate the
-      // raw scalars rather than dropping all but the first separator value.
-      const str = resolved
-        .map((v) => (v.kind === 'scalar' ? v.raw : JSON.stringify(v)))
-        .join('')
-      return { kind: 'scalar', raw: str, valueType: 'string' }
-    }
-
-    // True left-to-right pairwise fold per spec §"Multi-piece concat is left-to-right pairwise
-    // (NORMATIVE)". This matches Lightbend ConfigConcatenation.consolidate semantics.
-    //
-    // Critically, Object + Object produces an object (not an array), so overlapping numeric
-    // keys in adjacent objects are merged before the object side meets an array partner.
-    // A single-pass "classify first, then iterate" loop gets this wrong for overlapping keys.
-    // Full type-pair matrix is enforced inside joinPair — see inline comments.
-    // joinPair — full type-pair matrix (NORMATIVE per spec S10.4, S10.13, S10.19):
-    //   Object + Object → deep-merge (S10.3)
-    //   Array  + Object → try numericObjectToArray; if None → ERROR (S10.4/S10.19)
-    //   Object + Array  → try numericObjectToArray; if None → ERROR (S10.4/S10.19)
-    //   Array  + Array  → array-concat
-    //   Array  + Scalar → ERROR (S10.13)
-    //   Scalar + Array  → ERROR (S10.13)
-    //   Object + Scalar → ERROR (S10.13)
-    //   Scalar + Object → ERROR (S10.13)
-    //   Scalar + Scalar → string-concat (S10)
-    const joinPair = (left: HoconValue, right: HoconValue): HoconValue => {
-      if (left.kind === 'object' && right.kind === 'object') {
-        // S10.3: both objects — deep-merge (later value wins on duplicate keys)
-        return deepMergeHoconValues(left, right)
-      }
-      if (left.kind === 'array' && right.kind === 'object') {
-        // S15.3: list + object — attempt numeric conversion on the object side
-        const converted = numericObjectToArray(right)
-        if (converted !== null) {
-          return { kind: 'array', items: [...left.items, ...converted] }
-        }
-        // Non-numeric-keyed object cannot convert — spec L385 forbids array+object mix
-        throw new ResolveError(
-          'cannot concatenate array with object: value concatenation requires same-kind operands (S10.4)',
-          '',
-          line,
-          col,
-        )
-      }
-      if (left.kind === 'object' && right.kind === 'array') {
-        // S15.3: object + list — attempt numeric conversion on the object side
-        const converted = numericObjectToArray(left)
-        if (converted !== null) {
-          return { kind: 'array', items: [...converted, ...right.items] }
-        }
-        // Non-numeric-keyed object cannot convert — spec L385 forbids object+array mix
-        throw new ResolveError(
-          'cannot concatenate object with array: value concatenation requires same-kind operands (S10.4)',
-          '',
-          line,
-          col,
-        )
-      }
-      if (left.kind === 'array' && right.kind === 'array') {
-        return { kind: 'array', items: [...left.items, ...right.items] }
-      }
-      // Spec L373: arrays and objects cannot appear in string value concatenation (S10.13)
-      if (left.kind === 'array' || right.kind === 'array') {
-        throw new ResolveError(
-          `cannot concatenate ${left.kind} with ${right.kind}: arrays and objects may not appear in string value concatenation (S10.13)`,
-          '',
-          line,
-          col,
-        )
-      }
-      if (left.kind === 'object' || right.kind === 'object') {
-        throw new ResolveError(
-          `cannot concatenate ${left.kind} with ${right.kind}: arrays and objects may not appear in string value concatenation (S10.13)`,
-          '',
-          line,
-          col,
-        )
-      }
-      // Scalar + Scalar — string concat per S10
-      return { kind: 'scalar', raw: left.raw + right.raw, valueType: 'string' }
-    }
-
-    // Pairwise left-to-right reduce over non-separator elements.
-    // For the string-concat case we must include separator whitespace tokens (they are
-    // user-meaningful in string context), so fall back to the full `resolved` list when the
-    // fold result is a scalar to preserve whitespace joining.
-    const [head, ...tail] = nonSep
-    const folded = tail.reduce(joinPair, head as HoconValue)
-
-    // If the result is scalar and there were separator tokens, re-run as plain string concat
-    // over all resolved values so whitespace is preserved (scalars are concatenated verbatim).
-    if (folded.kind === 'scalar') {
-      const str = resolved
-        .map((v) => (v.kind === 'scalar' ? v.raw : JSON.stringify(v)))
-        .join('')
-      return { kind: 'scalar', raw: str, valueType: 'string' }
-    }
-
-    return folded
+  private error(s: Subst, what: string, detail = ''): ResolveError {
+    const key = pathToKey(s.path) + (s.listSuffix ? '[]' : '')
+    const origin = this.opts.originDescription ? `${this.opts.originDescription}: ` : ''
+    return new ResolveError(`${origin}${what}: \${${key}}${detail ? ` ${detail}` : ''}`, key, s.line, s.col)
   }
 }
 
-/**
- * One walk over the unresolved document, saved priors included: the longest
- * substitution path (see priorReentry) and the number of nodes (see
- * VALUE_NODES_PER_SOURCE_NODE). Current values and saved priors share
- * children, so a container is visited once by identity; without that, a
- * legal config whose nested prefixes are overridden deepest-first walks an
- * exponential number of paths (go.hocon#223 review).
- */
-export function documentStats(root: ResObj): { maxSubstLen: number; sourceNodes: number } {
-  const seen = new Set<object>()
-  let maxSubstLen = 0
-  let sourceNodes = 0
-  const walk = (v: ResolverValue): void => {
-    if (isSubst(v)) {
-      sourceNodes++
-      maxSubstLen = Math.max(maxSubstLen, v.segments.length)
-      return
-    }
-    const hv = v as HoconValue
-    if (!isConcat(v) && !isResObj(v) && hv.kind === 'scalar') {
-      sourceNodes += scalarWeight(hv.raw)
-      return
-    }
-    if (seen.has(v)) return
-    seen.add(v)
-    sourceNodes++
-    if (isConcat(v)) v.nodes.forEach(walk)
-    else if (isResObj(v)) {
-      for (const c of v.fields.values()) walk(c)
-      for (const c of v.priorValues.values()) walk(c)
-    } else if (hv.kind === 'array') hv.items.forEach(x => walk(x as ResolverValue))
-    // Scalars returned above, so this is a resolved object.
-    else for (const c of (hv as HoconValue & { kind: 'object' }).fields.values()) walk(c)
-  }
-  walk(root)
-  return { maxSubstLen, sourceNodes }
+/** A walk's result as stack entries: a multi-entry result (a partial stack, or an unresolved one) gives its entries. */
+function entries(r: Val): Stack {
+  if (r instanceof Partial) return r.stack
+  if (r instanceof Unresolved && r.stack !== undefined) return r.stack
+  return [r]
+}
+
+/** A kept merge stack (§8.2): a multi-entry result that keeps an unresolved value among its entries. */
+function isKeptStack(r: Result): boolean {
+  return r instanceof Unresolved && r.stack !== undefined
 }
 
 /**
- * Value nodes the resolver may put into its cache, per node of the document,
- * once the priorReentry guard has cut a cycle. The guard stops every cycle,
- * but a cycle through nested objects can still nest its value exponentially
- * before it does, and every resolved field is cached with each of its
- * descendants (an 8-line input spent seconds there). The budget is charged
- * only inside a computation that contains a cut (see `cutFields`), so
- * acyclic input is never charged; that no
- * input that loads today reaches it is established by differential. Interim,
- * like the guard (o3co/xx.hocon#67 / #125); the same budget as rs.hocon#199.
+ * §3.2 W2: `e` is a non-empty object every key of which is already in the
+ * single object `merged` with a stack that ignores fallbacks.
  */
-const VALUE_NODES_PER_SOURCE_NODE = 10_000
-
-/**
- * Upper bound on the value budget, whatever the document's size: padding
- * (a 10,000-element array) or prior-heavy documents inflate the node count,
- * and a 20 KB input reached gigabytes under the per-node budget alone
- * (rs.hocon memory review; go and rs use the same cap).
- */
-const MAX_VALUE_BUDGET = 2_000_000
-
-/**
- * Substitutions the resolver may still resolve once the priorReentry guard
- * has cut a cycle. After a cut, every re-entry in a state not seen before is
- * still let through, and the number of states can grow exponentially with
- * the cycle: inputs that base rejected in milliseconds ran for minutes
- * (ts guard review). The value budget does not catch that — the cost is
- * CPU, not size. Nothing is counted before a cut. Interim, like the guard.
- */
-const WORK_AFTER_CUT = 200_000
-
-/**
- * Weight of a resolved value for the value budget: its nodes (objects, arrays
- * and leaves), plus one per 16 characters of scalar text and of object keys,
- * since a string that doubles on every lap grows without adding nodes (the
- * cache helper adds one per 16 characters of the cache key too). Counting
- * stops once it passes `limit`, so charging a huge value — an exponentially
- * large shared array is cheap to build — costs at most the budget.
- */
-function valueNodesUpTo(v: HoconValue, limit: number): number {
-  let n = 0
-  const walk = (x: HoconValue): void => {
-    if (n > limit) return
-    if (x.kind === 'object') {
-      n += 1
-      for (const [k, c] of x.fields) {
-        n += Math.floor(k.length / 16)
-        walk(c)
-        if (n > limit) return
-      }
-    } else if (x.kind === 'array') {
-      n += 1
-      for (const c of x.items) {
-        walk(c)
-        if (n > limit) return
-      }
-    } else if (x.kind === 'scalar') n += scalarWeight(x.raw)
-    // An unresolved placeholder left in place by allowUnresolved: a terminal.
-    else n += 1
+function shadowed(merged: Stack, e: Val): boolean {
+  if (merged.length !== 1 || !(merged[0] instanceof Obj)) return false
+  if (!(e instanceof Obj)) return false
+  const fields = e.fields // e is a document entry: a plain object, never copied
+  if (fields.size === 0) return false
+  const top = merged[0]
+  for (const k of fields.keys()) {
+    const s = top.getField(k)
+    if (s === undefined || !stackIgnoresFallbacks(s.stack)) return false
   }
-  walk(v)
-  return n
+  return true
 }
 
-/** Weight of scalar text for the value budget: one node per 16 characters. */
-function scalarWeight(raw: string): number {
-  return 1 + Math.floor(raw.length / 16)
+function samePath(a: Path, b: Path): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
 }

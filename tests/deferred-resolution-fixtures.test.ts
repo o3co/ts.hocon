@@ -40,15 +40,9 @@ const SKIP: Set<string> = new Set([
 // from expect.json — a match fails the run, so the entry is removed when the
 // gap closes. An entry whose scenario is not on disk has no effect.
 
-const XX139_KNOWN_GAP =
-  "o3co/xx.hocon#139 (resolution-model §8.3): a cycle of optionals across a nested withFallback " +
-  "nests both fields instead of keeping the nested value in the receiver's field only — fixed by " +
-  'the resolution layer (o3co/xx.hocon#67 window); py: o3co/py.hocon#67'
-
-const KNOWN_GAPS: Map<string, string> = new Map([
-  ['dr31-nested-key-order-receiver-first.yaml', XX139_KNOWN_GAP],
-  ['dr32-nested-key-order-receiver-first-renamed.yaml', XX139_KNOWN_GAP],
-])
+// None open: the resolution layer (o3co/xx.hocon#67 window) closed xx.hocon#139
+// (dr31 / dr32).
+const KNOWN_GAPS: Map<string, string> = new Map()
 
 // ── Source builder ────────────────────────────────────────────────────────────
 

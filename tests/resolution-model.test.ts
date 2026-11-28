@@ -1,0 +1,221 @@
+/**
+ * Per-implementation pins of xx.hocon `docs/resolution-model.md` (the #67
+ * window). The fixture groups cover the hermetic cases
+ * (resolution-window-fixtures.test.ts); this file holds what a fixture cannot:
+ *
+ * - **§6.3 interim values.** Until window step (b) adds E23 rule 1, a cycle is
+ *   broken by the innermost active substitution (Lightbend's rule). The spec
+ *   pins the interim value of each #128 row; every implementation must give
+ *   exactly these. The E23 final values are expected failures, so step (b)
+ *   turns them into failures to flip.
+ * - **Environment cases.** The fixture groups are hermetic, so the own-path
+ *   environment fallback (§4.4), J5 and J2 with the environment set are
+ *   checked here. Values are the reference model's (window corpus), the same
+ *   as py.hocon's tests/test_resolution_model.py.
+ * - **Deferred API and allowUnresolved** on top of the stacks (§8).
+ */
+import { describe, expect, it } from 'vitest'
+import { NotResolvedError, ResolveError } from '../src/errors.js'
+import { fromMap, parse, parseStringWithOptions } from '../src/index.js'
+
+const ERR = 'ERR'
+
+function outcome(src: string, env: Record<string, string> = {}): unknown {
+  try {
+    return parse(src, { env }).toObject()
+  } catch (e) {
+    if (e instanceof ResolveError) return ERR
+    throw e
+  }
+}
+
+const deferred = (src: string) => parseStringWithOptions(src, { resolveSubstitutions: false })
+const PARTIAL = { allowUnresolved: true, useSystemEnvironment: false } as const
+
+// (zig-hocon row, source, interim value, E23 final value) — §6.3 "Pinned
+// interim values". The rows' text is the zig-hocon conformance suite's.
+const INTERIM_ROWS: ReadonlyArray<readonly [string, string, unknown, unknown]> = [
+  ['024', 'e += ${?c}\ne += ${?c}\nc = ${e}', ERR, { e: [[]], c: [] }],
+  ['025', 'c = ${e}\ne += ${?c}\ne += ${?c}', ERR, { e: [[]], c: [] }],
+  ['026', 'a += ${?b}\nb += ${?a}', { a: [[]], b: [] }, { a: [[]], b: [] }],
+  ['027', 'b += ${?a}\na += ${?b}', { b: [[]], a: [] }, { b: [[]], a: [] }],
+  ['039', 'v { x = ${?r} }\nr = ${v}', ERR, { v: {}, r: {} }],
+  ['045', 'd = yes${?c}\nc = ${d}', ERR, { d: 'yes', c: 'yes' }],
+  ['046', 'e += ${?c}\nc = ${e}', ERR, { e: [], c: [] }],
+  ['057', 'b = [${?a}]\na = [${?b}]', { b: [[]], a: [] }, { b: [[]], a: [] }],
+  ['063', 'd = [${?c}]\nc = ${?d}', { d: [] }, { d: [] }],
+  ['064', 'c = ${?d}\nd = [${?c}]', { c: [], d: [] }, { c: [], d: [] }],
+  ['065', 'e = x${?c}\ne = ${e}y${?c}\nc = ${e}', ERR, { e: 'xyx', c: 'x' }],
+  ['066', 'c = ${e}\ne = x${?c}\ne = ${e}y${?c}', ERR, { e: 'xyx', c: 'x' }],
+  // #127 rows 022 / 023 need no cycle break in this model.
+  ['022', 'b.c += ${y}\nb.c += 2\ny = [1, ${?b}]', { b: { c: [[1], 2] }, y: [1] }, undefined],
+  ['023', 'y = [1, ${?b}]\nb.c += ${y}\nb.c += 2', { b: { c: [[1], 2] }, y: [1] }, undefined],
+  // rv121 (resolution-model/rv121-e23-x5-pending-step-b): E23's own example.
+  ['rv121', 'a = ${?b} {y = 1}\nb = ${a.y}', ERR, { a: { y: 1 }, b: 1 }],
+]
+
+describe('§6.3 interim values (pinned until window step (b))', () => {
+  for (const [row, src, interim] of INTERIM_ROWS) {
+    it(`${row}: ${JSON.stringify(interim)}`, () => {
+      expect(outcome(src)).toEqual(interim)
+    })
+  }
+  for (const [row, src, interim, final] of INTERIM_ROWS) {
+    if (final === undefined || JSON.stringify(final) === JSON.stringify(interim)) continue
+    it.fails(`${row}: E23 final value ${JSON.stringify(final)} (pending step (b), E23 rule 1)`, () => {
+      expect(outcome(src)).toEqual(final)
+    })
+  }
+})
+
+// (case, source, env, value) — the window corpus' environment cases.
+const ENV_CASES: ReadonlyArray<readonly [string, string, Record<string, string>, unknown]> = [
+  [
+    'db-url-env',
+    'db { host = localhost, port = 5432 }\ndb.host = ${?X}\ndb.port = ${?Y}\nurl = "jdbc://"${db.host}":"${db.port}',
+    { X: 'dbhost' },
+    { db: { host: 'dbhost', port: 5432 }, url: 'jdbc://dbhost:5432' },
+  ],
+  // §4.4 own-path exception: the bottom entry's own reference reads the env.
+  ['own-path-env', 'X = ${X}\nX = {x: 1}', { X: 'seed' }, { X: { x: 1 } }],
+  ['own-path-bottom', 'a = ${a}\na = {k : 1}', { a: 'seed' }, { a: { k: 1 } }],
+  ['own-path-bottom-concat', 'a = ${a}"-suffix"\na = ${?nope}', { a: 'seed' }, { a: 'seed-suffix' }],
+  // E23-am3: a single `a = ${a}` is a cycle even with `a` set.
+  ['single-self-ref', 'a = ${a}', { a: 'seed' }, ERR],
+  // J5: an alias reaching an EMPTY field is first looked up as absent, so the
+  // environment answers.
+  ['alias-reaches-empty', 'a : ${b}\na : {k : 1}\nb = ${a}', { a: 'bar' }, { a: { k: 1 }, b: 'bar' }],
+  ['alias-reaches-empty-2', 'foo : ${p}\nfoo : {a : 1}\np = ${foo}', { foo: 'bar' }, { foo: { a: 1 }, p: 'bar' }],
+  // §5.3 / J2 (rv127 / rv128 with the environment set): a.x.y is raw-present,
+  // so it is found, resolves to nothing, and §7.2 never reaches the
+  // environment, in both line orders.
+  ['j2-reader-last', 'a.x.y = ${?unset}\nb = ${?a.x.y}', { 'a.x.y': 'ENV' }, { a: { x: {} } }],
+  ['j2-reader-first', 'b = ${?a.x.y}\na.x.y = ${?unset}', { 'a.x.y': 'ENV' }, { a: { x: {} } }],
+]
+
+describe('environment cases (§4.4, §7.2, J2, J5)', () => {
+  for (const [name, src, env, want] of ENV_CASES) {
+    it(name, () => {
+      expect(outcome(src, env)).toEqual(want)
+    })
+  }
+})
+
+describe('deferred API on top of the stacks (§8)', () => {
+  it('resolveWith keeps only the receiver\'s keys for a stacked field', () => {
+    // The receiver's `a` has two assignments; its key shape is the union of
+    // its object entries, so the source's own `a.q` is not copied (E12
+    // decision 9).
+    const receiver = deferred('a = ${x}\na = {p = 1}')
+    const source = fromMap({ a: { q: 2, p: 0 }, x: { y: 1 } })
+    expect(receiver.resolveWith(source).toObject()).toEqual({ a: { p: 1 } })
+  })
+
+  it('resolveWith keeps what a receiver substitution brings in', () => {
+    const receiver = deferred('a = {b = 1}\na = ${template}')
+    const source = fromMap({ template: { c: 2 } })
+    expect(receiver.resolveWith(source).toObject()).toEqual({ a: { b: 1, c: 2 } })
+  })
+
+  it('a resolved Config keeps ignoring fallbacks (dr33)', () => {
+    const fb = fromMap({ a: { helper: 0 } })
+    expect(deferred('a = null\na = {x = 1}').withFallback(fb).resolve().toObject()).toEqual({ a: { x: 1 } })
+    expect(parse('a = null\na = {x = 1}').withFallback(fb).resolve().toObject()).toEqual({ a: { x: 1 } })
+  })
+
+  it('a resolveWith result keeps ignoring fallbacks', () => {
+    const cfg = deferred('a = null\na = {x = 1}\nb = ${c}')
+    const got = cfg.resolveWith(fromMap({ c: 1 })).withFallback(fromMap({ a: { helper: 0 } })).resolve()
+    expect(got.toObject()).toEqual({ a: { x: 1 }, b: 1 })
+  })
+
+  it('getConfig of a deferred parse keeps ignoring fallbacks', () => {
+    const got = deferred('p { a = null\na = {x = 1} }').getConfig('p').withFallback(fromMap({ a: { helper: 0 } })).resolve()
+    expect(got.toObject()).toEqual({ a: { x: 1 } })
+  })
+
+  it('a resolved value of unquoted whitespace is still dropped after a list (dr34)', () => {
+    const oneGo = parse('a = [1]${x}\nx = ${?p} ${?q}', { env: {} }).toObject()
+    const fb = parse('x = ${?p} ${?q}', { env: {} })
+    const viaFallback = deferred('a = [1]${x}').withFallback(fb).resolve({ useSystemEnvironment: false }).toObject()
+    expect(oneGo).toEqual({ a: [1], x: ' ' })
+    expect(viaFallback).toEqual(oneGo)
+  })
+})
+
+describe('allowUnresolved (§8.2)', () => {
+  it('still aborts on a cycle after an unresolved piece', () => {
+    expect(() => deferred('a = ${missing}${a}').resolve(PARTIAL)).toThrow(/cycle/)
+  })
+
+  it('a concatenation of an unresolved object with a list stays unresolved', () => {
+    const cfg = deferred('a = {x = ${nope}}\nb = ${a} [1]').resolve(PARTIAL)
+    expect(cfg.isResolved()).toBe(false)
+    expect(() => cfg.getList('b')).toThrow(NotResolvedError)
+  })
+
+  it('a field whose walk reaches an undefined substitution is unresolved as a whole', () => {
+    const cfg = deferred('a = ${nope}\na = {x = 1}').resolve(PARTIAL)
+    expect(cfg.isResolved()).toBe(false)
+    expect(() => cfg.getConfig('a')).toThrow(NotResolvedError)
+  })
+
+  for (const [order, src] of [
+    ['reader last', 'a { x = ${missing} }\nb = ${a.x}'],
+    ['reader first', 'b = ${a.x}\na { x = ${missing} }'],
+  ] as const) {
+    it(`reads a memoized unresolved leaf again (${order})`, () => {
+      const cfg = deferred(src).resolve(PARTIAL)
+      expect(cfg.isResolved()).toBe(false)
+      expect(() => cfg.getString('b')).toThrow(NotResolvedError)
+    })
+  }
+
+  it('still rejects a concatenation type error among known pieces', () => {
+    expect(() => deferred('a = ${missing}${obj}${text}\nobj = {p = 1}\ntext = "x"').resolve(PARTIAL)).toThrow(
+      /cannot concatenate/,
+    )
+  })
+
+  // §8.2 / J7 (o3co/xx.hocon#146): a lookup through a kept stack walks its raw
+  // entries from the top, in every line order.
+  const J7: ReadonlyArray<readonly [string, string, unknown]> = [
+    ['x optional and unset', 'a = {x = ${?unset}}', NotResolvedError],
+    ['x absent', 'a = {y = 1}', NotResolvedError],
+    ['x an object', 'a = {x = {m = 1}}', NotResolvedError],
+    ['x a substitution, judged raw', 'a = {x = ${r}}\nr = 5', NotResolvedError],
+    ['x a scalar: found', 'a = {x = 1}', 1],
+  ]
+  for (const [name, top, want] of J7) {
+    for (const readerFirst of [false, true]) {
+      const body = `a = \${U}\n${top}\nc = \${a}`
+      const src = readerFirst ? `b = \${?c.x}\n${body}` : `${body}\nb = \${?c.x}`
+      it(`J7 ${name} (${readerFirst ? 'reader first' : 'reader last'})`, () => {
+        const run = () => deferred(src).resolve(PARTIAL)
+        if (want === NotResolvedError) expect(run).toThrow(NotResolvedError)
+        else expect(run().getValue('b')).toEqual({ kind: 'scalar', raw: '1', valueType: 'number' })
+      })
+    }
+  }
+
+  it('J7: a kept stack whose top is not an object is not an object; the environment answers', () => {
+    const cfg = parseStringWithOptions('a = {x = 1}\na = ${U}\nc = ${a}\nb = ${?c.x}', {
+      resolveSubstitutions: false,
+      env: { 'c.x': 'ENV' },
+    }).resolve({ allowUnresolved: true })
+    expect(cfg.getString('b')).toBe('ENV')
+  })
+})
+
+describe('§10.2 shapes that must not nest the call stack', () => {
+  it('a long object concatenation is one overlay', () => {
+    const src = `base = {x: 1}\na = ${Array(1200).fill('${base}').join(' ')}\n`
+    expect((parse(src, { env: {} }).toObject() as Record<string, unknown>).a).toEqual({ x: 1 })
+  })
+
+  it('a merged-leaf alias terminates (rv132)', () => {
+    const src =
+      'app = ${?overrides}\napp { opts { flags = [], flags += a } }\napp { opts { flags += b, flags += c } }\n'
+    expect(parse(src, { env: {} }).toObject()).toEqual({ app: { opts: { flags: ['a', 'b', 'c'] } } })
+  })
+})

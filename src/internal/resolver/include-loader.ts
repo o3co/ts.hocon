@@ -10,17 +10,12 @@ import type { AstNode } from '../parser/ast.js'
 import { tokenize } from '../lexer/lexer.js'
 import { parseTokens } from '../parser/parser.js'
 import { propertiesToHoconValue } from '../properties/properties.js'
-import {
-  type PackageResolver,
-  type ResObj,
-  type ResolveOptions,
-  makeResObj,
-} from './types.js'
-import {
-  deepMergeResObjInto,
-  hoconValueToResObj,
-  isFileNotFoundError,
-} from './utils.js'
+import { treeFromHocon } from './convert.js'
+import { mergeIncluded } from './merge.js'
+import type { IncludeRequest } from './structure-builder.js'
+import type { PackageResolver, ResolveOptions } from './types.js'
+import { isFileNotFoundError } from './utils.js'
+import { Obj } from './values.js'
 
 /**
  * The `require` used to resolve `include package(...)`, in whichever module
@@ -214,13 +209,25 @@ function defaultPackageResolver(
 export class IncludeLoader {
   private opts: ResolveOptions
 
-  // Callbacks set by the caller (StructureBuilder) to avoid circular dependency.
-  // These delegate back to buildResObj / buildResObjAsync.
-  onBuildResObj!: (ast: AstNode, opts: ResolveOptions) => ResObj
-  onBuildResObjAsync!: (ast: AstNode, opts: ResolveOptions) => Promise<ResObj>
+  // Callbacks set by the caller (resolver.ts) to avoid a circular dependency:
+  // they build an included document's tree (frozen) with its own options.
+  onBuild!: (ast: AstNode, opts: ResolveOptions) => Obj
+  onBuildAsync!: (ast: AstNode, opts: ResolveOptions) => Promise<Obj>
 
   constructor(opts: ResolveOptions) {
     this.opts = opts
+  }
+
+  /** The included root for one `include` of the builder (§2.2), read synchronously. */
+  request(r: IncludeRequest): Obj {
+    if (r.qualifier.kind === 'package') return this.loadPackage(r.qualifier.identifier, r.path, r.required)
+    return this.load(r.path, r.required, r.qualifier.kind === 'file')
+  }
+
+  /** {@link request}, reading asynchronously (via `opts.readFile` when set). */
+  requestAsync(r: IncludeRequest): Promise<Obj> {
+    if (r.qualifier.kind === 'package') return this.loadPackageAsync(r.qualifier.identifier, r.path, r.required)
+    return this.loadAsync(r.path, r.required, r.qualifier.kind === 'file')
   }
 
   /**
@@ -235,7 +242,7 @@ export class IncludeLoader {
       : (baseDir ? nodePath.resolve(baseDir, includePath) : nodePath.resolve(includePath))
   }
 
-  load(includePath: string, required: boolean, isFile?: boolean): ResObj {
+  load(includePath: string, required: boolean, isFile?: boolean): Obj {
     const { baseDir, includeStack = [] } = this.opts
     const absPath = this.resolveIncludePath(includePath, baseDir, !!isFile)
 
@@ -255,12 +262,12 @@ export class IncludeLoader {
       if (required) {
         throw new ResolveError(`required include file not found: ${includePath}`, includePath, 0, 0)
       }
-      return makeResObj()
+      return new Obj()
     }
 
     // No extension: merge all found extensions
-    // Probe order: .properties, .json, .conf (last wins via deepMerge)
-    const merged = makeResObj()
+    // Probe order: .properties, .json, .conf (last wins: each goes on top, §2.2)
+    const merged = new Obj(undefined, false, false)
     let foundAny = false
     const probeExts = ['.properties', '.json', '.conf']
     for (const ext of probeExts) {
@@ -270,7 +277,7 @@ export class IncludeLoader {
         // still file-local at this stage (relativization happens at the
         // caller side after the file-group merges complete). Pass empty
         // prefix so fold uses bare-leaf keys.
-        deepMergeResObjInto(merged, obj, [])
+        mergeIncluded(merged, obj, [])
         foundAny = true
       }
     }
@@ -281,7 +288,7 @@ export class IncludeLoader {
     return merged
   }
 
-  async loadAsync(includePath: string, required: boolean, isFile?: boolean): Promise<ResObj> {
+  async loadAsync(includePath: string, required: boolean, isFile?: boolean): Promise<Obj> {
     const { baseDir, includeStack = [] } = this.opts
     const absPath = this.resolveIncludePath(includePath, baseDir, !!isFile)
 
@@ -301,11 +308,11 @@ export class IncludeLoader {
       if (required) {
         throw new ResolveError(`required include file not found: ${includePath}`, includePath, 0, 0)
       }
-      return makeResObj()
+      return new Obj()
     }
 
     // No extension: merge all found extensions
-    const merged = makeResObj()
+    const merged = new Obj(undefined, false, false)
     let foundAny = false
     const probeExts = ['.properties', '.json', '.conf']
     for (const ext of probeExts) {
@@ -315,7 +322,7 @@ export class IncludeLoader {
         // still file-local at this stage (relativization happens at the
         // caller side after the file-group merges complete). Pass empty
         // prefix so fold uses bare-leaf keys.
-        deepMergeResObjInto(merged, obj, [])
+        mergeIncluded(merged, obj, [])
         foundAny = true
       }
     }
@@ -333,7 +340,7 @@ export class IncludeLoader {
    */
   // `required` is reserved for future optional-package semantics (E11 decision 7);
   // currently all package lookup failures throw regardless of this flag.
-  loadPackage(identifier: string, file: string, _required: boolean): ResObj {
+  loadPackage(identifier: string, file: string, _required: boolean): Obj {
     validatePackageIdentifier(identifier)
     validatePackageFile(file, identifier)
 
@@ -368,7 +375,7 @@ export class IncludeLoader {
     const tokens = tokenize(content)
     const ast = parseTokens(tokens)
     assertObjectRootedInclude(ast, resolvedPath)
-    return this.onBuildResObj(ast, {
+    return this.onBuild(ast, {
       ...this.opts,
       baseDir: nodePath.dirname(resolvedPath),
       includeStack: [...includeStack, cycleKey],
@@ -378,7 +385,7 @@ export class IncludeLoader {
   /**
    * Async variant of `loadPackage`.
    */
-  async loadPackageAsync(identifier: string, file: string, _required: boolean): Promise<ResObj> {
+  async loadPackageAsync(identifier: string, file: string, _required: boolean): Promise<Obj> {
     validatePackageIdentifier(identifier)
     validatePackageFile(file, identifier)
 
@@ -416,14 +423,14 @@ export class IncludeLoader {
     const tokens = tokenize(content)
     const ast = parseTokens(tokens)
     assertObjectRootedInclude(ast, resolvedPath)
-    return this.onBuildResObjAsync(ast, {
+    return this.onBuildAsync(ast, {
       ...this.opts,
       baseDir: nodePath.dirname(resolvedPath),
       includeStack: [...includeStack, cycleKey],
     })
   }
 
-  private loadSingle(candidate: string): ResObj | undefined {
+  private loadSingle(candidate: string): Obj | undefined {
     const { readFileSync, includeStack = [] } = this.opts
 
     if (includeStack.includes(candidate)) {
@@ -439,7 +446,8 @@ export class IncludeLoader {
     }
 
     if (candidate.endsWith('.properties')) {
-      return hoconValueToResObj(propertiesToHoconValue(content))
+      const props = propertiesToHoconValue(content)
+      return props.kind === 'object' ? treeFromHocon(props) : new Obj()
     }
 
     const tokens = tokenize(content)
@@ -450,14 +458,14 @@ export class IncludeLoader {
     const ast = parseTokens(tokens)
     assertObjectRootedInclude(ast, candidate)
     // Spread all opts to preserve packageResolver / resolveFrom / readFile across nested includes.
-    return this.onBuildResObj(ast, {
+    return this.onBuild(ast, {
       ...this.opts,
       baseDir: nodePath.dirname(candidate),
       includeStack: [...includeStack, candidate],
     })
   }
 
-  private async loadSingleAsync(candidate: string): Promise<ResObj | undefined> {
+  private async loadSingleAsync(candidate: string): Promise<Obj | undefined> {
     const { readFile, readFileSync, includeStack = [] } = this.opts
     const read = readFile
       ? async (p: string) => readFile(p)
@@ -476,7 +484,8 @@ export class IncludeLoader {
     }
 
     if (candidate.endsWith('.properties')) {
-      return hoconValueToResObj(propertiesToHoconValue(content))
+      const props = propertiesToHoconValue(content)
+      return props.kind === 'object' ? treeFromHocon(props) : new Obj()
     }
 
     const tokens = tokenize(content)
@@ -484,7 +493,7 @@ export class IncludeLoader {
     const ast = parseTokens(tokens)
     assertObjectRootedInclude(ast, candidate)
     // Spread all opts to preserve packageResolver / resolveFrom across nested includes.
-    return this.onBuildResObjAsync(ast, {
+    return this.onBuildAsync(ast, {
       ...this.opts,
       baseDir: nodePath.dirname(candidate),
       includeStack: [...includeStack, candidate],

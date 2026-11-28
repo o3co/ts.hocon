@@ -11,13 +11,12 @@
 // the resolving-field path to be at least as LONG as the target path, which
 // excludes `foo` ⊏ `foo.a`.
 //
-// The fix has two halves, mirrored across the siblings:
-//  - fold-self-ref: prefix self-refs fold at prior-save time (navigate the
-//    remainder into the old prior; standalone occurrences form a merge LAYER
-//    that keeps the below layer's other keys).
-//  - resolveSubst: a standing prefix self-ref resolves via the field's saved
-//    prior + remainder navigation, with undefined semantics on a miss.
+// Since the resolution layer (xx.hocon docs/resolution-model.md), the field
+// keeps its whole stack, and `${foo.a}` written in an entry of `foo` reads
+// the stack below that entry (look-back, §3.2 W3 / §4), so no prior is saved
+// or folded any more.
 
+import { NotResolvedError } from '../src/errors.js'
 import { describe, expect, it } from 'vitest'
 
 import { parse, parseStringWithOptions, ResolveError } from '../src/index'
@@ -159,10 +158,11 @@ describe('S13a.12 — bookkeeping, dead-ends, and lenient contract', () => {
   })
 
   it("the navigated layer's own delayed-merge chains survive the splice", () => {
-    // The navigated `a` carries a priorValues chain of its own (c: {d:1} under
-    // ${x}) — the layer merge must carry it so the delayed merge still fires
-    // inside `a`, while the spliced top-level `c` keeps only the navigated
-    // side. Matches py.hocon (post-#37/#38) on the same input.
+    // The navigated `a` carries a merge of its own (c: {d:1} under ${x}): the
+    // delayed merge fires inside `a`, and the spliced top-level `c` is that
+    // same merged value. Re-pinned to Lightbend 1.4.10 (o3co/xx.hocon#127,
+    // resolution-model §3.3 / §3.4): `c` was `{ e: 5 }`, which lost the
+    // below layer's `d`.
     expect(
       foo(
         'foo : { a : { c : { d : 1 } } }\nfoo : { a : { c : ' +
@@ -171,7 +171,7 @@ describe('S13a.12 — bookkeeping, dead-ends, and lenient contract', () => {
           D +
           '{foo.a}\nfoo : { z : 9 }\nx : { e : 5 }',
       ),
-    ).toEqual({ a: { c: { d: 1, e: 5 } }, c: { e: 5 }, z: 9 })
+    ).toEqual({ a: { c: { d: 1, e: 5 } }, c: { d: 1, e: 5 }, z: 9 })
   })
 
   it('fold-side walk that dead-ends in a scalar mid-path takes the undefined classification', () => {
@@ -198,25 +198,22 @@ describe('S13a.12 — bookkeeping, dead-ends, and lenient contract', () => {
     ).toThrow(/could not resolve substitution/)
   })
 
-  it('unrelated substitution inside a folded prior is left untouched', () => {
-    // The prior object holds an exact self-ref AND an unrelated ${bar} — the
-    // fold rewrites only the former. The self-ref sees the below-merge with
-    // its own occurrence unfolded one step ({x:1, h:{x:1}, o:9}), matching
-    // py.hocon (post-#37/#38) on the same input.
-    expect(
+  // Re-pinned to Lightbend 1.4.10 (o3co/xx.hocon#127, resolution-model §3.2
+  // W3): a self-reference inside an object field or a list element is not a
+  // stack entry of its field, so it gets no look-back and reads the field's
+  // final value: a cycle. These pinned the old prior-fold values.
+  it('a self-reference inside an object field of the field is a cycle', () => {
+    expect(() =>
       foo(
         'foo : { x : 1 }\nfoo : { h : ' + D + '{foo}, o : ' + D + '{bar} }\nfoo : { z : 2 }\nbar : 9',
       ),
-    ).toEqual({ x: 1, h: { x: 1, h: { x: 1 }, o: 9 }, o: 9, z: 2 })
+    ).toThrow(/is part of a cycle/)
   })
 
-  it('self-ref inside an object literal inside an array folds against the below layer', () => {
-    // The array item is a plain object interior — the fold walks it with the
-    // prefix rule off, so only the exact self-ref rewrites. The optional final
-    // layer misses (an array is not navigable) and falls back to the prior.
-    expect(
+  it('a self-reference inside an object literal inside an array is a cycle', () => {
+    expect(() =>
       foo('foo : { x : 1 }\nfoo : [ { h : ' + D + '{foo} } ]\nfoo : ' + D + '{?foo.q}'),
-    ).toEqual([{ h: { x: 1 } }])
+    ).toThrow(/is part of a cycle/)
   })
 
   it('allowUnresolved keeps a required prefix self-ref placeholder on the resolve side', () => {
@@ -227,19 +224,20 @@ describe('S13a.12 — bookkeeping, dead-ends, and lenient contract', () => {
     expect(out.isResolved()).toBe(false)
   })
 
-  it('allowUnresolved drops a poisoned prior from the delayed merge on the fold side', () => {
-    // The knownAbsent sentinel saved at the prior-save site resolves to a
-    // placeholder under allowUnresolved; not being an object, it is dropped
-    // from the delayed merge and the top layer resolves alone. The top layer
-    // carries its own substitution so the resolver actually visits the field
-    // (a placeholder-free tree takes the fast path). The strict-mode
+  it('allowUnresolved keeps the whole field unresolved when its walk reaches an undefined substitution', () => {
+    // `${foo.a.b}` is undefined (a scalar mid-path), so under allowUnresolved
+    // it stays in place, and the field keeps every entry of its stack: the
+    // object on top does not hide it (resolution-model §8.2; Lightbend keeps
+    // the whole delayed merge unresolved). Re-pinned from the old prior-fold
+    // value `{ c: 1 }`, which dropped the unresolved entry. The strict-mode
     // counterpart is the fold-side dead-end case above.
     const cfg = parseStringWithOptions(
       'foo : { a : 5 }\nfoo : ' + D + '{foo.a.b}\nfoo : { c : ' + D + '{x} }\nx : 1',
       { resolveSubstitutions: false },
     )
     const out = cfg.resolve({ allowUnresolved: true })
-    expect(out.isResolved()).toBe(true)
-    expect((out.toObject() as Record<string, unknown>)['foo']).toEqual({ c: 1 })
+    expect(out.isResolved()).toBe(false)
+    expect(() => out.getConfig('foo')).toThrow(NotResolvedError)
+    expect(out.getNumber('x')).toBe(1)
   })
 })

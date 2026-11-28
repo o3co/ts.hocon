@@ -1,145 +1,159 @@
+/**
+ * The resolver's interface to the rest of the library.
+ *
+ * Phase 1, {@link buildTree} / {@link buildTreeAsync}, turns an AST into a
+ * model tree that keeps every assignment (includes expanded). Phase 2,
+ * {@link resolveTree}, resolves it and returns public values. Between the two,
+ * a tree is opaque to callers: `Config` combines trees with
+ * {@link withFallbackTree} and looks into one only through
+ * {@link pendingView}, where every value that is not resolved yet is a
+ * {@link Placeholder}.
+ *
+ * The algorithm is xx.hocon `docs/resolution-model.md`; see the module
+ * comments for which section lives where.
+ */
+
 import type { HoconValue } from '../../value.js'
 import type { AstNode } from '../parser/ast.js'
-import { StructureBuilder } from './structure-builder.js'
+import { pendingView, sameMarks, toHocon, treeFromHocon, valContainsPlaceholders } from './convert.js'
+import { IncludeLoader } from './include-loader.js'
+import { fallback } from './merge.js'
+import { buildDocument, runAsync, runSync } from './structure-builder.js'
 import { SubstitutionResolver } from './substitution-resolver.js'
-import {
-  type ResolveOptions,
-  type ResObj,
-  isSubst,
-  isConcat,
-  isResObj,
-  makeResObj,
-} from './types.js'
+import type { ResolveOptions } from './types.js'
+import { Obj, freeze, isResolved } from './values.js'
 
 export type { ResolveOptions } from './types.js'
+export { Placeholder, pendingView, sameMarks, valContainsPlaceholders } from './convert.js'
 
-/**
- * buildTree — phase 1. Builds a ResObj tree from AST with substitution/concat
- * placeholders left unresolved. Includes are fully expanded. Phase 2
- * (resolveTree) replaces the placeholders.
- */
-export function buildTree(ast: AstNode, opts: ResolveOptions): ResObj {
-  return new StructureBuilder(opts).build(ast)
-}
+/** An unresolved document, opaque outside this package. */
+export type Tree = Obj
 
-/** buildTree, loading includes asynchronously (via opts.readFile). */
-export function buildTreeAsync(ast: AstNode, opts: ResolveOptions): Promise<ResObj> {
-  return new StructureBuilder(opts).buildAsync(ast)
-}
+type HoconObject = HoconValue & { kind: 'object' }
 
-/**
- * resolveTree — phase 2. Replaces substitution and concat placeholders in a
- * ResObj tree produced by buildTree (or merged via mergeUnresolved). Returns a
- * fully-resolved HoconValue.
- *
- * opts.useSystemEnvironment controls env var fallback (false = no env lookup).
- * opts.allowUnresolved controls whether unresolved substitutions throw or are
- * left in place (default false = throw).
- */
-export function resolveTree(tree: ResObj, opts: ResolveOptions): HoconValue {
-  return new SubstitutionResolver(tree, opts).resolve()
+function loader(opts: ResolveOptions): IncludeLoader {
+  const l = new IncludeLoader(opts)
+  l.onBuild = buildTree
+  l.onBuildAsync = buildTreeAsync
+  return l
 }
 
 /**
- * containsPlaceholders — returns true if the ResObj tree contains any
- * unresolved SubstPlaceholder or ConcatPlaceholder.
- * Used by Config.isResolved (added in T5).
+ * Phase 1: the document's tree, substitutions unresolved, includes expanded
+ * (each included file is built with its own options).
  */
-export function containsPlaceholders(tree: ResObj): boolean {
-  for (const val of tree.fields.values()) {
-    if (valContainsPlaceholders(val)) return true
-  }
-  return false
+export function buildTree(ast: AstNode, opts: ResolveOptions): Tree {
+  const l = loader(opts)
+  const tree = runSync(buildDocument(ast), (r) => l.request(r))
+  freeze(tree) // the tree never changes again (§10.2)
+  return tree
 }
 
-export function valContainsPlaceholders(v: unknown): boolean {
-  const rv = v as import('./types.js').ResolverValue
-  if (isSubst(rv) || isConcat(rv)) return true
-  if (isResObj(rv)) return containsPlaceholders(rv)
-  const hv = v as HoconValue
-  if (hv?.kind === 'array') {
-    return hv.items.some((item) => valContainsPlaceholders(item))
-  }
-  // An object inside an array is a HoconValue, not a ResObj.
-  if (hv?.kind === 'object') {
-    for (const field of hv.fields.values()) if (valContainsPlaceholders(field)) return true
-  }
-  return false
+/** {@link buildTree}, loading includes asynchronously (via `opts.readFile`). */
+export async function buildTreeAsync(ast: AstNode, opts: ResolveOptions): Promise<Tree> {
+  const l = loader(opts)
+  const tree = await runAsync(buildDocument(ast), (r) => l.requestAsync(r))
+  freeze(tree)
+  return tree
 }
 
 /**
- * buildPartialHoconFromResObj — extract resolved (non-placeholder) fields from
- * a ResObj into a plain HoconValue object. Placeholder-valued fields are omitted
- * from the partial result; Config.lookupNode will return undefined for them,
- * which triggers NotResolvedError in requireScalar (T7).
+ * Phase 2: the resolved document. `opts.useSystemEnvironment` controls the
+ * environment lookup (§7.2 step 3) and `opts.allowUnresolved` whether an
+ * undefined required substitution stays in place (§8.2); under it the result
+ * may hold {@link Placeholder} values.
  */
-export function buildPartialHoconFromResObj(tree: ResObj): HoconValue & { kind: 'object' } {
+export function resolveTree(tree: Tree, opts: ResolveOptions): HoconObject {
+  return toHocon(new SubstitutionResolver(tree, opts).resolve()) as HoconObject
+}
+
+/**
+ * Phase 2 for `resolveWith`: the receiver resolved with the source as its
+ * fallback for lookups (the caller keeps only the receiver's keys). The §10.3
+ * weight budget counts the receiver's values plus the source's, each as its
+ * own root, not the merged lookup tree's.
+ */
+export function resolveWithTree(receiver: Tree, source: Tree, opts: ResolveOptions): HoconObject {
+  const merged = withFallbackTree(receiver, source)
+  return toHocon(new SubstitutionResolver(merged, opts, [receiver, source]).resolve()) as HoconObject
+}
+
+/** Both phases, as the default `parse` does. */
+export function resolve(ast: AstNode, opts: ResolveOptions): HoconObject {
+  return resolveTree(buildTree(ast, opts), { ...opts, useSystemEnvironment: true, allowUnresolved: false })
+}
+
+/** {@link resolve} with includes loaded asynchronously. */
+export async function resolveAsync(ast: AstNode, opts: ResolveOptions): Promise<HoconObject> {
+  const tree = await buildTreeAsync(ast, opts)
+  return resolveTree(tree, { ...opts, useSystemEnvironment: true, allowUnresolved: false })
+}
+
+/** Whether the tree still needs resolving. */
+export function containsPlaceholders(tree: Tree): boolean {
+  return !isResolved(tree)
+}
+
+/**
+ * §8.3 `withFallback`: the receiver's root on top of the fallback's, by the
+ * §2.1 rules, with the receiver's keys first at every merged level.
+ */
+export function withFallbackTree(receiver: Tree, fallbackTree: Tree): Tree {
+  const top = fallback([receiver], [fallbackTree], false, true)[0] as Obj
+  freeze(top)
+  return top
+}
+
+/** A resolved object as a tree (for `withFallback` / `resolveWith`). */
+export function treeFromValue(value: HoconObject): Tree {
+  const tree = treeFromHocon(value)
+  freeze(tree)
+  return tree
+}
+
+/**
+ * The resolved part of an unresolved tree: {@link pendingView} without its
+ * placeholders (an object keeps its resolved fields).
+ */
+export function partialRoot(tree: Tree): HoconObject {
+  return stripPlaceholders(pendingView(tree)).stripped
+}
+
+/**
+ * The keys a tree defines, for `resolveWith` (E12 decision 9). A key whose top
+ * assignment is an object is walked into (adjacent object assignments are
+ * already one merged object); any other key is a null, which keeps its whole
+ * resolved value: a field whose top is an object keeps only the keys written
+ * in it, and a field whose top is a substitution keeps everything the
+ * substitution brings in.
+ */
+export function treeKeyShape(tree: Tree): HoconObject {
   const fields = new Map<string, HoconValue>()
-  for (const [k, v] of tree.fields) {
-    if (!isSubst(v) && !isConcat(v)) {
-      if (isResObj(v)) {
-        fields.set(k, buildPartialHoconFromResObj(v))
-      } else {
-        // T1: also omit fields whose HoconValue (e.g. array) contains placeholder
-        // elements — otherwise getList would silently return undefined for those
-        // elements instead of throwing NotResolvedError (array placeholder leak).
-        if (!valContainsPlaceholders(v)) {
-          fields.set(k, partialValue(v as HoconValue))
-        }
-        // Fields with array-contained placeholders are omitted so lookupNode returns
-        // undefined → getters throw NotResolvedError.
-      }
-    }
-    // Placeholder fields are intentionally omitted so lookupNode returns undefined.
+  for (const [k, s] of tree.fields) {
+    const top = s.stack[0]
+    fields.set(k, top instanceof Obj ? treeKeyShape(top) : { kind: 'scalar', raw: '', valueType: 'null' })
   }
   return { kind: 'object', fields }
 }
 
 /**
- * A placeholder-free value from a ResObj tree as a HoconValue. An array keeps
- * its object elements as ResObj (phase 1 builds them that way), so convert
- * them, through nested arrays too; returning the array as is made every object
- * element read as undefined.
+ * `v` without its unresolved values, and whether it had any. An object keeps
+ * its resolved fields; any other value holding a placeholder anywhere is
+ * dropped whole.
  */
-function partialValue(v: HoconValue | ResObj): HoconValue {
-  if (isResObj(v)) return buildPartialHoconFromResObj(v)
-  if (v.kind === 'array') return { kind: 'array', items: v.items.map((item) => partialValue(item)) }
-  return v
-}
-
-/**
- * hoconValueToResObj — converts a fully-resolved HoconValue object into a ResObj.
- * Used by withFallback to obtain a uniform ResObj for mergeUnresolved even when
- * the input was parsed via the fused (resolved) path.
- */
-export function hoconValueToResObj(value: HoconValue & { kind: 'object' }): ResObj {
-  const obj = makeResObj()
-  for (const [k, v] of value.fields) {
-    if (v.kind === 'object') {
-      obj.fields.set(k, hoconValueToResObj(v))
+export function stripPlaceholders(v: HoconObject): { stripped: HoconObject; hadPlaceholders: boolean } {
+  const fields = new Map<string, HoconValue>()
+  let had = false
+  for (const [k, val] of v.fields) {
+    if (!valContainsPlaceholders(val)) {
+      fields.set(k, val)
+    } else if (val.kind === 'object') {
+      const inner = stripPlaceholders(val)
+      fields.set(k, inner.stripped)
+      had = true
     } else {
-      obj.fields.set(k, v)
+      had = true
     }
   }
-  return obj
-}
-
-/**
- * resolve — fused phase 1 + phase 2 (existing behaviour, backward compat).
- * Equivalent to buildTree followed by resolveTree with useSystemEnvironment=true.
- */
-export function resolve(ast: AstNode, opts: ResolveOptions): HoconValue {
-  const tree = buildTree(ast, opts)
-  return resolveTree(tree, { ...opts, useSystemEnvironment: true, allowUnresolved: false })
-}
-
-/**
- * resolveAsync — async fused phase 1 + phase 2 (existing behaviour).
- */
-export async function resolveAsync(
-  ast: AstNode,
-  opts: ResolveOptions,
-): Promise<HoconValue> {
-  const root = await buildTreeAsync(ast, opts)
-  return resolveTree(root, { ...opts, useSystemEnvironment: true, allowUnresolved: false })
+  return { stripped: sameMarks(v, { kind: 'object', fields }), hadPlaceholders: had }
 }

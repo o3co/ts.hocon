@@ -581,7 +581,7 @@ class Parser {
         node = { kind: 'subst', segments: payload.segments, optional: payload.optional, listSuffix: payload.listSuffix, pos: { line: t.line, col: t.col } }
       } else if (t.kind === 'string' || t.kind === 'triple_string') {
         this.advance()
-        node = { kind: 'scalar', raw: t.value, valueType: 'string', pos: { line: t.line, col: t.col } }
+        node = { kind: 'scalar', raw: t.value, valueType: 'string', pos: { line: t.line, col: t.col }, quoted: true }
       } else if (t.kind === 'unquoted') {
         this.advance()
         node = { kind: 'scalar', raw: t.value, valueType: this.scalarValueType(t.value, t.line, t.col), pos: { line: t.line, col: t.col } }

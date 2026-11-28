@@ -9,13 +9,14 @@
 /*
  * Regression tests for ts.hocon#131 (cross-impl with go.hocon#118 — chained
  * self-referential append) and ts.hocon-equivalent of go.hocon#120
- * (value-interior self-references inside HoconValue arrays / objects). Both
- * bug classes are fixed by the same change set (foldSelfRef module +
- * foldOrSkipPrior at structure-builder save sites + path-aware
- * deepMergeResObjInto), so a single regression file covers them.
+ * (value-interior self-references inside HoconValue arrays / objects).
  *
- * Each scenario ran as a stack-overflow on ts.hocon v1.5.0 before the fix.
- * Cross-impl with rs.hocon v1.5.1.
+ * Each scenario ran as a stack-overflow on ts.hocon v1.5.0. Since the
+ * resolution layer (xx.hocon docs/resolution-model.md), a chained look-back
+ * resolves through the field's stack, and a self-reference inside a list
+ * element or an object field is a cycle, as in Lightbend 1.4.10
+ * (xx.hocon#127): it is not a stack entry of its field, so it gets no
+ * look-back.
  */
 
 import { describe, it, expect } from 'vitest'
@@ -127,68 +128,64 @@ r {
 
   // ---- #120-equivalent — value-interior self-reference ----
 
-  it('array element chain (a = [${a}, "x"] × N)', () => {
+  // Re-pinned to Lightbend 1.4.10 (o3co/xx.hocon#127, resolution-model §3.2 W3):
+  // a list element or an object field is not a stack entry of the field it
+  // reads, so it gets no look-back and reads the field's final value: a cycle.
+  it('array element chain (a = [${a}, "x"] × N) — a cycle, as in Lightbend', () => {
     // `a = [${a}, "x"]` repeated — substitution as an array element.
-    // Expected nesting:
-    //   step 1: a = ["init"]
-    //   step 2: a = [["init"], "x"]
-    //   step 3: a = [[["init"], "x"], "y"]
-    const c = parse(`
+    expect(() => parse(`
 a = ["init"]
 a = [\${a}, "x"]
 a = [\${a}, "y"]
-`)
-    const v = c.getList('a') as unknown as [unknown, unknown]
-    expect(v).toHaveLength(2)
-    expect(v[1]).toBe('y')
-    const inner = v[0] as [unknown, unknown]
-    expect(inner).toHaveLength(2)
-    expect(inner[1]).toBe('x')
-    expect(inner[0]).toEqual(['init'])
+`)).toThrow(/is part of a cycle/)
   })
 
-  it('object field-value self-ref (chain length 2)', () => {
+  // Re-pinned to Lightbend 1.4.10 (o3co/xx.hocon#127, resolution-model §3.2 W3):
+  // a list element or an object field is not a stack entry of the field it
+  // reads, so it gets no look-back and reads the field's final value: a cycle.
+  it('object field-value self-ref (chain length 2) — a cycle, as in Lightbend', () => {
     // `o = { history = ${o}, v = 2 }` over `o = { v = 1 }`.
-    const c = parse(`
+    expect(() => parse(`
 o = { v = 1 }
 o = { history = \${o}, v = 2 }
-`)
-    expect(c.getNumber('o.v')).toBe(2)
-    expect(c.getNumber('o.history.v')).toBe(1)
+`)).toThrow(/is part of a cycle/)
   })
 
-  it('object field-value self-ref (chain length 3)', () => {
-    const c = parse(`
+  // Re-pinned to Lightbend 1.4.10 (o3co/xx.hocon#127, resolution-model §3.2 W3):
+  // a list element or an object field is not a stack entry of the field it
+  // reads, so it gets no look-back and reads the field's final value: a cycle.
+  it('object field-value self-ref (chain length 3) — a cycle, as in Lightbend', () => {
+    expect(() => parse(`
 o = { v = 1 }
 o = { history = \${o}, v = 2 }
 o = { history = \${o}, v = 3 }
-`)
-    expect(c.getNumber('o.v')).toBe(3)
-    expect(c.getNumber('o.history.v')).toBe(2)
-    expect(c.getNumber('o.history.history.v')).toBe(1)
+`)).toThrow(/is part of a cycle/)
   })
 
-  it('object field-value self-ref with retained key (chain length 2)', () => {
-    const c = parse(`
+  // Re-pinned to Lightbend 1.4.10 (o3co/xx.hocon#127, resolution-model §3.2 W3):
+  // a list element or an object field is not a stack entry of the field it
+  // reads, so it gets no look-back and reads the field's final value: a cycle.
+  it('object field-value self-ref with retained key (chain length 2) — a cycle, as in Lightbend', () => {
+    expect(() => parse(`
 o = { a = 1, v = 1 }
 o = { history = \${o}, v = 2 }
-`)
-    expect(c.getNumber('o.a')).toBe(1)
-    expect(c.getNumber('o.v')).toBe(2)
-    expect(c.getNumber('o.history.a')).toBe(1)
-    expect(c.getNumber('o.history.v')).toBe(1)
+`)).toThrow(/is part of a cycle/)
   })
 
-  it('nested path object merge (r.s = ${r.s}, ...)', () => {
-    const c = parse(`
+  // Re-pinned to Lightbend 1.4.10 (o3co/xx.hocon#127, resolution-model §3.2 W3):
+  // a list element or an object field is not a stack entry of the field it
+  // reads, so it gets no look-back and reads the field's final value: a cycle.
+  it('nested path object merge (r.s = ${r.s}, ...) — a cycle, as in Lightbend', () => {
+    expect(() => parse(`
 r.s = { v = 1 }
 r.s = { history = \${r.s}, v = 2 }
-`)
-    expect(c.getNumber('r.s.v')).toBe(2)
-    expect(c.getNumber('r.s.history.v')).toBe(1)
+`)).toThrow(/is part of a cycle/)
   })
 
-  it('include-merge object form', () => {
+  // Re-pinned to Lightbend 1.4.10 (o3co/xx.hocon#127, resolution-model §3.2 W3):
+  // a list element or an object field is not a stack entry of the field it
+  // reads, so it gets no look-back and reads the field's final value: a cycle.
+  it('include-merge object form — a cycle, as in Lightbend', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'issue131-inc-'))
     try {
       fs.writeFileSync(
@@ -201,15 +198,16 @@ r.s = { history = \${r.s}, v = 2 }
         `o = { v = 1 }
 include "inc.conf"`,
       )
-      const c = parseFile(parent)
-      expect(c.getNumber('o.v')).toBe(2)
-      expect(c.getNumber('o.history.v')).toBe(1)
+      expect(() => parseFile(parent)).toThrow(/is part of a cycle/)
     } finally {
       fs.rmSync(dir, { recursive: true })
     }
   })
 
-  it('nested include-merge under an object', () => {
+  // Re-pinned to Lightbend 1.4.10 (o3co/xx.hocon#127, resolution-model §3.2 W3):
+  // a list element or an object field is not a stack entry of the field it
+  // reads, so it gets no look-back and reads the field's final value: a cycle.
+  it('nested include-merge under an object — a cycle, as in Lightbend', () => {
     // Parent has `r { s = { v = 1 } }`, then a second `r { include "inc.conf" }`
     // where inc has `s = { history = ${s}, v = 2 }`. After include
     // relativization the substitution becomes ${r.s}.
@@ -225,9 +223,7 @@ include "inc.conf"`,
         `r { s = { v = 1 } }
 r { include "inc.conf" }`,
       )
-      const c = parseFile(parent)
-      expect(c.getNumber('r.s.v')).toBe(2)
-      expect(c.getNumber('r.s.history.v')).toBe(1)
+      expect(() => parseFile(parent)).toThrow(/is part of a cycle/)
     } finally {
       fs.rmSync(dir, { recursive: true })
     }
@@ -295,17 +291,16 @@ a += 3
     expect(c.getList('a')).toEqual([0, 1, 2, 3])
   })
 
-  it('mixed concat/array chain (concat → array-element)', () => {
+  // Re-pinned to Lightbend 1.4.10 (o3co/xx.hocon#127, resolution-model §3.2 W3):
+  // a list element or an object field is not a stack entry of the field it
+  // reads, so it gets no look-back and reads the field's final value: a cycle.
+  it('mixed concat/array chain (concat → array-element) — a cycle, as in Lightbend', () => {
     // step 2 uses concat-substitution (#131 path); step 3 uses array-element
     // substitution (#120-equivalent path).
-    const c = parse(`
+    expect(() => parse(`
 a = ["init"]
 a = \${a} ["x"]
 a = [\${a}, "y"]
-`)
-    const v = c.getList('a') as unknown as [unknown, unknown]
-    expect(v).toHaveLength(2)
-    expect(v[1]).toBe('y')
-    expect(v[0]).toEqual(['init', 'x'])
+`)).toThrow(/is part of a cycle/)
   })
 })
