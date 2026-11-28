@@ -202,6 +202,27 @@ describe('allowUnresolved (§8.2)', () => {
     }
   }
 
+  // J7 rule 3' (xx.hocon#147 rounds 2–3): a path through a kept stack is
+  // looked up again from the root, and no full result answers a restricted
+  // request during that descent (dr43, dr44, dr47 and their twins).
+  const J7_DESCENT: ReadonlyArray<readonly [string, string, string, unknown]> = [
+    ['through an alias `a = ${t}`', 'a = ${U}\na = ${t}\nt = {x = ${r}}\nr = 5\nc = ${a}', 'b = ${?c.x}', NotResolvedError],
+    ['through a nested copy `d = {c = ${a}}`', 'a = ${U}\na = {x = ${r}}\nr = 5\nd = {c = ${a}}', 'b = ${?d.c.x}', NotResolvedError],
+    ['a raw list does not ignore fallbacks', 'a = ${U}\na = {x = ${s}}\ns = [${r}]\nr = 5\nc = ${a}', 'b = ${?c.x}', NotResolvedError],
+    ['an earlier segment is resolved toward the rest: not found', 'a = ${U}\na = {x = ${r}}\nr = 5\nc = ${a}', 'b = ${?c.x.m}', 'absent'],
+    ['the look-back of += reads through the kept stack', 'a = ${U}\na.l += 1\nc = ${a}', 'b = ${?c.l}', NotResolvedError],
+  ]
+  for (const [name, body, reader, want] of J7_DESCENT) {
+    for (const readerFirst of [false, true]) {
+      const src = readerFirst ? `${reader}\n${body}` : `${body}\n${reader}`
+      it(`J7 ${name} (${readerFirst ? 'reader first' : 'reader last'})`, () => {
+        const run = () => deferred(src).resolve(PARTIAL)
+        if (want === NotResolvedError) expect(run).toThrow(NotResolvedError)
+        else expect(run().has('b')).toBe(false)
+      })
+    }
+  }
+
   it('J7: a kept stack whose top is not an object is not an object; the environment answers', () => {
     const cfg = parseStringWithOptions('a = {x = 1}\na = ${U}\nc = ${a}\nb = ${?c.x}', {
       resolveSubstitutions: false,

@@ -84,6 +84,8 @@ export class SubstitutionResolver {
   /** §10.3: the limits after a cycle break (read by the limit probes). */
   readonly limits: Limits
   private readonly useEnv: boolean
+  // J7 (§5.3): > 0 while find descends again from the root through a kept stack.
+  private raw = 0
   private readonly allowUnresolved: boolean
 
   /**
@@ -125,12 +127,16 @@ export class SubstitutionResolver {
       if (restrict === undefined) return full
       // A full result answers a restricted request, except for presence: a
       // path the full result lacks (at any depth) is decided by the restricted
-      // walk, on the raw value (J2).
-      if (hasPath(full, restrict)) return full
+      // walk, on the raw value (J2). And never during a second descent through
+      // a kept stack (J7), so a leaf stays as the restriction leaves it.
+      if (this.raw === 0 && hasPath(full, restrict)) return full
     }
     const key = restrict === undefined ? `${base}-` : `${base}${pathKey(restrict)}`
+    // Restricted results: the memo, or during a second descent (J7) that
+    // descent's own memo only.
+    const rawMemo = this.raw > 0 && restrict !== undefined
     if (restrict !== undefined) {
-      const hit = this.memo.stack(key)
+      const hit = rawMemo ? this.memo.rawStack(key) : this.memo.stack(key)
       if (hit !== undefined) return hit
     }
     // The walk (W1–W5): the entries top first, each folded under the result
@@ -206,7 +212,8 @@ export class SubstitutionResolver {
       const top = merged.find((x): x is Unresolved => x instanceof Unresolved)
       result = new Unresolved(top?.value, undefined, merged)
     }
-    this.memo.putStack(key, result)
+    if (rawMemo) this.memo.putRawStack(key, result)
+    else this.memo.putStack(key, result)
     return result
   }
 
@@ -373,6 +380,18 @@ export class SubstitutionResolver {
       if (j === path.length - 1) return { slot, reachedEmpty: false }
       // Only the ancestors are resolved, each restricted to the rest.
       const v = this.valueOf(slot, view, path.slice(j + 1))
+      if (this.raw === 0 && isKeptPartial(v)) {
+        // J7 (§5.3): a kept stack is judged on the stacks as the restriction
+        // leaves them. Descend again from the root with no full result
+        // answering a restricted request at any level, so what was resolved
+        // first does not matter.
+        this.raw++
+        try {
+          return this.find(path, view, s)
+        } finally {
+          this.raw--
+        }
+      }
       if (v instanceof Missing) return { slot: undefined, reachedEmpty: false }
       const nxt = SubstitutionResolver.child(v, path[j + 1]!, [...slot.path, path[j + 1]!])
       if (nxt === undefined) return { slot: undefined, reachedEmpty: false }
@@ -387,16 +406,29 @@ export class SubstitutionResolver {
     const hit = this.memo.subst(s)
     if (hit !== undefined) {
       const result = hit.result
+      // While find descends again through a kept stack (§8.2, J7), an object,
+      // a list or a kept stack never answers (a resolved list ignores
+      // fallbacks, a raw one may not); a scalar or a value kept unresolved
+      // still does.
       const again =
         restrict !== undefined &&
         restrict.length > 0 &&
-        (isKeptStack(result) || (result instanceof Obj && !hasPath(result, restrict)))
+        ((this.raw > 0 && (result instanceof Obj || result instanceof Lst || isKeptStack(result))) ||
+          (result instanceof Obj && !hasPath(result, restrict)))
       if (!again) return result
       // §5.3 presence: decided by a restricted resolution in the view that
-      // produced the memoized result. A kept stack (§8.2) is always resolved
-      // again under the restriction: presence is judged on the raw stack
-      // (J7), never on a memoized result.
+      // produced the memoized result.
       view = hit.view
+    }
+    // J7: a restricted result computed within a second descent answers only
+    // such descents.
+    const rawKey =
+      this.raw > 0 && restrict !== undefined && restrict.length > 0
+        ? `${s.id}|${view.key}|${pathKey(restrict)}`
+        : undefined
+    if (rawKey !== undefined) {
+      const hit = this.memo.rawSubst(rawKey)
+      if (hit !== undefined) return hit
     }
     // §6.1: only document-slot mappings make a marker fresh (§3.5); a Subst
     // that §5.5 created is marked by its root document Subst and its path.
@@ -450,6 +482,7 @@ export class SubstitutionResolver {
       this.active.delete(marker)
       this.limits.frameFinished() // the outermost frame closes the region
     }
+    if (rawKey !== undefined && (!(r instanceof Missing) || cycleBreak)) this.memo.putRawSubst(rawKey, r)
     if (restrict === undefined || r instanceof Missing || isResolved(r)) {
       if (this.memo.hasSubst(s)) {
         // first completed result wins
@@ -534,6 +567,11 @@ function entries(r: Val): Stack {
   if (r instanceof Partial) return r.stack
   if (r instanceof Unresolved && r.stack !== undefined) return r.stack
   return [r]
+}
+
+/** §8.2: a restricted (partial) result that keeps an unresolved value below an object entry (a kept stack). */
+function isKeptPartial(v: Result): boolean {
+  return v instanceof Partial && v.stack[0] instanceof Obj && v.stack.slice(1).some((x) => x instanceof Unresolved)
 }
 
 /** A kept merge stack (§8.2): a multi-entry result that keeps an unresolved value among its entries. */

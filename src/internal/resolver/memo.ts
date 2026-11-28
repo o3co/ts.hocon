@@ -24,6 +24,10 @@ export class Memo {
   private readonly substs: Table<Subst, { result: Result; view: View }> = new Map()
   private readonly concats: Table<string, Val> = new Map()
   private readonly stacks: Table<string, Val> = new Map()
+  // J7 (§5.3): restricted results computed during find's second descent
+  // through a kept stack, reused only by such descents.
+  private readonly rawStacks: Table<string, Val> = new Map()
+  private readonly rawSubsts: Table<string, Result> = new Map()
   // Each journal entry deletes one key from one table.
   private readonly journal: Array<() => void> = []
 
@@ -75,5 +79,23 @@ export class Memo {
 
   putStack(key: string, result: Val): void {
     this.write(this.stacks, key, result)
+  }
+
+  // ---- J7: the second descent's own memo (§5.3)
+
+  rawStack(key: string): Val | undefined {
+    return this.rawStacks.get(key)
+  }
+
+  putRawStack(key: string, result: Val): void {
+    this.write(this.rawStacks, key, result)
+  }
+
+  rawSubst(key: string): Result | undefined {
+    return this.rawSubsts.get(key)
+  }
+
+  putRawSubst(key: string, result: Result): void {
+    this.write(this.rawSubsts, key, result)
   }
 }

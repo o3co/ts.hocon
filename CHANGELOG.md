@@ -97,7 +97,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stack ignores fallbacks (`a = ${U}`, `a = { x = 1 }`, `b = ${?a.x}`:
   `b = 1`), and fails the resolve with `NotResolvedError` if it reaches the
   unresolved value first (`a = { x = ${?unset} }` in its place, also for
-  `${?…}`), in every line order (`dr36`–`dr42`).
+  `${?…}`), in every line order (`dr36`–`dr48`). A path through a kept stack
+  is looked up again from the root, judged on the stacks as the restriction
+  leaves them, so what was resolved first never decides it.
 
 - **BREAKING: limits after a cycle break, `ResolutionLimitError`**
   (xx.hocon resolution-model §10.3, E24; with the window above). A cycle
