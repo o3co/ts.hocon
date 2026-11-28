@@ -177,19 +177,20 @@ export class Obj {
 
   /** §5.5: flagged, or a child stack carries ignored fallbacks. */
   carries(): boolean {
-    if (this._car === undefined || !this.frozen) {
-      let c = this.flag
-      if (!c) {
-        for (const s of this.fields.values()) {
-          if (carriesStack(s.stack)) {
-            c = true
-            break
-          }
-        }
-      }
-      this._car = c
-    }
+    if (this._car === undefined || !this.frozen) this._car = this.flag || this.carryingKeys().length > 0
     return this._car
+  }
+
+  _carrying: string[] | undefined
+
+  /** The keys whose stack carries ignored fallbacks (§5.5), listed once per frozen object. */
+  carryingKeys(): readonly string[] {
+    if (this._carrying === undefined || !this.frozen) {
+      const out: string[] = []
+      for (const [k, s] of this.fields) if (carriesStack(s.stack)) out.push(k)
+      this._carrying = out
+    }
+    return this._carrying
   }
 }
 
@@ -231,6 +232,19 @@ export class Patch extends Obj {
   override isResolved(): boolean {
     if (this._res === undefined) this._res = this.unresolvedKeys().next().done === true
     return this._res
+  }
+
+  // §10.2: like the unresolved keys, only the replaced key can differ from
+  // the base, so "carries" is answered without building the field map (a
+  // restricted lookup through a §5.5 substituted object asks it per reader).
+  override carries(): boolean {
+    if (this._car === undefined) {
+      this._car =
+        this.flag ||
+        this.base.carryingKeys().some((k) => k !== this.key) ||
+        (this.field !== undefined && carriesStack(this.field.stack))
+    }
+    return this._car
   }
 }
 

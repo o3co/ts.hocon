@@ -7,6 +7,7 @@ import { guardStackDepth } from './internal/depth.js'
 import {
   type Tree,
   containsPlaceholders,
+  Placeholder,
   partialRoot,
   pendingView,
   resolveTree,
@@ -741,7 +742,7 @@ function hoconToJs(v: HoconValue, nullPrototype = false): unknown {
 
 /** Whether `v` is an unresolved value of the pending view. */
 function valIsPlaceholder(v: unknown): boolean {
-  return valContainsPlaceholders(v) && (v as { kind?: unknown }).kind === undefined
+  return v instanceof Placeholder
 }
 
 /**

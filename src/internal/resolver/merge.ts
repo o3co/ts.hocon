@@ -156,6 +156,7 @@ export class Overlay extends Obj {
     this._fields = undefined
     this._res = undefined
     this._car = undefined
+    this._carrying = undefined
   }
 
   /** Add a bottom layer. Only while the walk that made this overlay still owns it (§3.2 W5: one overlay per walk). */

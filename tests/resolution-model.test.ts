@@ -242,6 +242,23 @@ describe('§10.3 arming and region (counts)', () => {
   it('a self re-entry arms nothing', () => {
     expect(counts('x = ${?x}\nb = ${?c}\nc = 1\n')).toEqual([0, 0])
   })
+  it('a concatenation kept under allowUnresolved is not charged as a join', () => {
+    // `${x} [1, 2, 3]` cannot join while x holds an unresolved value: it is
+    // kept, and weighed by its pieces when a lookup returns it. In the region
+    // opened by the p/q break: ${missing} 1, ${x} 1 + 1, ${y} 1 + 2 + (1 + 3),
+    // ${?q} 1 + 7 = 18. Charging the join too would add 1 + (1 + 3).
+    const opts = {
+      env: {},
+      baseDir: undefined,
+      readFileSync: (): string => { throw new Error('no files') },
+      allowUnresolved: true,
+      useSystemEnvironment: false,
+    }
+    const src = 'p = ${?q}\nq = ${?p}${y}\nx = {k = ${missing}}\ny = ${x} [1, 2, 3]\n'
+    const r = new SubstitutionResolver(buildTree(parseTokens(tokenize(src)), opts), opts)
+    r.resolve()
+    expect([r.limits.lookupCount, r.limits.weightCount]).toEqual([3, 18])
+  })
   it('the region ends with the outermost frame', () => {
     expect(counts('p = ${?q}\nq = ${?p}\nz = ${?c}\nc = 1\n')).toEqual([0, 0])
   })

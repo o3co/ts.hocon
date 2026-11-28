@@ -88,4 +88,8 @@ export class Substituted extends Obj {
   override carries(): boolean {
     return false
   }
+
+  override carryingKeys(): readonly string[] {
+    return [] // every flag is cleared, and no child carries one (§5.5)
+  }
 }

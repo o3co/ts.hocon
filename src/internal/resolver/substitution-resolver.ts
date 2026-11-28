@@ -290,20 +290,27 @@ export class SubstitutionResolver {
     }
     let result: Result = MISSING // every piece omitted
     if (resolved.length > 0) {
-      if (unresolved === undefined) this.limits.joined(resolved, c) // §10.3: charged before the join
+      // allowUnresolved: an unresolved object next to a list cannot be joined
+      // yet either, so the concatenation may be kept even with every piece
+      // resolved. A kept concatenation is not charged as a join (§10.3).
+      const mayKeep =
+        unresolved !== undefined ||
+        (this.allowUnresolved &&
+          resolved.some((p) => p instanceof Lst) &&
+          resolved.some((p) => p instanceof Obj && !p.isResolved()))
+      if (!mayKeep) this.limits.joined(resolved, c) // §10.3: charged before the join
       const joined = consolidate(resolved, false, c.line, c.col)
-      if (unresolved !== undefined) {
-        // Kept, not joined: weighed by its pieces when a lookup returns it (§10.3).
+      if (unresolved !== undefined || joined.length !== 1) {
+        if (unresolved === undefined && !this.allowUnresolved) {
+          throw new ResolveError('internal: concatenation did not join', '', c.line, c.col)
+        }
+        // Kept, not joined: weighed by its pieces when a lookup returns it
+        // (§10.3). A type mismatch already known still raised above.
         const kept = new Unresolved(c, joined)
         this.limits.kept(kept, resolved)
         return kept
       }
-      if (joined.length !== 1) {
-        // An unresolved object next to a list cannot be joined yet. A type
-        // mismatch already known still raised above.
-        if (this.allowUnresolved) return new Unresolved(c, joined)
-        throw new ResolveError('internal: concatenation did not join', '', c.line, c.col)
-      }
+      if (mayKeep) this.limits.joined(resolved, c) // joined after all: charged as a join
       result = joined[0]!
     }
     const again = this.memo.concat(key) // first completed result wins
