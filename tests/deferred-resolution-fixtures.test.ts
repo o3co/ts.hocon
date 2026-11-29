@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { load as loadYaml } from 'js-yaml'
 import type { Scenario } from './_helpers/yaml-scenario.js'
 import { executeOps, matchesCategory, scenarioKeyProblems, successFailures } from './_helpers/deferred-resolution-runner.js'
-import { gapVerdict, missingMessage, planGapCases, unpublishedTitle } from './_helpers/known-gaps.js'
+import { gapVerdict, missingMessage, planGapCases, unpublishedTitle, warnIfStaleMarker } from './_helpers/known-gaps.js'
 import type { FailureKind, KnownGap } from './_helpers/known-gaps.js'
 
 // ── Paths ─────────────────────────────────────────────────────────────────────
@@ -145,6 +145,7 @@ if (!existsSync(FIXTURE_DIR)) {
           expect(result.isResolved()).toBe(scenario.expect.isResolved)
         }
 
+        if (gap !== undefined) warnIfStaleMarker(filename, gap)
         const verdict = gapVerdict(gap, successFailures(result, scenario))
         if (verdict !== undefined) expect.fail(verdict)
       })

@@ -16,7 +16,9 @@
 // it is neither a pass nor a fail. The runner reports it as a skipped test, and
 // the gap becomes an ordinary typed gap as soon as `make testdata` fetches the
 // fixture. An absent fixture whose entry names no PR (a misspelt name, a
-// fixture the corpus removed) fails the run.
+// fixture the corpus removed) fails the run. A present fixture whose entry
+// still names its PR is a stale marker: the runner warns (it does not fail,
+// so develop stays green when the PR merges) until the marker is removed.
 
 /**
  * How a check failed:
@@ -48,7 +50,8 @@ export interface KnownGap {
   readonly failures: ReadonlyArray<{ readonly check: string; readonly kind: FailureKind }>
   /**
    * The open xx.hocon PR that adds the fixture (`o3co/xx.hocon#170`). Remove
-   * it once the PR merges: from then on an absent fixture fails the run.
+   * it once the PR merges: from then on an absent fixture fails the run. While
+   * the fixture is present and this is still set, the runner warns.
    */
   readonly fixtureFrom?: string
 }
@@ -116,4 +119,23 @@ export function unpublishedTitle(name: string, gap: KnownGap): string {
 /** Why a missing gap fails: its fixture is absent and no open PR adds it. */
 export function missingMessage(name: string, gap: KnownGap): string {
   return `${name}: listed as a known gap but the fixture is absent, and the entry names no PR that adds it — fix or remove the entry (${gap.reason})`
+}
+
+/**
+ * The warning for a stale marker: the gap's fixture is present (published)
+ * but its entry still names the PR that adds it. `undefined` when the entry
+ * names no PR.
+ */
+export function staleMarkerWarning(name: string, gap: KnownGap): string | undefined {
+  if (gap.fixtureFrom === undefined) return undefined
+  return `known gap ${name}: fixtureFrom ${gap.fixtureFrom} is set but the fixture is published; remove the marker`
+}
+
+/**
+ * Warn, without failing, when a present fixture's gap still has `fixtureFrom`.
+ * A runner calls this for each gap whose fixture it runs.
+ */
+export function warnIfStaleMarker(name: string, gap: KnownGap, warn: (message: string) => void = console.warn): void {
+  const message = staleMarkerWarning(name, gap)
+  if (message !== undefined) warn(message)
 }
