@@ -235,7 +235,7 @@ export class Limits {
       for (const s of v.fields.values()) for (const x of s.stack) out.push(x)
       return out
     }
-    if (v instanceof Unresolved) return v.stack ?? v.pieces ?? [] // a merge stack's entries, a concatenation's pieces
+    if (v instanceof Unresolved) return v.stack ?? v.weighed ?? v.pieces ?? [] // a merge stack's entries, a concatenation's pieces
     return []
   }
 

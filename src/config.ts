@@ -714,31 +714,58 @@ function scalarToJs(raw: string, valueType: ScalarValueType): unknown {
 }
 
 function hoconToJs(v: HoconValue, nullPrototype = false): unknown {
-  switch (v.kind) {
-    case 'scalar': return scalarToJs(v.raw, v.valueType)
-    case 'array': return v.items.map(item => hoconToJs(item, nullPrototype))
-    case 'object': {
-      // Copy with CreateDataProperty semantics (Object.fromEntries), never
-      // [[Set]]: Object.assign / plain assignment on a {} target would route a
-      // key literally named "__proto__" through the Object.prototype.__proto__
-      // setter — the key would vanish from the result and config data would
-      // choose the result's prototype. fromEntries defines every key as an own
-      // data property on a normal Object.prototype-backed object.
-      const entries = Array.from(v.fields, ([k, val]) => [k, hoconToJs(val, nullPrototype)] as const)
-      if (nullPrototype) {
-        // Opt-in hardening for handing the result to code that might copy it
-        // with Object.assign or a naive deep merge: with no prototype there is
-        // no __proto__ setter for those to trigger, so an own __proto__ key
-        // stays inert data.
-        const obj = Object.create(null) as Record<string, unknown>
-        for (const [k, val] of entries) Object.defineProperty(obj, k, {
-          value: val, writable: true, enumerable: true, configurable: true,
-        })
-        return obj
-      }
-      return Object.fromEntries(entries)
+  // Iterative (an explicit stack, children first): a value built by
+  // substitutions can nest deeper than the engine's stack, which the resolver
+  // no longer bounds.
+  type Container = Exclude<HoconValue, { kind: 'scalar' }>
+  const done: unknown[] = []
+  const todo: Array<HoconValue | { readonly finish: Container }> = [v]
+  while (todo.length > 0) {
+    const x = todo.pop()!
+    if ('finish' in x) {
+      // Its children are the last values done, in order.
+      const c = x.finish
+      const n = c.kind === 'array' ? c.items.length : c.fields.size
+      const kids = done.splice(done.length - n, n)
+      done.push(c.kind === 'array' ? kids : buildObject(c, kids, nullPrototype))
+      continue
     }
+    if (x.kind === 'scalar') {
+      done.push(scalarToJs(x.raw, x.valueType))
+      continue
+    }
+    if (x.kind !== 'array' && x.kind !== 'object') {
+      done.push(undefined) // not a value (as the recursive form returned)
+      continue
+    }
+    todo.push({ finish: x })
+    const children = x.kind === 'array' ? x.items : [...x.fields.values()]
+    for (let i = children.length - 1; i >= 0; i--) todo.push(children[i]!)
   }
+  return done[0]
+}
+
+function buildObject(o: Extract<HoconValue, { kind: 'object' }>, values: unknown[], nullPrototype: boolean): unknown {
+  // Copy with CreateDataProperty semantics (Object.fromEntries), never
+  // [[Set]]: Object.assign / plain assignment on a {} target would route a
+  // key literally named "__proto__" through the Object.prototype.__proto__
+  // setter — the key would vanish from the result and config data would
+  // choose the result's prototype. fromEntries defines every key as an own
+  // data property on a normal Object.prototype-backed object.
+  const keys = [...o.fields.keys()]
+  const entries = keys.map((k, i) => [k, values[i]] as const)
+  if (nullPrototype) {
+    // Opt-in hardening for handing the result to code that might copy it
+    // with Object.assign or a naive deep merge: with no prototype there is
+    // no __proto__ setter for those to trigger, so an own __proto__ key
+    // stays inert data.
+    const obj = Object.create(null) as Record<string, unknown>
+    for (const [k, val] of entries) Object.defineProperty(obj, k, {
+      value: val, writable: true, enumerable: true, configurable: true,
+    })
+    return obj
+  }
+  return Object.fromEntries(entries)
 }
 
 /** Whether `v` is an unresolved value of the pending view. */

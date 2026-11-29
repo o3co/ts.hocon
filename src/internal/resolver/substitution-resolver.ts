@@ -308,7 +308,8 @@ export class SubstitutionResolver {
     const key = `${c.id}|${view.below(c.fpath, true)}`
     const hit = this.memo.concat(key)
     if (hit !== undefined) return hit
-    const resolved: Val[] = []
+    const resolved: Val[] = [] // to join
+    const weighed: Val[] = [] // §10.3: each resolved piece, not joined
     for (const p of c.pieces) {
       const r: Result =
         p instanceof Subst
@@ -319,9 +320,14 @@ export class SubstitutionResolver {
       if (r instanceof Missing) continue // §1.3: an omitted optional piece
       // §8.2: a kept concatenation used as a piece is flattened into this
       // one, as Lightbend flattens nested concatenations: its known pieces
-      // then meet their new neighbours.
-      if (r instanceof Unresolved && r.pieces !== undefined) for (const q of r.pieces) resolved.push(q)
-      else resolved.push(r)
+      // (joined as far as they went) then meet their new neighbours.
+      if (r instanceof Unresolved && r.pieces !== undefined) {
+        for (const q of r.pieces) resolved.push(q)
+        for (const q of r.weighed ?? r.pieces) weighed.push(q)
+      } else {
+        resolved.push(r)
+        weighed.push(r)
+      }
     }
     let result: Result = MISSING // every piece omitted
     if (resolved.some((p) => p instanceof Unresolved)) {
@@ -330,19 +336,34 @@ export class SubstitutionResolver {
       // flattened above). An object or a list that merely holds an unresolved
       // value is joined below like any other (dr49). The other pieces are
       // still resolved, so a cycle in them aborts, and each run of adjacent
-      // known pieces is still joined to check its types (E12); those joins
-      // are dropped. Nothing is charged at a join: the kept concatenation is
-      // weighed by its pieces when a lookup returns it (§10.3).
+      // known pieces is joined (E12: a type error among them still raises).
+      // The joined runs are kept, as Lightbend keeps them, so objects merged
+      // here are merged before a list next to the kept concatenation converts
+      // them. Nothing is charged at a join: the kept concatenation weighs its
+      // resolved pieces one by one, not joined, when a lookup returns it
+      // (§10.3).
+      const pieces: Val[] = []
       let run: Val[] = []
-      for (const p of [...resolved, undefined]) {
-        if (p === undefined || p instanceof Unresolved) {
-          if (run.length > 1) consolidate(run, false, c.line, c.col)
-          run = []
+      const endRun = (): void => {
+        if (run.length > 1) {
+          const joined = consolidate(run, false, c.line, c.col)
+          if (joined.length !== 1) throw new ResolveError('internal: concatenation did not join', '', c.line, c.col)
+          pieces.push(joined[0]!)
+        } else if (run.length === 1) {
+          pieces.push(run[0]!)
+        }
+        run = []
+      }
+      for (const p of resolved) {
+        if (p instanceof Unresolved) {
+          endRun()
+          pieces.push(p)
         } else {
           run.push(p)
         }
       }
-      result = new Unresolved(c, resolved)
+      endRun()
+      result = new Unresolved(c, pieces, undefined, weighed)
     } else if (resolved.length > 0) {
       this.limits.joined(resolved, c) // §10.3: charged before the join
       const joined = consolidate(resolved, false, c.line, c.col)

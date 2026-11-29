@@ -399,7 +399,7 @@ export class Overlay extends Obj {
     if (this._res === undefined) {
       let all = true
       for (const l of this.layers) {
-        const r: boolean = l.lazy ? yield l.resolvedTask() : l.isResolved()
+        const r: boolean = yield l.resolvedTask()
         if (!r) {
           all = false
           break

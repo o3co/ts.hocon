@@ -21,7 +21,7 @@ import { fallback } from './merge.js'
 import { buildDocument, runAsync, runSync } from './structure-builder.js'
 import { SubstitutionResolver } from './substitution-resolver.js'
 import type { ResolveOptions } from './types.js'
-import { Obj, freeze, isResolved } from './values.js'
+import { NestingError, Obj, freeze, isResolved } from './values.js'
 
 export type { ResolveOptions } from './types.js'
 export { Placeholder, pendingView, sameMarks, valContainsPlaceholders } from './convert.js'
@@ -64,7 +64,17 @@ export async function buildTreeAsync(ast: AstNode, opts: ResolveOptions): Promis
  * may hold {@link Placeholder} values.
  */
 export function resolveTree(tree: Tree, opts: ResolveOptions): HoconObject {
-  return toHocon(new SubstitutionResolver(tree, opts).resolve()) as HoconObject
+  return named(opts, () => toHocon(new SubstitutionResolver(tree, opts).resolve()) as HoconObject)
+}
+
+/** `fn()`, with the origin description on a nesting-bound error (as on every other resolve error). */
+function named<T>(opts: ResolveOptions, fn: () => T): T {
+  try {
+    return fn()
+  } catch (e) {
+    if (e instanceof NestingError) throw e.withOrigin(opts.originDescription)
+    throw e
+  }
 }
 
 /**
@@ -75,7 +85,7 @@ export function resolveTree(tree: Tree, opts: ResolveOptions): HoconObject {
  */
 export function resolveWithTree(receiver: Tree, source: Tree, opts: ResolveOptions): HoconObject {
   const merged = withFallbackTree(receiver, source)
-  return toHocon(new SubstitutionResolver(merged, opts, [receiver, source]).resolve()) as HoconObject
+  return named(opts, () => toHocon(new SubstitutionResolver(merged, opts, [receiver, source]).resolve()) as HoconObject)
 }
 
 /** Both phases, as the default `parse` does. */

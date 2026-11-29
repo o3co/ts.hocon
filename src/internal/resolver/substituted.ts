@@ -63,7 +63,7 @@ export class Substituted extends Obj {
         // A child object goes through the same rule (flags cleared, or
         // deferred below it), unless it is unresolved and clean. One that is
         // already rewritten has nothing left to clear or defer.
-        if (!(top instanceof Substituted) && (top.isResolved() || carriesStack(f.stack))) {
+        if (!(top instanceof Substituted) && (((yield top.resolvedTask()) as boolean) || carriesStack(f.stack))) {
           const inner = new Substituted(top, this.subst, [...this.path, k])
           f = new Slot(k, [inner], f.path, f.synth, f.origin)
         }
@@ -106,7 +106,7 @@ export class Substituted extends Obj {
   override *resolvedTask(): Task<boolean> {
     if (this._res === undefined) {
       const b = this.base
-      this._res = b.lazy ? ((yield b.resolvedTask()) as boolean) : b.isResolved()
+      this._res = (yield b.resolvedTask()) as boolean
     }
     return this._res
   }

@@ -71,17 +71,31 @@ export function lazyRead<T>(read: () => T): T {
   }
 }
 
-/** Enter one level of {@link lazyRead} (the hot reads, without a closure). Pair with {@link leaveLazy}. */
-export function enterLazy(): void {
-  if (lazyNesting >= MAX_LAZY_NESTING) {
-    throw new ResolveError(
-      `resolution nested too deeply: more than ${MAX_LAZY_NESTING} nested reads through merged or substituted objects ` +
-        '(shorten the chain of substitutions)',
+/**
+ * Past {@link MAX_LAZY_NESTING}: a {@link ResolveError} to the caller. The
+ * resolve entry points add the origin description (`withOrigin`).
+ */
+export class NestingError extends ResolveError {
+  constructor(origin?: string) {
+    super(
+      `${origin ? `${origin}: ` : ''}resolution nested too deeply: more than ${MAX_LAZY_NESTING} nested reads ` +
+        'through merged or substituted objects (shorten the chain of substitutions)',
       '',
       0,
       0,
     )
   }
+
+  /** The same error naming `origin`, if there is one. */
+  withOrigin(origin: string | undefined): ResolveError {
+    return origin ? new NestingError(origin) : this
+  }
+}
+
+/** Enter one level of {@link lazyRead} (the hot reads, without a closure). Pair with {@link leaveLazy}. */
+export function enterLazy(): void {
+  if (lazyNesting >= MAX_LAZY_NESTING) throw new NestingError()
+
   lazyNesting++
 }
 
@@ -310,9 +324,10 @@ export class Obj {
     return this.getField(k)
   }
 
-  /** {@link isResolved} as a task. */
+  /** {@link isResolved} as a task: a lazy object inside it is asked through its own. */
   *resolvedTask(): Task<boolean> {
-    return this.isResolved()
+    if (this._res === undefined || !this.frozen) this._res = yield* resolvedTree(this)
+    return this._res
   }
 
   /** The keys, in order. The list belongs to the object: callers do not change it. */
@@ -327,7 +342,16 @@ export class Obj {
 
   /** §1.2: every field holds one resolved entry. */
   isResolved(): boolean {
-    if (this._res === undefined || !this.frozen) this._res = resolvedTree(this)
+    if (this._res === undefined || !this.frozen) {
+      // Without a task while no lazy object inside it still has to be asked.
+      const g = resolvedTree(this)
+      const step = g.next()
+      if (step.done === true) this._res = step.value
+      else {
+        g.return(false)
+        this._res = run(this.resolvedTask())
+      }
+    }
     return this._res
   }
 
@@ -458,8 +482,15 @@ export class Patch extends Obj {
     return this._carrying
   }
 
+  // Short-circuits: a restricted lookup asks it of a new patch per reader, so
+  // the carrying-key list is built only for an overlay that asks for it.
   override carries(): boolean {
-    if (this._car === undefined) this._car = this.flag || this.carryingKeys().length > 0
+    if (this._car === undefined) {
+      this._car =
+        this.flag ||
+        lazyRead(() => this.base.carryingKeys()).some((k) => k !== this.key) ||
+        (this.field !== undefined && carriesStack(this.field.stack))
+    }
     return this._car
   }
 }
@@ -530,11 +561,11 @@ export class Partial {
  * entry).
  *
  * - A concatenation is kept only when one of its pieces is itself such a
- *   value. `pieces` are its resolved pieces, not joined, with a kept
- *   concatenation among them flattened in: a concatenation it is substituted
- *   into flattens them again, so its known pieces meet their new neighbours
- *   (as Lightbend flattens a partial concatenation). They are also what it
- *   weighs (§10.3).
+ *   value. `pieces` are its resolved pieces, each run of known pieces joined,
+ *   with a kept concatenation among them flattened in: a concatenation it is
+ *   substituted into flattens them again, so its known pieces meet their new
+ *   neighbours (as Lightbend flattens a partial concatenation). `weighed` are
+ *   the same pieces not joined, which is what it weighs (§10.3).
  * - For a merge stack, `stack` is every entry an unrestricted walk kept, top
  *   first: entries stay apart only when one is or holds something unresolved,
  *   which neither merges nor ends the walk (§3.2; Lightbend's delayed merge
@@ -546,6 +577,8 @@ export class Unresolved {
     readonly value: Subst | Concat | undefined,
     readonly pieces?: Val[],
     readonly stack?: Val[],
+    /** A kept concatenation's resolved pieces, not joined: what it weighs (§10.3). */
+    readonly weighed?: Val[],
   ) {}
 }
 
@@ -577,10 +610,12 @@ export function isResolved(v: Val): boolean {
 /**
  * `root` is resolved: walked without recursion through plain objects and
  * lists, so a deeply nested document does not exhaust the stack. A lazy object
- * (overlay, patch, substituted) answers for itself. When the answer is yes,
- * every frozen plain object on the way is resolved too and remembers it.
+ * (overlay, patch, substituted) answers for itself, from its cache or through
+ * its task, yielded to {@link run}, so a chain of lazy objects nested in plain
+ * ones is not a nested call either. When the answer is yes, every frozen plain
+ * object on the way is resolved too and remembers it.
  */
-function resolvedTree(root: Obj): boolean {
+function* resolvedTree(root: Obj): Task<boolean> {
   const seen: Obj[] = []
   const todo: Val[] = []
   for (const s of root.fields.values()) {
@@ -607,7 +642,8 @@ function resolvedTree(root: Obj): boolean {
       continue
     }
     if (v instanceof Obj) {
-      if (!v.isResolved()) return false
+      const r: boolean = v._res !== undefined ? v._res : yield v.resolvedTask()
+      if (!r) return false
       continue
     }
     return false // a substitution, a concatenation, a partial stack
@@ -638,11 +674,14 @@ export function stackIgnoresFallbacks(st: Stack): boolean {
  * Scalars, lists, substitutions and concatenations never carry it.
  */
 export function carriesStack(st: Stack): boolean {
-  if (st.length === 1) {
-    const e = st[0]!
-    return e instanceof Obj && e.carries()
-  }
-  return stackIgnoresFallbacks(st) || st.some((e) => e instanceof Obj && e.carries())
+  if (st.length === 1) return carries(st[0]!)
+  return stackIgnoresFallbacks(st) || st.some(carries)
+}
+
+/** An entry carries ignored fallbacks; a lazy one answers one level deeper ({@link lazyRead}). */
+function carries(e: Val): boolean {
+  if (!(e instanceof Obj)) return false
+  return e.lazy ? lazyRead(() => e.carries()) : e.carries()
 }
 
 /** §5.3 presence: whether a resolved value has the whole `path`. */

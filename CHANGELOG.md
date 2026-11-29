@@ -92,7 +92,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `a = { x = 1 }`: `a` is unresolved). A concatenation is kept unresolved
   only when one of its pieces is an unresolved substitution, a kept stack or
   a kept concatenation; a kept concatenation used as a piece is flattened
-  into the one that uses it, as in Lightbend (resolution-model §8.2). An
+  into the one that uses it, keeping the runs of known pieces it joined, as
+  in Lightbend (resolution-model §8.2). An
   object or a list that merely holds an unresolved value is joined as usual,
   so an object next to a list is a type error under `allowUnresolved` too
   (`x = { k = ${missing} }`, `y = ${x} [1, 2, 3]`: `dr49`, Lightbend 1.4.10
@@ -129,14 +130,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nested too deeply for the engine into a `ResolveError` instead of a
   `RangeError`, as `parse` already turned it into a `ParseError`.
 - Long chains of substitutions no longer use the engine's stack: the resolver
-  keeps its own stack of pending lookups, and a field read through a chain of
-  merged or substituted objects runs the same way, so a chain of aliases or
-  overrides thousands of levels deep (`t_i = ${t_(i-1)}`, `b_i = ${b_(i-1)} {}`,
-  written in any order) resolves instead of failing with "input is nested too
-  deeply". The few reads that still nest (listing or counting the keys of a
-  long chain of restricted objects) fail past 1,000 nested reads with a
-  `ResolveError` ("resolution nested too deeply") instead of exhausting the
-  stack. **Workaround**: shorten the chain.
+  keeps its own stack of pending lookups, and a field read or a "resolved"
+  check through a chain of merged or substituted objects runs the same way,
+  so a chain of aliases or overrides thousands of levels deep
+  (`t_i = ${t_(i-1)}`, `b_i = ${b_(i-1)} {}`, `c_i = { v = ${c_(i-1)} {} }`,
+  written in any order) resolves instead of failing with "input is nested
+  too deeply", and `toObject()` converts the deep value it builds. The few
+  reads that still nest (listing or counting the keys of a long chain of
+  restricted objects, an overlay's flag, "carries ignored fallbacks") fail
+  past 1,000 nested reads with a `ResolveError` ("resolution nested too
+  deeply", after the origin description) instead of exhausting the stack.
+  A document itself nested too deeply for the parser is still a
+  `ParseError`, as before. **Workaround**: shorten the chain.
 
 ### Fixed
 

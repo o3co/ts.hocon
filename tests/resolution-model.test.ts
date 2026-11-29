@@ -24,7 +24,7 @@ import { tokenize } from '../src/internal/lexer/lexer.js'
 import { parseTokens } from '../src/internal/parser/parser.js'
 import { buildTree } from '../src/internal/resolver/resolver.js'
 import { SubstitutionResolver } from '../src/internal/resolver/substitution-resolver.js'
-import { MAX_LAZY_NESTING, Obj, Patch, Scalar, Slot } from '../src/internal/resolver/values.js'
+import { MAX_LAZY_NESTING, NestingError, Obj, Patch, Scalar, Slot } from '../src/internal/resolver/values.js'
 
 const ERR = 'ERR'
 
@@ -172,6 +172,17 @@ describe('allowUnresolved (§8.2)', () => {
     })
   }
 
+  it('a kept concatenation keeps its joined runs: objects merged in it merge before a list converts them', () => {
+    // Lightbend 1.4.10 keeps b unresolved; converting `o` alone would be a type error.
+    for (const src of [
+      'n = {"0" = 1}\no = {k = 2}\na = ${n}${o}${missing}\nb = [3]${a}',
+      'x = {0=1}\ny = {foo=2}\na = ${x} ${y}${missing}\nb = [0] ${a}',
+    ]) {
+      const cfg = deferred(src).resolve(PARTIAL)
+      expect(cfg.isResolved()).toBe(false)
+      expect(() => cfg.getList('b')).toThrow(NotResolvedError)
+    }
+  })
   it('an unresolved object with numeric keys converts to a list first (§1.3 rule 0)', () => {
     const cfg = deferred('x = {"0" = ${missing}, "1" = 5}\ny = ${x} [1]').resolve(PARTIAL)
     expect(cfg.isResolved()).toBe(false)
@@ -375,6 +386,14 @@ describe('stack depth: deep chains do not overflow the engine stack', () => {
     for (let i = n - 1; i > 0; i--) src += `b${i} = \${b${i - 1}} {}\n`
     return `${src}b0 = {x = 0}\n`
   }
+  it('"resolved" asked through lazy objects nested in plain ones, 3,000 levels (and the 3,000-deep value converted)', { timeout: 120_000 }, () => {
+    const N = 3000
+    let src = `w = \${c${N}}\n`
+    for (let i = N; i > 0; i--) src += `c${i} = { v = \${c${i - 1}} {} }\n`
+    let x = (parse(`${src}c0 = {x = 1}\n`, { env: {} }).toObject() as Record<string, unknown>).w as Record<string, unknown>
+    for (let i = 0; i < N; i++) x = x.v as Record<string, unknown>
+    expect(x).toEqual({ x: 1 })
+  })
   it('a field read through a chain of 10,000 lazy objects does not overflow the stack', { timeout: 120_000 }, () => {
     const out = parse(emptyChain(10_000, 'z = ${q.x}\nq = ${b9999}\n'), { env: {} }).toObject() as Record<string, unknown>
     expect(out.b9999).toEqual({ x: 0 })
@@ -401,6 +420,13 @@ describe('stack depth: nested reads through lazy objects are bounded', () => {
     for (let i = 0; i < MAX_LAZY_NESTING - 10; i++) p = new Patch(p, `k${i}`, undefined)
     expect(p.nkeys()).toBe(1)
     expect(p.getField('x')).toBeDefined() // a field read runs as a task: no bound
+  })
+  it('the bound error names the origin description, as every resolve error does', () => {
+    const e = new NestingError().withOrigin('app.conf')
+    expect(e).toBeInstanceOf(ResolveError)
+    expect(e.message).toMatch(/^app\.conf: resolution nested too deeply/)
+    const bare = new NestingError()
+    expect(bare.withOrigin(undefined)).toBe(bare)
   })
 })
 
