@@ -13,7 +13,7 @@ import { load as loadYaml } from 'js-yaml'
 import type { Scenario, Source, BuildOp, GetterAssert } from './_helpers/yaml-scenario.js'
 import { empty, fromMap } from '../src/value-factory.js'
 import { parse, parseStringWithOptions } from '../src/parse.js'
-import { NotResolvedError, ResolveError, ConfigError } from '../src/errors.js'
+import { NotResolvedError, ParseError, ResolveError, ConfigError } from '../src/errors.js'
 import type { Config } from '../src/config.js'
 
 // ── Paths ─────────────────────────────────────────────────────────────────────
@@ -172,7 +172,14 @@ function matchesCategory(err: unknown, category: string): boolean {
   // ts.hocon maps CycleError to ResolveError (no separate CycleError class).
   if (category === 'CycleError') return err instanceof ResolveError
   if (category === 'NotResolved') return err instanceof NotResolvedError
-  if (category === 'TypeError' || category === 'ParseError') return err instanceof ConfigError || err instanceof Error
+  // A WrongType (Lightbend ConfigException.WrongType): ts raises a value
+  // concatenation of mismatched kinds (S10) as a ResolveError or ParseError
+  // saying "cannot concatenate". Any other error (an internal one, an
+  // unresolved substitution, a cycle) is not a type error.
+  if (category === 'TypeError') {
+    return (err instanceof ResolveError || err instanceof ParseError) && /cannot concatenate/.test(err.message)
+  }
+  if (category === 'ParseError') return err instanceof ConfigError || err instanceof Error
   return err instanceof Error
 }
 
