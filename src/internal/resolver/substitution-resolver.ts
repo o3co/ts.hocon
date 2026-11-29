@@ -168,7 +168,18 @@ export class SubstitutionResolver {
         r = this.resolveValue(e, view, restrict)
       }
       if (r instanceof Missing) continue // W5: a missing entry contributes nothing
-      const rs = entries(r)
+      let rs = entries(r)
+      if (merged !== undefined) {
+        // §10.2 item 9: an entry that is already in `merged` (the same
+        // instance, e.g. two substitutions resolving to one memoized result)
+        // adds nothing: folding a value under itself changes nothing.
+        // Without this, a walk over twice-written aliases kept both copies at
+        // every level (2^n entries). An entry kept unresolved (§8.2) is never
+        // skipped: the kept form keeps every entry, as Lightbend writes it.
+        const m = merged
+        rs = rs.filter((x) => x instanceof Unresolved || !m.includes(x))
+        if (rs.length === 0) continue
+      }
       if (merged === undefined) {
         merged = rs
         owned = false

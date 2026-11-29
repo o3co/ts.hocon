@@ -296,6 +296,25 @@ describe('allowUnresolved (§8.2)', () => {
   })
 })
 
+// §10.2 item 9: a chain of aliases each written twice kept both copies at
+// every level: 2^n entries, in strict mode too (a raw list that holds a
+// substitution does not ignore fallbacks, so nothing cut it).
+describe('§10.2 item 9: no value is folded under itself', () => {
+  const chain = (n: number, base: string, top: string) => {
+    let src = `z = \${?o.x.y}\n${base}\nr = 5\n`
+    for (let i = 1; i <= n; i++) src += `t${i} = \${t${i - 1}}\nt${i} = \${t${i - 1}}\n`
+    return src + top.replace('N', String(n)) + '\n'
+  }
+  it('list_alias_chain: twice-written aliases of a raw list (n = 100)', () => {
+    expect(parse(chain(100, 't0 = [${r}]', 'o = {x = ${tN}}'), { env: {} }).toObject()).toMatchObject({ o: { x: [5] } })
+  })
+  it('obj_alias_chain: twice-written aliases of an object holding a raw list (n = 100)', () => {
+    const out = parse(chain(100, 't0 = {x = [${r}]}', 'o = ${tN}'), { env: {} }).toObject() as Record<string, unknown>
+    expect(out.o).toEqual({ x: [5] })
+    expect('z' in out).toBe(false)
+  })
+})
+
 describe('§10.2 shapes that must not nest the call stack', () => {
   it('a long object concatenation is one overlay', () => {
     const src = `base = {x: 1}\na = ${Array(1200).fill('${base}').join(' ')}\n`
@@ -352,6 +371,18 @@ describe('§10.3 arming and region (counts)', () => {
     // ${?q} would weigh 1 + 6 + 2 each.
     expect(auCounts('p = ${?q}\nq = ${?p}${y}\na = ${missing} [1, 2, 3]\ny = ${a} [4]\n')).toEqual([3, 23])
   })
+  // §10.2 item 9: no value is folded under itself, but under allowUnresolved
+  // an entry kept unresolved is never skipped: `a` keeps `${m}, ${m}` as
+  // Lightbend writes it. Counts are the reference model's.
+  for (const [b, want] of [
+    ['${m}', [4, 10]],
+    ['[${m}]', [4, 11]],
+    ['{x = ${m}}', [4, 12]],
+  ] as const) {
+    it(`an alias written twice of b = ${b}: the kept form keeps every unresolved entry (item 9)`, () => {
+      expect(auCounts(`p = \${?q}\nq = \${?p}\${a}\nb = ${b}\na = \${b}\na = \${b}\n`)).toEqual(want)
+    })
+  }
   it('the region ends with the outermost frame', () => {
     expect(counts('p = ${?q}\nq = ${?p}\nz = ${?c}\nc = 1\n')).toEqual([0, 0])
   })

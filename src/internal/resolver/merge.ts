@@ -215,6 +215,8 @@ export class Overlay extends Obj {
       if (first === undefined) {
         first = f
         st = f.stack
+      } else if (foldsNothing(f.stack, st)) {
+        continue // §10.2 item 9: the same entries folded under themselves add nothing
       } else {
         if (!owned) {
           st = [...st]
@@ -322,6 +324,15 @@ export class Overlay extends Obj {
     }
     return this._car
   }
+}
+
+/**
+ * §10.2 item 9: folding `nxt` under `st` changes nothing when every entry of
+ * `nxt` is already in `st` (the same instance), e.g. two §5.5 wrappers of the
+ * same object. An entry kept unresolved (§8.2) is never skipped.
+ */
+function foldsNothing(nxt: Stack, st: Stack): boolean {
+  return nxt.every((x) => !(x instanceof Unresolved) && st.includes(x))
 }
 
 /**
