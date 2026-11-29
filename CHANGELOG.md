@@ -200,10 +200,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   iterative decoder after `JSON.parse` checks the syntax, with the same
   errors, and an integer past 2^53 is read exactly on any runtime, where one
   without `JSON.parse` source text refused it); TOML reads 200 levels of
-  inline tables and arrays (smol-toml recurses per level, #252) and YAML 80
+  tables and arrays, headers included (smol-toml recurses per level, #252) and YAML 80
   levels, an alias counting as deep as its anchor's node (the `yaml` library
   composes recursively, #253), each a `ConfigError` past its limit, measured
   with a fifth of the stack left on every OS and Node version CI runs.
+  Below its limit every reader gives the same results and the same errors as
+  before; above it the depth error comes first (a JSONC document both too
+  deep and malformed reports the depth). A YAML alias inside its own anchor's
+  node still ends in the value bound's "or contains a cycle" error.
 - **The resolved value holds at most 5,000,000 objects and lists** (ts#250),
   counted once per place as the result is converted to public values. Past
   that the resolve fails with a `ResolveError` ("resolved value too large:

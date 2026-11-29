@@ -10,21 +10,18 @@
  * py.hocon cap the same mapping at 64, and this repeats that number so a name
  * that mounts in one implementation mounts in the other.
  *
- * Deeply nested *documents* get no such cap: refusing a 65-level JSON document
- * would be a claim about the format, not about a name we invented a mapping
- * for. (A *value* — one that substitutions build, far deeper than any document,
+ * A *value* — one that substitutions build, far deeper than any document,
  * or one handed to `fromMap` — is capped at {@link MAX_VALUE_DEPTH} = 3,000
- * levels, the same on every host; a document that deep has usually met the
- * guard below first.) They get {@link guardStackDepth} instead, which turns the
- * engine's `RangeError` into whichever error the calling entry point's
- * contract names — `ParseError` from `parse`, `ConfigError` from the
- * adapters. The
- * guard takes that as a parameter rather than choosing, because the two entry
- * points document different types and neither should inherit the other's.
+ * levels of objects and lists, and so is a HOCON *document*: the parser walks
+ * on an explicit stack and counts. Each format adapter's reader has a fixed
+ * count of its own (below). Every limit is the same on every host and from
+ * every caller; tests/parse-depth-matrix.test.ts holds them with 80% of the
+ * stack used, cold, on every OS and Node version CI runs.
  *
- * That matters beyond tidiness — the depth at which V8 gives out depends on how
- * deep the *caller* already is, so the same document can parse from one call
- * site and throw from another, and neither outcome should be an error type the
+ * {@link guardStackDepth} stays behind them as a backstop: it turns an
+ * engine's `RangeError` into whichever error the calling entry point's
+ * contract names — `ParseError` from `parse`, `ConfigError` from the adapters
+ * — so a stack exhaustion nobody foresaw is never an error type the
  * documented `catch` misses.
  */
 
@@ -96,8 +93,10 @@ export const MAX_JSON5_DEPTH = MAX_VALUE_DEPTH
 /** jsonc: counted by a scan of the text; the decoder is iterative. */
 export const MAX_JSONC_DEPTH = MAX_VALUE_DEPTH
 /**
- * toml: smol-toml's own `maxDepth` (inline tables and arrays; table headers do
- * not recurse). It read 340–429 levels; 340 × 0.85, rounded down (#252).
+ * toml: every table and array, root included. smol-toml's own `maxDepth`
+ * stops its recursion (inline tables and arrays), and the conversion counts
+ * the rest (table headers do not recurse). The library read 340–429 levels;
+ * 340 × 0.85, rounded down (#252).
  */
 export const MAX_TOML_DEPTH = 200
 /**

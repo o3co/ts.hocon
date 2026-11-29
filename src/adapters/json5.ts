@@ -203,7 +203,7 @@ class Parser {
   private pos = 0 // UTF-16 code unit offset
   private line = 0 // 0-based; reported 1-based
   private lineAt = 0 // code unit offset where the current line starts
-  private depth = 0 // objects and arrays open around `pos`
+  private depth = 0 // objects and arrays open around `pos`; a Parser is discarded after an error
 
   constructor(
     private readonly src: string,

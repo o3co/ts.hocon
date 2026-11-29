@@ -66,6 +66,8 @@ const docs = {
   'toml arrays': () => m.parseTomlConfig('a = ' + rep('[', n - 1) + '1' + rep(']', n - 1)),
   'yaml flow maps': () => m.parseYaml(rep('{a: ', n) + '1' + rep('}', n)),
   'yaml flow seqs': () => m.parseYaml('a: ' + rep('[', n - 1) + '1' + rep(']', n - 1)),
+  // a pair in a flow sequence is a single-pair mapping: two levels per [k: …]
+  'yaml flow-seq pairs': () => m.parseYaml('a: ' + ((n - 1) % 2 ? '[' : '') + rep('[k: ', (n - 1) >> 1) + '1' + rep(']', (n - 1) >> 1) + ((n - 1) % 2 ? ']' : '')),
   'yaml block maps': () => { let s = ''; for (let i = 0; i < n - 1; i++) s += ' '.repeat(i) + 'a:\\n'; return m.parseYaml(s + ' '.repeat(n - 1) + 'x: 1\\n') },
 }
 try { go(Math.floor(lo * 0.8), docs[process.env.SHAPE]); console.log('ok') } catch (e) { console.log(e.constructor.name + ': ' + e.message) }
@@ -91,6 +93,7 @@ const LIMITS: Array<readonly [string, number, RegExp]> = [
   ['toml arrays', MAX_TOML_DEPTH, /^ConfigError: toml: document nested too deeply: more than 200 levels/],
   ['yaml flow maps', MAX_YAML_DEPTH, /^ConfigError: yaml: document nested too deeply: more than 80 levels/],
   ['yaml flow seqs', MAX_YAML_DEPTH, /^ConfigError: yaml: document nested too deeply: more than 80 levels/],
+  ['yaml flow-seq pairs', MAX_YAML_DEPTH, /^ConfigError: yaml: document nested too deeply: more than 80 levels/],
   ['yaml block maps', MAX_YAML_DEPTH, /^ConfigError: yaml: document nested too deeply: more than 80 levels/],
 ]
 

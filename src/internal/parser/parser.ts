@@ -33,7 +33,11 @@ const EOF_TOKEN: Token = { kind: 'eof', value: '', line: 0, col: 0, isQuoted: fa
 
 class Parser {
   private pos = 0
-  /** Objects and lists open around the current token, the root included (MAX_VALUE_DEPTH). */
+  /**
+   * Objects and lists open around the current token, the root included
+   * (MAX_VALUE_DEPTH). After an error a Parser is discarded (the steps still
+   * open are never resumed), so the count is not unwound.
+   */
   private depth = 0
 
   constructor(private tokens: Token[]) {}

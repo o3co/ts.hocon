@@ -653,7 +653,7 @@ When parsing untrusted HOCON input, be aware of:
   | HOCON (`parse`, `parseFile`, …) | 3,000 | `ParseError` "document nested too deeply" |
   | JSON5 (`parseJson5`) | 3,000 | `ConfigError` |
   | JSONC (`parseJsonc`) | 3,000 | `ConfigError` |
-  | TOML (`parseTomlConfig`), inline tables and arrays | 200 | `ConfigError` |
+  | TOML (`parseTomlConfig`), tables and arrays (headers included) | 200 | `ConfigError` |
   | YAML (`parseYaml`), an alias counting as deep as its anchor's node | 80 | `ConfigError` |
 
   The HOCON, JSON5 and JSONC readers walk on an explicit stack, so their limit

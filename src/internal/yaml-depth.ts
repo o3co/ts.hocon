@@ -9,100 +9,139 @@ import YAML from 'yaml'
  * (or a `<<` merge of one) counts as deep as the node its anchor names, since
  * converting it copies that node. Every document of a stream is measured.
  *
- * It reads the library's concrete syntax tree, which the library builds
- * without recursion, and walks it without recursion, so it can run before
- * anything recurses. It never counts less than the composed depth: each block
- * mapping, block sequence and flow collection of the syntax tree is one
- * collection of the composed document, and an alias whose anchor is not
- * known yet counts as deep as the deepest node so far (one still open, a
- * recursive alias, counts as unbounded).
+ * It reads the library's concrete syntax tree and walks it without recursion,
+ * so it runs before the library's recursive compose. It never counts less than
+ * the composed depth:
+ * - each block mapping, block sequence and flow collection is one collection;
+ * - a pair inside a flow sequence (`[k: v]`, `[? k : v]`), and an item of a
+ *   `!!pairs` / `!!omap` sequence that is not already a mapping, is one more
+ *   (a single-pair mapping);
+ * - an alias counts as deep as its anchor's latest declaration, and as the
+ *   deepest node so far when that is not known. An alias inside its own
+ *   anchor's node (a cycle) adds nothing here: converting it shares the node
+ *   rather than copying it, and the value bound reports the cycle afterwards.
  */
 export function yamlNesting(text: string): number {
   type Tok = YAML.CST.Token | YAML.CST.SourceToken
-  // Work in document order: a token to walk, or the end of an open collection.
-  type Todo = { readonly tok: Tok } | { readonly close: true }
-  type Open = { max: number; readonly anchors: string[] }
-  const heights = new Map<string, number>() // an anchor's node, once complete
-  const pending = new Set<string>() // anchors of nodes still open
-  let anchors: string[] = [] // anchors waiting for the next node
+  // Work in document order: a token to walk, a collection's (or a synthetic
+  // pair's) start or end, or the end of an item (where a property left over,
+  // `- &x` with no value, belongs to an empty node).
+  type Todo = { readonly tok: Tok } | { readonly pair: true } | { readonly close: true } | { readonly itemEnd: true }
+  type Open = { max: number; readonly decls: number[] }
+  let nextDecl = 0
+  const latest = new Map<string, number>() // an anchor name -> its latest declaration
+  const heights = new Map<number, number>() // a declaration -> its node's height, once complete
+  const openDecls = new Set<number>() // declarations whose node is still open
+  let props: string[] = [] // anchors waiting for the next node
+  let pairsTag = false // a `!!pairs` / `!!omap` tag waiting for the next node
   let deepest = 0 // the deepest complete node so far
   let result = 0
   const open: Open[] = []
-  const done = (h: number): void => {
-    for (const a of anchors) heights.set(a, h)
-    anchors = []
+  /** The waiting anchors, declared now (a later declaration of a name supersedes). */
+  const declare = (): number[] => {
+    const ids = props.map((name) => {
+      const id = nextDecl++
+      latest.set(name, id)
+      return id
+    })
+    props = []
+    pairsTag = false
+    return ids
+  }
+  const finish = (decls: readonly number[], h: number): void => {
+    for (const id of decls) {
+      heights.set(id, h)
+      openDecls.delete(id)
+    }
     if (h > deepest) deepest = h
     const top = open[open.length - 1]
     if (top === undefined) result = Math.max(result, h)
     else top.max = Math.max(top.max, h)
   }
+  const leaf = (h: number): void => finish(declare(), h)
+
   const todo: Todo[] = []
-  for (const tok of new YAML.Parser().parse(text)) {
-    todo.push({ tok })
+  for (const top of new YAML.Parser().parse(text)) {
+    todo.push({ tok: top })
     while (todo.length > 0) {
       const x = todo.pop()!
+      if ('pair' in x) {
+        open.push({ max: 0, decls: [] }) // a single-pair mapping, ended by the next close
+        continue
+      }
       if ('close' in x) {
         const o = open.pop()!
-        const h = 1 + o.max
-        for (const a of o.anchors) {
-          heights.set(a, h)
-          pending.delete(a)
-        }
-        if (h > deepest) deepest = h
-        const top = open[open.length - 1]
-        if (top === undefined) result = Math.max(result, h)
-        else top.max = Math.max(top.max, h)
+        finish(o.decls, 1 + o.max)
+        continue
+      }
+      if ('itemEnd' in x) {
+        if (props.length > 0) leaf(0) // an empty node keeps its anchor
         continue
       }
       const t = x.tok
-      const later: Tok[] = []
+      const later: Todo[] = []
+      const tok = (u: Tok): void => {
+        later.push({ tok: u })
+      }
       switch (t.type) {
         case 'anchor':
-          anchors.push(t.source.slice(1))
+          props.push(t.source.slice(1))
+          break
+        case 'tag':
+          if (/^(?:!!|!<tag:yaml\.org,2002:)(?:pairs|omap)>?$/.test(t.source)) pairsTag = true
           break
         case 'alias': {
-          const name = t.source.slice(1)
-          done(pending.has(name) ? Infinity : (heights.get(name) ?? deepest))
+          const id = latest.get(t.source.slice(1))
+          leaf(id === undefined ? deepest : openDecls.has(id) ? 0 : (heights.get(id) ?? deepest))
           break
         }
         case 'scalar':
         case 'single-quoted-scalar':
         case 'double-quoted-scalar':
-          done(0)
+          leaf(0)
+          break
+        case 'block-scalar':
+          // its properties (an anchor, a tag) come before the scalar itself
+          for (const p of t.props) if (p.type === 'anchor') props.push(p.source.slice(1))
+          leaf(0)
           break
         case 'document':
-          later.push(...t.start)
-          if (t.value) later.push(t.value)
+          t.start.forEach(tok)
+          if (t.value) tok(t.value)
+          later.push({ itemEnd: true })
           break
         case 'block-map':
         case 'block-seq':
         case 'flow-collection': {
-          const o: Open = { max: 0, anchors }
-          for (const a of anchors) pending.add(a)
-          anchors = []
-          open.push(o)
-          if (t.type === 'flow-collection') later.push(t.start)
+          const pairsItems = pairsTag && t.type !== 'block-map'
+          const decls = declare()
+          for (const id of decls) openDecls.add(id)
+          open.push({ max: 0, decls })
+          const flowSeq = t.type === 'flow-collection' && t.start.source === '['
+          if (t.type === 'flow-collection') tok(t.start)
           for (const it of t.items) {
-            later.push(...it.start)
-            if (it.key) later.push(it.key)
-            if (it.sep) later.push(...it.sep)
-            if (it.value) later.push(it.value)
+            const isMap = (v: Tok | undefined): boolean =>
+              v !== undefined && (v.type === 'block-map' || (v.type === 'flow-collection' && v.start.source === '{'))
+            const implicitPair =
+              flowSeq &&
+              (it.start.some((u) => u.type === 'explicit-key-ind') || (it.sep ?? []).some((u) => u.type === 'map-value-ind'))
+            const pair = implicitPair || (pairsItems && !isMap(it.value as Tok | undefined))
+            if (pair) later.push({ pair: true })
+            it.start.forEach(tok)
+            if (it.key) tok(it.key)
+            if (it.sep) it.sep.forEach(tok)
+            if (it.value) tok(it.value)
+            later.push({ itemEnd: true })
+            if (pair) later.push({ close: true })
           }
-          todo.push({ close: true })
+          later.push({ close: true })
           break
         }
         default:
           break
       }
-      if (t.type === 'block-scalar') {
-        // its props (an anchor, a tag) come before the scalar itself
-        for (const p of t.props) if (p.type === 'anchor') anchors.push(p.source.slice(1))
-        done(0)
-        continue
-      }
-      for (let i = later.length - 1; i >= 0; i--) todo.push({ tok: later[i]! })
+      for (let i = later.length - 1; i >= 0; i--) todo.push(later[i]!)
     }
   }
   return result
 }
-

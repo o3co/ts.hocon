@@ -1,0 +1,86 @@
+// The per-format depth limits' edges that the matrix test (which reads plain
+// nesting) does not reach: what the YAML scan counts, and where the TOML
+// count applies.
+
+import { describe, expect, it } from 'vitest'
+import { parseTomlConfig } from '../../src/adapters/toml.js'
+import { parseYaml } from '../../src/adapters/yaml.js'
+import { ConfigError } from '../../src/errors.js'
+import { MAX_TOML_DEPTH, MAX_YAML_DEPTH } from '../../src/internal/depth.js'
+import { yamlNesting } from '../../src/internal/yaml-depth.js'
+
+const TOO_DEEP_YAML = /^yaml: document nested too deeply: more than 80 levels/
+const seqs = (n: number, inner: string) => '['.repeat(n) + inner + ']'.repeat(n)
+
+describe('yaml: the scan counts what composing and converting build', () => {
+  it('a pair in a flow sequence is a single-pair mapping (one more level)', () => {
+    expect(yamlNesting('a: [k: [k: [k: 1]]]')).toBe(7)
+    expect(yamlNesting('a: [? k : [? j : 1]]')).toBe(5)
+    expect(yamlNesting('a: [{k: 1}]')).toBe(3) // an explicit mapping is not counted twice
+  })
+  it('a !!pairs / !!omap item is a mapping, counted once', () => {
+    expect(yamlNesting('!!pairs [v: 1]')).toBe(2)
+    expect(yamlNesting('!!pairs [{v: 1}]')).toBe(2)
+    expect(yamlNesting('!!pairs\n- b\n')).toBe(2)
+  })
+  it('an alias counts as deep as its anchor, or as nothing inside its own anchor (a cycle)', () => {
+    expect(yamlNesting(`base: &b ${seqs(5, '1')}\nuse: [*b]\n`)).toBe(7)
+    expect(yamlNesting('a: &a [[*a]]')).toBe(3)
+  })
+  it('an alias names the latest declaration of its anchor', () => {
+    // the inner `&x` (a scalar) supersedes the outer one before `*x`
+    const src = `a: &x {b: &x 1, c: ${seqs(70, '1')}}\nd: ${seqs(MAX_YAML_DEPTH - 2, '*x')}\n`
+    expect(yamlNesting(src)).toBe(MAX_YAML_DEPTH - 1)
+    expect(() => parseYaml(src)).not.toThrow()
+  })
+  it('an anchor on an empty node stays there', () => {
+    const src = `l:\n- &x\n- ${seqs(70, '1')}\nr: ${seqs(MAX_YAML_DEPTH - 2, '*x')}\n`
+    expect(yamlNesting(src)).toBe(MAX_YAML_DEPTH - 1)
+    expect(() => parseYaml(src)).not.toThrow()
+  })
+  it('a block structure too deep for the syntax parser is the typed error, not a RangeError', { timeout: 60_000 }, () => {
+    // The syntax parser re-enters itself once per level it dedents out of: with
+    // little stack left, 3,000 levels exhaust it inside the scan.
+    const go = <T,>(n: number, fn: () => T): T => (n === 0 ? fn() : go(n - 1, fn))
+    let capacity = 0
+    for (let hi = 1 << 20; hi - capacity > 64; ) {
+      const mid = (capacity + hi) >> 1
+      try {
+        go(mid, () => 0)
+        capacity = mid
+      } catch {
+        hi = mid
+      }
+    }
+    let src = ''
+    for (let i = 0; i < 3000; i++) src += `${' '.repeat(i)}a:\n`
+    src += 'b: 1\n' // dedents out of every level at once
+    for (const used of [0, 0.9]) {
+      let err: unknown
+      try {
+        go(Math.floor(capacity * used), () => parseYaml(src))
+      } catch (e) {
+        err = e
+      }
+      expect(err).toBeInstanceOf(ConfigError)
+      expect((err as Error).message).toMatch(TOO_DEEP_YAML)
+    }
+  })
+})
+
+describe('toml: the count holds every table and array, root included', () => {
+  it('table headers count too', () => {
+    const header = (levels: number) => `[${Array(levels - 1).fill('a').join('.')}]\nx = 1\n`
+    expect(() => parseTomlConfig(header(MAX_TOML_DEPTH))).not.toThrow()
+    expect(() => parseTomlConfig(header(MAX_TOML_DEPTH + 1))).toThrow(/^toml: document nested too deeply: more than 200 levels/)
+  })
+  it('a document quoting the library\'s diagnostic is not mistaken for a depth error', () => {
+    let err: unknown
+    try {
+      parseTomlConfig('x = no # excessively nested\n')
+    } catch (e) {
+      err = e
+    }
+    expect(String(err)).not.toMatch(/document nested too deeply/)
+  })
+})

@@ -22,31 +22,38 @@ import { MAX_TOML_DEPTH, depthError, documentTooDeep } from '../internal/depth.j
 export function parseTomlConfig(input: string, originDescription?: string): Config {
   let doc: Record<string, unknown>
   try {
-    // smol-toml recurses once per level of inline tables and arrays; its own
-    // count stops it at MAX_TOML_DEPTH levels, the root table included (its
-    // `maxDepth` counts the levels below the root).
-    doc = parseToml(stripBom(input), { maxDepth: MAX_TOML_DEPTH - 1 }) as Record<string, unknown>
+    // smol-toml recurses once per level of inline tables and arrays, and its
+    // own count stops it near MAX_TOML_DEPTH (where exactly depends on the
+    // release: 1.9 counts the levels below the root, 1.7 counts the innermost
+    // value too). `convert` then holds every document to MAX_TOML_DEPTH
+    // levels, root included, whichever release is installed.
+    doc = parseToml(stripBom(input), { maxDepth: MAX_TOML_DEPTH }) as Record<string, unknown>
   } catch (e) {
-    if (e instanceof Error && /excessively nested/.test(e.message)) throw depthError(`toml: ${documentTooDeep(MAX_TOML_DEPTH)}`)
+    // The diagnostic's first line only: the rest quotes the document.
+    if (e instanceof Error && /excessively nested/.test(e.message.split('\n')[0]!)) throw tooDeep()
     throw e
   }
   return fromMap(convert(doc) as Record<string, unknown>, originDescription)
 }
 
+function tooDeep(): ConfigError {
+  return depthError(`toml: ${documentTooDeep(MAX_TOML_DEPTH)}`)
+}
+
 /**
- * The decoded document in the value model's shape. Iterative (an explicit
- * stack, each container finished after its children): table headers
- * (`[a.b.c]`) nest without smol-toml's count, and the walk must not nest the
- * engine's stack for them. Each check runs where a walk would reach it, so
- * errors come in document order.
+ * The decoded document in the value model's shape, at most MAX_TOML_DEPTH
+ * levels of tables and arrays deep, root included (table headers, `[a.b.c]`,
+ * nest without smol-toml's count). Iterative (an explicit stack, each
+ * container finished after its children). Each check runs where a walk would
+ * reach it, so errors come in document order.
  */
 function convert(root: unknown): unknown {
   type Todo =
-    | { readonly v: unknown; readonly at: string }
+    | { readonly v: unknown; readonly at: string; readonly depth: number }
     | { readonly list: number }
     | { readonly keys: readonly string[] }
   const done: unknown[] = []
-  const todo: Todo[] = [{ v: root, at: '' }]
+  const todo: Todo[] = [{ v: root, at: '', depth: 1 }]
   while (todo.length > 0) {
     const x = todo.pop()!
     if ('list' in x) {
@@ -63,10 +70,12 @@ function convert(root: unknown): unknown {
       done.push(Object.fromEntries(x.keys.map((k, i) => [k, vals[i]] as const)))
       continue
     }
-    const { v, at } = x
+    const { v, at, depth } = x
+    const container = Array.isArray(v) || (v !== null && typeof v === 'object' && !(v instanceof Date))
+    if (container && depth > MAX_TOML_DEPTH) throw tooDeep()
     if (Array.isArray(v)) {
       todo.push({ list: v.length })
-      for (let i = v.length - 1; i >= 0; i--) todo.push({ v: v[i], at: `${at}[${i}]` })
+      for (let i = v.length - 1; i >= 0; i--) todo.push({ v: v[i], at: `${at}[${i}]`, depth: depth + 1 })
     } else if (v instanceof Date) {
       // TomlDate.toISOString() renders each of the four TOML date-time types in
       // its own shape: offset, local date-time, date only, time only. It always
@@ -79,7 +88,7 @@ function convert(root: unknown): unknown {
       todo.push({ keys: entries.map(([k]) => k) })
       for (let i = entries.length - 1; i >= 0; i--) {
         const [k, e] = entries[i]!
-        todo.push({ v: e, at: at === '' ? k : `${at}.${k}` })
+        todo.push({ v: e, at: at === '' ? k : `${at}.${k}`, depth: depth + 1 })
       }
     } else if (typeof v === 'number' && !Number.isFinite(v)) {
       throw new ConfigError(

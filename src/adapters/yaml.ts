@@ -3,7 +3,7 @@ import { fromMap } from '../value-factory.js'
 import type { Config } from '../config.js'
 import { ConfigError } from '../errors.js'
 import { stripBom } from '../internal/strip-bom.js'
-import { MAX_VALUE_DEPTH, MAX_YAML_DEPTH, documentTooDeep } from '../internal/depth.js'
+import { MAX_VALUE_DEPTH, MAX_YAML_DEPTH, documentTooDeep, guardStackDepth } from '../internal/depth.js'
 import { yamlNesting } from '../internal/yaml-depth.js'
 
 /**
@@ -58,7 +58,11 @@ export function parseYaml(input: string, originDescription?: string): Config {
   // The library composes and converts once per level on the engine's stack,
   // so the text is measured first, from its concrete syntax tree (built
   // without recursion), before anything composes it.
-  if (yamlNesting(text) > MAX_YAML_DEPTH) throw new ConfigError(`yaml: ${documentTooDeep(MAX_YAML_DEPTH)}`, '')
+  // The library's concrete-syntax parser re-enters itself once per level it
+  // dedents out of, so the scan has its own guard; a stack it exhausts is
+  // nested far past the limit.
+  const tooDeep = (): ConfigError => new ConfigError(`yaml: ${documentTooDeep(MAX_YAML_DEPTH)}`, '')
+  if (guardStackDepth(() => yamlNesting(text), tooDeep) > MAX_YAML_DEPTH) throw tooDeep()
   const docs = YAML.parseAllDocuments(text, { version: '1.2', merge: true, intAsBigInt: true })
   if (docs.length > 1) {
     throw new ConfigError(
