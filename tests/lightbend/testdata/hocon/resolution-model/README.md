@@ -135,9 +135,9 @@ reads the environment. Cases that need an environment variable set (own-path env
 | `rv114-fo-e23-p2-bfirst` | e23-view-reentry | P2 b-first renamed (b->a, a->b) |
 | `rv115-fo-rq29` | o3co-J2 | rq29 with inner a renamed to z (x resolved before z) |
 | `rv116-pye-19` | e23-view-reentry | window probe `edge.txt` line 19 |
-| `rv117-rv-restricted-dm` | o3co-J1 | lookup into an unresolved object stacked over a scalar |
-| `rv118-rv-restricted-dm2` | o3co-J1 | same, two keys |
-| `rv119-rv-restricted-dm3` | o3co-J1 | same, deeper path |
+| `rv117-rv-restricted-dm` | lightbend (`.error`) | lookup into an unresolved object stacked over a scalar: not found (§11 J1, Lightbend's peek; o3co-J1 "found" until 2026-11-29) |
+| `rv118-rv-restricted-dm2` | lightbend (`.error`) | same, two keys |
+| `rv119-rv-restricted-dm3` | o3co-J1 | same, deeper path: the key's collected stack holds only objects, so it is found (§11 J1) |
 | `rv120-rv-restricted-then-full` | e23-order | Subst first resolved under restriction, then fully |
 | `rv121-e23-x5-pending-step-b` | pending-step-b | E23 "why we diverge" example |
 | `rv122-alias-presence-j2` | o3co-J2 | presence through an already-resolved alias (found in review) |
@@ -184,3 +184,7 @@ reads the environment. Cases that need an environment variable set (own-path env
 | `rv163-document-list-copy-count-reader-path` | o3co-J10 (json) | §11 J10: a document list met twice is folded once, `c.y.x = [{y: 1}]` where Lightbend gives `[]` |
 | `rv164-document-list-copy-count-reader-whole` | lightbend (json) | rv163 with `d = ${a}`: `[]`, as Lightbend (the round-2 model gave `[{y: 1}]`) |
 | `rv165-document-list-copy-count-error-category` | lightbend (`.error`) | J10's shape where the error is Lightbend's unresolved `${m}` (folding both copies gave a cycle error). The category is what it pins; `.error` runners check only that it errors, so the sibling gate's `j10-document-list` seeds check the category until #153 |
+| `rv166-restricted-leaf-look-back-view-reader-first` | lightbend (json) | §3.4: a raw restricted leaf carries the look-back view's mappings below it; the model gave `z` one more level with the reader first (#158, C2 root-cause round) |
+| `rv167-restricted-leaf-look-back-view-reader-last` | lightbend (json) | rv166 with the reader written last: an order guard |
+| `rv168-restricted-result-empty-key-absent` | lightbend (json) | §4.3: an EMPTY-mapped key other than the restriction's is absent from a restricted result; keeping it gave a cycle error (sibling A_03890, #160) |
+| `rv169-peek-not-found-kept-per-view` | lightbend (`.error`) | §3.4 / §11 J1: a not-found from Lightbend's peek is kept for the path in its view; without that memo `e` was `[2]` (sibling i3-look-back_00293, C2 review) |
