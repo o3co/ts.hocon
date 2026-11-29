@@ -32,8 +32,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resolving, so an input past both limits can stop on it first; later
   versions report the same `ResolveError` class as "resolved value too
   large" there.
-- **`toObject()` converts iteratively.** It recursed, and threw an untyped
-  `RangeError` from about 2,000 levels; a value of any depth now converts.
+- **`toObject()` no longer runs out of stack.** It recursed through the
+  whole value, and threw an untyped `RangeError` from about 2,000 levels (900
+  on a 180 KB stack). It now recurses at most 64 levels and converts deeper
+  values with an explicit stack, so a value of any depth converts, at the
+  same speed as before. A value that contains itself, which only a
+  hand-built `Config` can hold, throws `ConfigError` instead of a
+  `RangeError`.
 
   Every config that loaded before reads the same; only inputs that ran out of
   memory, threw a `RangeError` from `toObject()`, or build more than the
