@@ -483,24 +483,25 @@ describe('stack depth: deep chains do not overflow the engine stack', () => {
 // on explicit stacks, and a value nested past MAX_VALUE_DEPTH is a typed
 // error, counted, not a stack overflow.
 describe('stack depth: the outcome does not depend on the caller\'s stack', () => {
-  // How deep a trivial call can go here, and a call that leaves only a tenth of it.
+  // A call that uses most of the stack before running `fn`: `go` recurses
+  // `n` times, and its capacity is measured with `go` itself (frame sizes
+  // differ by engine and platform), then 80% of it is used.
+  const go = <T,>(n: number, fn: () => T): T => (n === 0 ? fn() : go(n - 1, fn))
   const capacity = (() => {
-    let d = 0
-    const f = (): void => {
-      d++
-      f()
+    let lo = 0
+    let hi = 1 << 20
+    while (hi - lo > 64) {
+      const mid = (lo + hi) >> 1
+      try {
+        go(mid, () => 0)
+        lo = mid
+      } catch {
+        hi = mid // the engine's stack ran out
+      }
     }
-    try {
-      f()
-    } catch {
-      // the engine's stack is exhausted
-    }
-    return d
+    return lo
   })()
-  const nearlyFull = <T,>(fn: () => T): T => {
-    const go = (n: number): T => (n === 0 ? fn() : go(n - 1))
-    return go(Math.floor(capacity * 0.9))
-  }
+  const nearlyFull = <T,>(fn: () => T): T => go(Math.floor(capacity * 0.8), fn)
   const outcome = (src: string): unknown => {
     try {
       return parse(src, { env: {} }).toObject()
