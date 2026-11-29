@@ -24,6 +24,8 @@ import type { Config } from '../../src/config.js'
 
 const SCENARIO_KEYS: ReadonlySet<string> = new Set(['description', 'xref', 'lightbendSkip', 'sources', 'build', 'expect'])
 
+const SOURCE_KEYS: ReadonlySet<string> = new Set(['parseString', 'fromMap', 'parseOptions'])
+
 const PARSE_OPTION_KEYS: ReadonlySet<string> = new Set(['resolveSubstitutions', 'originDescription'])
 
 const OPS: ReadonlySet<string> = new Set(['take', 'withFallback', 'resolve', 'resolveWith', 'extract'])
@@ -48,7 +50,17 @@ export function scenarioKeyProblems(scenario: Scenario): string[] {
     if (!SCENARIO_KEYS.has(k)) problems.push(`unknown scenario key ${JSON.stringify(k)}`)
   }
   for (const [alias, src] of Object.entries((scenario.sources ?? {}) as Record<string, unknown>)) {
-    const opts = (src as { parseOptions?: unknown } | null)?.parseOptions
+    if (src === null || typeof src !== 'object') {
+      problems.push(`sources.${alias} is not a mapping`)
+      continue
+    }
+    for (const k of Object.keys(src)) {
+      if (!SOURCE_KEYS.has(k)) problems.push(`sources.${alias}: unknown source key ${JSON.stringify(k)}`)
+    }
+    if (('parseString' in src) === ('fromMap' in src)) {
+      problems.push(`sources.${alias}: sets ${'parseString' in src ? 'both' : 'neither'} of parseString and fromMap`)
+    }
+    const opts = (src as { parseOptions?: unknown }).parseOptions
     if (opts !== null && typeof opts === 'object') {
       for (const k of Object.keys(opts)) {
         if (!PARSE_OPTION_KEYS.has(k)) problems.push(`sources.${alias}: unknown parseOptions key ${JSON.stringify(k)}`)

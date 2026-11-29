@@ -219,6 +219,17 @@ describe('the deferred-resolution runner rejects keys it does not know', () => {
     expect(String(error)).toMatch(/Unknown op: merge/)
   })
 
+  it('an unknown source key, or a source with neither or both of parseString and fromMap, fails', () => {
+    const s = base()
+    ;(s.sources as Record<string, unknown>).file = { parseFile: 'a.conf' }
+    ;(s.sources as Record<string, unknown>).both = { parseString: 'a = 1', fromMap: { a: 1 } }
+    expect(scenarioKeyProblems(s)).toEqual([
+      'sources.file: unknown source key "parseFile"',
+      'sources.file: sets neither of parseString and fromMap',
+      'sources.both: sets both of parseString and fromMap',
+    ])
+  })
+
   it('more than one expect… key, or a bad probe, fails', () => {
     expect(scenarioKeyProblems(withGetter({ path: 'a', expectInt: 1, expectDouble: 1.0 }))).toEqual([
       'getter[0]: sets 2 expect… keys (expectInt, expectDouble), not exactly one',
