@@ -45,11 +45,14 @@ export class Config {
   private readonly _resolveOpts: InternalResolveOptions | undefined
   /**
    * @internal The result of a resolve under allowUnresolved: its typed
-   * getters read the pending view as E12 decision 12 says (an object or a
-   * kept stack with an object on top is a type error; a path passes through a
+   * getters and path lookups read the values as E12 decision 12 says (the
+   * type first: an object, a list, a kept stack with an object on top, or a
+   * path below a scalar or a list is a type error; a path passes through a
    * kept stack's top object only where the key's stack ignores fallbacks).
    */
   private readonly _kept: boolean
+  /** @internal resolveWith: the receiver's key shape, which a path read through a kept stack keeps to. */
+  private readonly _shape: (HoconValue & { kind: 'object' }) | undefined
 
   constructor(
     private readonly root: HoconValue & { kind: 'object' },
@@ -61,6 +64,7 @@ export class Config {
       pending?: HoconValue & { kind: 'object' }
       resolveOpts?: InternalResolveOptions
       kept?: boolean
+      shape?: HoconValue & { kind: 'object' }
     }
   ) {
     this._resolved = opts?.resolved ?? true
@@ -70,6 +74,7 @@ export class Config {
     this._pendingView = opts?.pending
     this._resolveOpts = opts?.resolveOpts
     this._kept = opts?.kept ?? false
+    this._shape = opts?.shape
   }
 
   /** Returns true when the Config's value tree contains no unresolved
@@ -429,7 +434,7 @@ export class Config {
         resObjRoot: hadPlaceholders ? tree : undefined,
         pending: hadPlaceholders ? resolved : undefined,
         resolveOpts: hadPlaceholders ? resolveOpts : undefined,
-        kept: hadPlaceholders,
+        kept: true,
       })
     }
 
@@ -486,7 +491,8 @@ export class Config {
     // decision 9), built from the receiver's tree: this.root omits
     // placeholder keys, which would wrongly filter them out even after the
     // source resolved them.
-    const filtered = filterByReceiverShape(resolved, treeKeyShape(receiverTree))
+    const shape = treeKeyShape(receiverTree)
+    const filtered = filterByReceiverShape(resolved, shape)
 
     // Under allowUnresolved, strip what is still unresolved (as resolve() does).
     if (opts.allowUnresolved) {
@@ -498,7 +504,8 @@ export class Config {
         resObjRoot: hadPlaceholders ? receiverTree : undefined,
         pending: hadPlaceholders ? filtered : undefined,
         resolveOpts: hadPlaceholders ? resolveOpts : undefined,
-        kept: hadPlaceholders,
+        kept: true,
+        shape,
       })
     }
 
@@ -608,10 +615,27 @@ export class Config {
     for (const seg of segments) {
       if (current.kind !== 'object') return undefined
       const next = current.fields.get(seg)
-      if (next === undefined) return undefined
+      if (next === undefined) return this._keptScalar(segments)
       current = next
     }
     return current
+  }
+
+  /**
+   * The getter probe (E12 decision 12) on a result resolved under
+   * allowUnresolved, or undefined on any other Config. A path that a
+   * resolveWith receiver does not have is missing.
+   */
+  private _probe(segments: readonly string[]): ReturnType<typeof probe> | undefined {
+    if (!this._kept) return undefined
+    if (this._shape !== undefined && !inShape(this._shape, segments)) return { missing: true }
+    return probe(this._pending ?? this.root, segments)
+  }
+
+  /** A scalar that only the probe reads (through a kept stack's top object), for has / get / getValue. */
+  private _keptScalar(segments: readonly string[]): HoconValue | undefined {
+    const r = this._probe(segments)
+    return r !== undefined && 'value' in r ? r.value : undefined
   }
 
   /** The pending view: the values as they stand now, each unresolved one a placeholder. */
@@ -661,9 +685,9 @@ export class Config {
   }
 
   private requireScalar(path: string): { raw: string; valueType: ScalarValueType } {
-    if (this._kept && this._pending !== undefined) {
-      // E12 decision 12 on a result kept partly unresolved: the type first.
-      const r = probe(this._pending, splitConfigPath(path))
+    const r = this._probe(splitConfigPath(path))
+    if (r !== undefined) {
+      // E12 decision 12 on a result resolved under allowUnresolved: the type first.
       if ('value' in r) return r.value
       if ('missing' in r) throw new ConfigError(`path not found: ${path}`, path)
       if (r.error === 'NotResolved') throw new NotResolvedError(path)
@@ -804,6 +828,18 @@ function guardResolve<T>(fn: () => T, origin: string | undefined): T {
  * nested source keys under shared top-level keys (C3 multi-reviewer
  * convergence lesson). E12 decision 9.
  */
+/** Whether `segs` stays inside a receiver's key shape (below a non-object leaf, anything goes). */
+function inShape(shape: HoconValue & { kind: 'object' }, segs: readonly string[]): boolean {
+  let cur: HoconValue = shape
+  for (const seg of segs) {
+    if (cur.kind !== 'object') return true
+    const next = cur.fields.get(seg)
+    if (next === undefined) return false
+    cur = next
+  }
+  return true
+}
+
 function filterByReceiverShape(
   resolved: HoconValue & { kind: 'object' },
   receiverShape: HoconValue & { kind: 'object' },

@@ -197,6 +197,30 @@ describe('allowUnresolved (§8.2)', () => {
     })
   }
 
+  it('the type-first rule holds on a result with nothing left unresolved too', () => {
+    const cfg = deferred('a = ${n}\nn = 1\nl = [1]').resolve(PARTIAL)
+    expect(cfg.isResolved()).toBe(true)
+    expect(probeOf(cfg, 'a.b')).toBe('TypeError')
+    expect(probeOf(cfg, 'l.b')).toBe('TypeError')
+    expect(probeOf(cfg, 'a')).toBe('1')
+    expect(probeOf(cfg, 'w')).toBe('missing')
+  })
+  it('has / get / getValue read what the getters read through a kept stack', () => {
+    const cfg = deferred('b = ${m}\nb = {x = 1}').resolve(PARTIAL)
+    expect(cfg.has('b.x')).toBe(true)
+    expect(cfg.get('b.x')).toBe(1)
+    expect(cfg.getValue('b.x')).toEqual({ kind: 'scalar', raw: '1', valueType: 'number' })
+    expect(cfg.has('b.y')).toBe(false)
+    expect(() => cfg.getValue('b.y')).toThrow(NotResolvedError)
+  })
+  it('resolveWith: a path read through a kept stack keeps to the receiver\'s keys', () => {
+    const src = parse('src = {extra = 2}\n', { env: {} })
+    const cfg = deferred('b = ${missing}\nb = ${src}\nb = {x = 1}').resolveWith(src, PARTIAL)
+    expect(probeOf(cfg, 'b.x')).toBe('1')
+    expect(probeOf(cfg, 'b.extra')).toBe('missing')
+    expect(cfg.has('b.extra')).toBe(false)
+  })
+
   it('a kept concatenation keeps its joined runs: objects merged in it merge before a list converts them', () => {
     // Lightbend 1.4.10 keeps b unresolved; converting `o` alone would be a type error.
     for (const src of [
@@ -418,6 +442,13 @@ describe('stack depth: deep chains do not overflow the engine stack', () => {
     let x = (parse(`${src}c0 = {x = 1}\n`, { env: {} }).toObject() as Record<string, unknown>).w as Record<string, unknown>
     for (let i = 0; i < N; i++) x = x.v as Record<string, unknown>
     expect(x).toEqual({ x: 1 })
+  })
+  it('inertness asked through lazy objects (§10.2 item 9) is a task too: 3,000 levels of w_i = ${s_i} ${s_i}', { timeout: 120_000 }, () => {
+    const N = 3000
+    let src = ''
+    for (let i = N; i > 0; i--) src += `w${i} = \${s${i}} \${s${i}}\ns${i} = {x = \${w${i - 1}}}\n`
+    const out = parse(`${src}w0 = {q = 1}\n`, { env: {} }).toObject() as Record<string, unknown>
+    expect(out.w1).toEqual({ x: { q: 1 } })
   })
   it('a field read through a chain of 10,000 lazy objects does not overflow the stack', { timeout: 120_000 }, () => {
     const out = parse(emptyChain(10_000, 'z = ${q.x}\nq = ${b9999}\n'), { env: {} }).toObject() as Record<string, unknown>

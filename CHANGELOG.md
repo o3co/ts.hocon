@@ -115,7 +115,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   object of a kept stack where the key's stack there ignores fallbacks
   (`b = ${m}`, `b = {x = 1}`: `getString('b')` is a type error, `b.x` is
   `1`, `b.y` is `NotResolvedError`). Any other value kept unresolved is
-  `NotResolvedError`, and an unresolved sibling does not matter.
+  `NotResolvedError`, and an unresolved sibling does not matter. A path below
+  a scalar or a list is a type error too, on every result resolved with
+  `allowUnresolved`. `has`, `get` and `getValue` read the same scalars, and
+  after `resolveWith` a path keeps to the receiver's keys.
 
   A document list that a restricted lookup returns raw and that one merge
   meets twice is merged once (resolution-model §11 J10 [o3co]): `a = ${c.y}`,

@@ -233,6 +233,7 @@ export class Overlay extends Obj {
     this._keys = undefined
     this._prefix = undefined
     this._unresolved = undefined
+    this._inert = undefined
   }
 
   /** Add a bottom layer. Only while the walk that made this overlay still owns it (§3.2 W5: one overlay per walk). */
@@ -277,15 +278,14 @@ export class Overlay extends Obj {
         folded = new Folded()
         folded.add(first.stack)
       }
-      if (folded.allFolded(f.stack)) {
+      if ((yield* folded.allFolded(f.stack)) as boolean) {
         continue // §10.2 item 9: an inert value folded under itself adds nothing
-      } else {
-        if (!owned) {
-          st = [...st]
-          owned = true
-        }
-        st = foldInto(st, f.stack)
       }
+      if (!owned) {
+        st = [...st]
+        owned = true
+      }
+      st = foldInto(st, f.stack)
       folded.add(f.stack)
       if (stackIgnoresFallbacks(st)) break
     }

@@ -719,6 +719,7 @@ export function freeze(v: Val): void {
       x._res = undefined // anything computed while it could still change
       x._car = undefined
       x._unres = undefined
+      x._inert = undefined
       for (const s of x.fields.values()) for (const e of s.stack) todo.push(e)
     } else if (x instanceof Lst) {
       for (const i of x.items) todo.push(i)
@@ -739,6 +740,15 @@ export function freeze(v: Val): void {
  * answer is kept (objects asked here are built or frozen: nothing changes).
  */
 export function inert(v: Val): boolean {
+  return run(inertTask(v))
+}
+
+/**
+ * {@link inert} as a task: a lazy object's fields are read through its
+ * {@link Obj.fieldTask}, so asking it of a chain of lazy objects does not nest
+ * the engine's stack.
+ */
+export function* inertTask(v: Val): Task<boolean> {
   if (v instanceof Scalar) return true
   if (v instanceof Lst) return !v.built || isResolved(v)
   if (!(v instanceof Obj)) return false
@@ -753,7 +763,8 @@ export function inert(v: Val): boolean {
     let ok = true
     let waiting = false
     for (const k of o.fieldKeys()) {
-      for (const e of o.getField(k)!.stack) {
+      const f: Slot = o.lazy ? yield o.fieldTask(k) : o.getField(k)!
+      for (const e of f.stack) {
         if (e instanceof Obj) {
           if (e._inert === undefined) {
             todo.push(e)
@@ -796,15 +807,21 @@ export class Folded {
     return this.set !== undefined ? this.set.has(x) : this.list.includes(x)
   }
 
-  /** `entries` without those folding under themselves adds nothing to. */
-  fresh(entries: Stack): Stack {
+  /** `entries` without those folding under themselves adds nothing to (a task: inertness may read lazy fields). */
+  *fresh(entries: Stack): Task<Stack> {
     if (this.kept || entries.some((x) => x instanceof Unresolved)) return entries
-    return entries.filter((x) => !(this.has(x) && inert(x)))
+    const out: Val[] = []
+    for (const x of entries) {
+      if (!(this.has(x) && ((yield* inertTask(x)) as boolean))) out.push(x)
+    }
+    return out
   }
 
   /** Whether all of `entries` add nothing (the overlay's whole-layer skip). */
-  allFolded(entries: Stack): boolean {
-    return !this.kept && entries.every((x) => this.has(x) && inert(x))
+  *allFolded(entries: Stack): Task<boolean> {
+    if (this.kept) return false
+    for (const x of entries) if (!(this.has(x) && ((yield* inertTask(x)) as boolean))) return false
+    return true
   }
 
   /** Record `entries` as folded. */

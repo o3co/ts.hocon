@@ -185,7 +185,7 @@ export class SubstitutionResolver {
         // reached by a look-back (rv159, rv160). Once a value kept unresolved
         // (§8.2) is met, nothing is skipped: the kept form keeps every entry,
         // as Lightbend writes it.
-        rs = folded.fresh(rs)
+        rs = (yield* folded.fresh(rs)) as Stack
         if (rs.length === 0) continue
       }
       folded.add(rs)
