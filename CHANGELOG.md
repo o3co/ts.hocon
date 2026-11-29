@@ -16,9 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   N = 3,000 ended in a fatal heap out-of-memory that callers cannot catch
   (since 1.6.0). The cache is now keyed by path segments, with the same
   entries and the same lookups, so every result is the same: N = 2,000 takes
-  0.5 GB and 4 s. A differential against 1.14.4 on about 220,000 runs (the
+  0.5 GB and 4 s. A differential against 1.14.4 on 170,868 runs (the
   fixtures, the xx testdata, the sibling set, 30,000 fuzz inputs and the
-  limit probes, strict and allowUnresolved) found no difference.
+  limit probes, strict and allowUnresolved, two environments; values,
+  toObject() and errors with their positions) found no difference.
 - **A resolved value may hold at most 5,000,000 objects and lists**, counted
   once per place they appear (as `toObject()` builds them), the root
   included. Past that, `parse()`, `resolve()` and `resolveWith()` fail with
@@ -33,9 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   Every config that loaded before reads the same; only inputs that ran out of
   memory, threw a `RangeError` from `toObject()`, or build more than the
-  limits now fail with a `ResolveError` (or convert). Both limits are sized
-  for Node's default heap: a much smaller heap can still run out of memory
-  below them.
+  limits now fail with a `ResolveError` (or convert). Reaching either limit
+  takes up to about 2 GB of heap (Node's default is a quarter of memory, up
+  to about 4 GB), so a smaller heap can still run out of memory below them.
 
 ## [1.14.4] - 2026-11-29
 

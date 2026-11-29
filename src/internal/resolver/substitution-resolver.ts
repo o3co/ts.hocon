@@ -21,19 +21,13 @@ import {
   segmentsToKey,
 } from './utils.js'
 
-/**
- * Objects and lists a resolved value may hold, counted once per place
- * (ts.hocon#250). The same limit, with the same message, as later versions.
- */
-const MAX_VALUE_CONTAINERS = 5_000_000
-
 export class SubstitutionResolver {
   private resolving = new Set<string>()
-  private cache = new PathCache(segment => {
+  private cache = new PathCache(() => {
     throw new ResolveError(
       this.originPrefix() +
         `resolver working set too large: more than ${MAX_CACHE_NODES} cached paths`,
-      segment,
+      '',
       0,
       0,
     )
@@ -208,39 +202,7 @@ export class SubstitutionResolver {
   }
 
   resolve(): HoconValue {
-    const value = this.resolveResObj(this.root)
-    this.checkValueSize(value)
-    return value
-  }
-
-  /**
-   * Fails when the resolved value holds more than MAX_VALUE_CONTAINERS objects
-   * and lists, counted once per place they appear (as toObject builds them;
-   * the resolver shares subtrees), the root included (ts.hocon#250). The walk
-   * is iterative and stops at the limit.
-   */
-  private checkValueSize(value: HoconValue): void {
-    let count = 0
-    const stack: HoconValue[] = [value]
-    while (stack.length > 0) {
-      const v = stack.pop()!
-      // Scalars, and placeholders left by allowUnresolved, hold nothing.
-      if (v.kind !== 'array' && v.kind !== 'object') continue
-      if (++count > MAX_VALUE_CONTAINERS) {
-        throw new ResolveError(
-          this.originPrefix() +
-            `resolved value too large: more than ${MAX_VALUE_CONTAINERS} objects and lists`,
-          '',
-          0,
-          0,
-        )
-      }
-      if (v.kind === 'array') {
-        for (const item of v.items) stack.push(item)
-      } else {
-        for (const field of v.fields.values()) stack.push(field)
-      }
-    }
+    return this.resolveResObj(this.root)
   }
 
   private resolveResObj(obj: ResObj): HoconValue {

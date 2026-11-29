@@ -656,10 +656,11 @@ When parsing untrusted HOCON input, be aware of:
   lists". A small document can expand far past its size, because a key that
   copies another holds its own copy. In 1.14.x the resolver also limits its own
   working set to 8,000,000 cached paths (`ResolveError` "resolver working set
-  too large"); that limit is specific to 1.14.x. Both are sized for Node's
-  default heap (about 4 GB on 64-bit): a process with a much smaller heap
-  (`--max-old-space-size`) can still run out of memory below them, so limit
-  the size of untrusted input.
+  too large"); that limit is specific to 1.14.x. Reaching either limit takes
+  up to about 2 GB of heap. Node's default heap is a quarter of the machine's
+  (or container's) memory, up to about 4 GB, so a process with less, or with
+  a smaller `--max-old-space-size`, can still run out of memory below the
+  limits: limit the size of untrusted input.
 - **Prototype pollution:** keys named `__proto__`, `constructor` or `prototype`
   are **kept as ordinary keys** — a `.properties` file or environment variable
   may legitimately use them, and dropping them would be silent data loss.

@@ -9,6 +9,7 @@ import {
   valContainsPlaceholders,
 } from './internal/resolver/resolver.js'
 import { isConcat, isResObj, isSubst, mergeUnresolved } from './internal/resolver/types.js'
+import { checkValueSize } from './internal/resolver/value-size.js'
 import type { ResObj, ResolveOptions as InternalResolveOptions } from './internal/resolver/types.js'
 import { renderHoconFromRoot } from './render-hocon.js'
 import { numericObjectToArray } from './value/numeric-array.js'
@@ -394,6 +395,7 @@ export class Config {
     // strip result correctly reflects whether unresolved placeholders remain.
     if (opts.allowUnresolved) {
       const { stripped, hadPlaceholders } = stripPlaceholderFields(resolved)
+      checkValueSize(stripped, this._originDescription)
       return new Config(stripped, {
         resolved: !hadPlaceholders,
         parseBaseDir: this._parseBaseDir,
@@ -404,6 +406,7 @@ export class Config {
       })
     }
 
+    checkValueSize(resolved, this._originDescription)
     return new Config(resolved as HoconValue & { kind: 'object' }, {
       resolved: true,
       parseBaseDir: this._parseBaseDir,
@@ -462,6 +465,7 @@ export class Config {
     // Strip them and track resolution status (same pattern as resolve()).
     if (opts.allowUnresolved) {
       const { stripped, hadPlaceholders } = stripPlaceholderFields(filtered)
+      checkValueSize(stripped, this._originDescription)
       return new Config(stripped, {
         resolved: !hadPlaceholders,
         parseBaseDir: this._parseBaseDir,
@@ -472,6 +476,7 @@ export class Config {
       })
     }
 
+    checkValueSize(filtered, this._originDescription)
     return new Config(filtered as HoconValue & { kind: 'object' }, {
       resolved: true,
       parseBaseDir: this._parseBaseDir,
@@ -693,33 +698,41 @@ function scalarToJs(raw: string, valueType: ScalarValueType): unknown {
   }
 }
 
-/** A container hoconToJs is converting: its children, and those done so far. */
-type ToJsFrame = { kids: HoconValue[]; keys: string[] | undefined; done: unknown[] }
+/**
+ * A container hoconToJs is converting: its children, the converted ones (a
+ * hole in a sparse array stays a hole), the next index, and where the result
+ * goes in its parent.
+ */
+type ToJsFrame = { kids: ReadonlyArray<HoconValue | undefined>; keys: string[] | undefined; out: unknown[]; i: number; at: number }
 
 /**
  * Converts a value to plain JS. Iterative, so a value nested deeper than the
  * engine's stack converts like any other (ts.hocon#250; it used to throw a
- * RangeError from about 2,500 levels).
+ * RangeError from about 2,000 levels).
  */
 function hoconToJs(root: HoconValue, nullPrototype = false): unknown {
   if (root.kind === 'scalar') return scalarToJs(root.raw, root.valueType)
-  const open = (v: HoconValue): ToJsFrame =>
-    v.kind === 'array'
-      ? { kids: v.items, keys: undefined, done: [] }
-      : { kids: Array.from((v as HoconValue & { kind: 'object' }).fields.values()), keys: Array.from((v as HoconValue & { kind: 'object' }).fields.keys()), done: [] }
-  const stack: ToJsFrame[] = [open(root)]
+  const open = (v: HoconValue, at: number): ToJsFrame => {
+    if (v.kind === 'array') return { kids: v.items, keys: undefined, out: new Array(v.items.length), i: 0, at }
+    const fields = (v as HoconValue & { kind: 'object' }).fields
+    return { kids: Array.from(fields.values()), keys: Array.from(fields.keys()), out: [], i: 0, at }
+  }
+  const stack: ToJsFrame[] = [open(root, -1)]
   for (;;) {
     const f = stack[stack.length - 1]!
-    if (f.done.length < f.kids.length) {
-      const child = f.kids[f.done.length]!
-      if (child.kind === 'scalar') f.done.push(scalarToJs(child.raw, child.valueType))
-      else stack.push(open(child))
+    if (f.i < f.kids.length) {
+      const at = f.i++
+      if (!(at in f.kids)) continue // a hole in a sparse array
+      const child = f.kids[at]!
+      if (child.kind === 'scalar') f.out[at] = scalarToJs(child.raw, child.valueType)
+      else if (child.kind === 'array' || child.kind === 'object') stack.push(open(child, at))
+      else f.out[at] = undefined // not a value, as before
       continue
     }
-    const value = f.keys === undefined ? f.done : objectToJs(f.keys, f.done, nullPrototype)
+    const value = f.keys === undefined ? f.out : objectToJs(f.keys, f.out, nullPrototype)
     stack.pop()
     if (stack.length === 0) return value
-    stack[stack.length - 1]!.done.push(value)
+    stack[stack.length - 1]!.out[f.at] = value
   }
 }
 

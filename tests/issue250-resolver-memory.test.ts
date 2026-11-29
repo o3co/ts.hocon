@@ -17,7 +17,7 @@
  * are in issue250-heavy.test.ts (HOCON_HEAVY_TESTS=1, run in their own CI job).
  */
 import { describe, expect, it } from 'vitest'
-import { Config, parse, ResolveError } from '../src/index.js'
+import { Config, fromMap, parse, ResolveError } from '../src/index.js'
 import type { HoconValue } from '../src/value.js'
 import { PathCache } from '../src/internal/resolver/path-cache.js'
 
@@ -58,6 +58,19 @@ describe('ts.hocon#250: the resolved value is capped at 5,000,000 objects and li
     )
   })
 
+  it('counts what resolveWith returns, after dropping the source-only keys', () => {
+    const source = parse(shared(997))
+    const receiver = parse('x = ${e}\ny = []\n', { resolveSubstitutions: false })
+    expect(receiver.resolveWith(source).toObject()).toEqual({ x: {}, y: [] })
+  })
+
+  it('counts each shared value once, however often it is shared', () => {
+    // 4,005,008 places from four values; counting every place took seconds.
+    const t0 = performance.now()
+    parse(shared(997))
+    expect(performance.now() - t0).toBeLessThan(5000)
+  })
+
   it('is raised by resolve() too', () => {
     const cfg = parse(shared(998), { resolveSubstitutions: false })
     expect(() => cfg.resolve()).toThrow('resolved value too large: more than 5000000 objects and lists')
@@ -82,6 +95,16 @@ describe('ts.hocon#250: toObject converts deep values iteratively', () => {
     }
     expect(depth).toBe(20000)
     expect(x).toEqual({ leaf: 1 })
+  })
+
+  it('keeps the holes of a sparse array', () => {
+    // eslint-disable-next-line no-sparse-arrays
+    const out = fromMap({ a: [, 1, , { b: [, 2] }] }).toObject() as { a: unknown[] }
+    expect(out.a.length).toBe(4)
+    expect(0 in out.a).toBe(false)
+    expect(out.a[1]).toBe(1)
+    expect(2 in out.a).toBe(false)
+    expect(out.a[3]).toEqual({ b: [, 2] })
   })
 
   it('keeps a __proto__ key as data, with or without a prototype', () => {

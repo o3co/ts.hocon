@@ -2,6 +2,7 @@ import type { HoconValue } from '../../value.js'
 import type { AstNode } from '../parser/ast.js'
 import { StructureBuilder } from './structure-builder.js'
 import { SubstitutionResolver } from './substitution-resolver.js'
+import { checkValueSize } from './value-size.js'
 import {
   type ResolveOptions,
   type ResObj,
@@ -130,7 +131,9 @@ export function hoconValueToResObj(value: HoconValue & { kind: 'object' }): ResO
  */
 export function resolve(ast: AstNode, opts: ResolveOptions): HoconValue {
   const tree = buildTree(ast, opts)
-  return resolveTree(tree, { ...opts, useSystemEnvironment: true, allowUnresolved: false })
+  const value = resolveTree(tree, { ...opts, useSystemEnvironment: true, allowUnresolved: false })
+  checkValueSize(value, opts.originDescription)
+  return value
 }
 
 /**
@@ -141,5 +144,7 @@ export async function resolveAsync(
   opts: ResolveOptions,
 ): Promise<HoconValue> {
   const root = await buildTreeAsync(ast, opts)
-  return resolveTree(root, { ...opts, useSystemEnvironment: true, allowUnresolved: false })
+  const value = resolveTree(root, { ...opts, useSystemEnvironment: true, allowUnresolved: false })
+  checkValueSize(value, opts.originDescription)
+  return value
 }
