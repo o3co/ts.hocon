@@ -3,7 +3,7 @@ import { fromMap } from '../value-factory.js'
 import type { Config } from '../config.js'
 import { ConfigError } from '../errors.js'
 import { stripBom } from '../internal/strip-bom.js'
-import { depthError, guardStackDepth } from '../internal/depth.js'
+import { MAX_VALUE_DEPTH } from '../internal/depth.js'
 
 /**
  * Read a YAML document as HOCON config.
@@ -94,13 +94,7 @@ export function fromYamlValue(value: unknown, originDescription?: string): Confi
   // An empty document is the empty object, as an empty HOCON document is
   // (S3.1), rather than a root-type failure (spec F5.9).
   if (value === null || value === undefined) return fromMap({}, originDescription)
-  // `convert` recurses per level and runs before `fromMap`'s own guard, so a
-  // tree handed straight to this entry point would otherwise leave as a
-  // RangeError (see internal/depth.ts).
-  const normalized = guardStackDepth(
-    () => convert(value, ''),
-    msg => depthError(`yaml: ${msg}`),
-  )
+  const normalized = convert(value, '')
   if (typeof normalized !== 'object' || normalized === null || Array.isArray(normalized)) {
     throw new ConfigError(
       `yaml: document root is ${Array.isArray(normalized) ? 'an array' : typeof normalized}, but a config root must be an object (spec F0.3)`,
@@ -110,45 +104,116 @@ export function fromYamlValue(value: unknown, originDescription?: string): Confi
   return fromMap(normalized as Record<string, unknown>, originDescription)
 }
 
-function convert(v: unknown, atPath: string): unknown {
-  if (Array.isArray(v)) return v.map((e, i) => convert(e, `${atPath}[${i}]`))
+/**
+ * The decoded tree in the value model's shape. Iterative (an explicit stack,
+ * each container finished after its children), so the outcome does not depend
+ * on the caller's stack; nesting is bounded by MAX_VALUE_DEPTH levels of
+ * collections, the root included, as `fromMap` bounds it, which also stops a
+ * cyclic tree (an anchor inside itself). Each check runs at the point a walk
+ * would reach it, so errors come in document order.
+ */
+function convert(root: unknown, rootPath: string): unknown {
+  type Todo =
+    | { readonly v: unknown; readonly at: string; readonly depth: number }
+    | { readonly key: unknown; readonly seen: Map<string, unknown>; readonly at: string }
+    | { readonly list: number }
+    | { readonly keys: readonly string[] }
+  const done: unknown[] = []
+  const todo: Todo[] = [{ v: root, at: rootPath, depth: 1 }]
+  while (todo.length > 0) {
+    const x = todo.pop()!
+    if ('list' in x) {
+      done.push(done.splice(done.length - x.list))
+      continue
+    }
+    if ('keys' in x) {
+      // Object.fromEntries defines own data properties (CreateDataProperty). A
+      // `{}` carrier written with `out[k] = …` goes through [[Set]] instead, so a
+      // key named `__proto__` hit Object.prototype's setter and vanished — the
+      // library had handed it over correctly, and this adapter lost it. Same bug
+      // as config.ts's old Object.assign, same fix (F2.9's principle: safety by
+      // construction, never by dropping keys).
+      const vals = done.splice(done.length - x.keys.length)
+      done.push(Object.fromEntries(x.keys.map((k, i) => [k, vals[i]] as const)))
+      continue
+    }
+    if ('key' in x) {
+      checkKey(x.key, x.seen, x.at)
+      continue
+    }
+    const { v, at, depth } = x
+    const collection = Array.isArray(v) || v instanceof Map ||
+      (v !== null && typeof v === 'object' && !(v instanceof Date) && !(v instanceof Uint8Array))
+    if (!collection) {
+      done.push(convertScalar(v, at))
+      continue
+    }
+    if (depth > MAX_VALUE_DEPTH) {
+      throw new ConfigError(
+        `yaml: value nested too deeply: more than ${MAX_VALUE_DEPTH} levels of collections, ` +
+          `or contains a cycle, at "${at}"`,
+        at,
+      )
+    }
+    const below = (k: string): string => (at === '' ? k : `${at}.${k}`)
+    if (Array.isArray(v)) {
+      todo.push({ list: v.length })
+      for (let i = v.length - 1; i >= 0; i--) todo.push({ v: v[i], at: `${at}[${i}]`, depth: depth + 1 })
+    } else if (v instanceof Map) {
+      // eemeli's mapAsMap shape, and the shape `parseYaml` asks for; scalar keys
+      // stringify per F5.3. Each key is checked just before its value is walked.
+      const entries = [...v]
+      const seen = new Map<string, unknown>()
+      // A collection key's text is never used: its check throws first.
+      const text = (k: unknown): string => (k !== null && typeof k === 'object' ? '' : String(k))
+      todo.push({ keys: entries.map(([k]) => text(k)) })
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const [k, e] = entries[i]!
+        todo.push({ v: e, at: below(text(k)), depth: depth + 1 })
+        todo.push({ key: k, seen, at })
+      }
+    } else {
+      const entries = Object.entries(v as Record<string, unknown>)
+      todo.push({ keys: entries.map(([k]) => k) })
+      for (let i = entries.length - 1; i >= 0; i--) todo.push({ v: entries[i]![1], at: below(entries[i]![0]), depth: depth + 1 })
+    }
+  }
+  return done[0]
+}
+
+/** A mapping key, checked against its siblings so far (`seen`), at `atPath`. */
+function checkKey(k: unknown, seen: Map<string, unknown>, atPath: string): void {
+  if (k !== null && typeof k === 'object') {
+    throw new ConfigError(
+      `yaml: a collection key at "${atPath}" is not usable as an object key (spec F5.3)`,
+      atPath,
+    )
+  }
+  const key = String(k)
+  if (seen.has(key)) {
+    // Two source keys, one object key: the int 1 and the string "1", ~ and
+    // "null", 0x10 and "16". Writing the second would drop the first's
+    // value with nothing to show for it, so neither wins (spec F5.3). A Map
+    // iterates in insertion order, so this reports the same pair every run
+    // and names the keys in the order they were written.
+    throw new ConfigError(
+      `yaml: sibling mapping keys ${keyForm(seen.get(key))} and ${keyForm(k)} ` +
+        `both give the key "${key}"${atPath === '' ? '' : ` at "${atPath}"`}; ` +
+        `rename one of them, because one of the two values would otherwise ` +
+        `be lost. Quoting a non-string key helps only where that changes ` +
+        `the key text, as 0x10 does and 1 does not (spec F5.3)`,
+      atPath,
+    )
+  }
+  seen.set(key, k)
+}
+
+/** A value that is not a collection, converted. */
+function convertScalar(v: unknown, atPath: string): unknown {
   if (v instanceof Date) {
     // js-yaml 4 resolves timestamps to Date. HOCON has no datetime, so the
     // ISO text is the honest form (F4.2's reasoning).
     return v.toISOString()
-  }
-  if (v instanceof Map) {
-    // eemeli's mapAsMap shape, and the shape `parseYaml` asks for; scalar keys
-    // stringify per F5.3.
-    const entries: [string, unknown][] = []
-    const seen = new Map<string, unknown>()
-    for (const [k, e] of v) {
-      if (k !== null && typeof k === 'object') {
-        throw new ConfigError(
-          `yaml: a collection key at "${atPath}" is not usable as an object key (spec F5.3)`,
-          atPath,
-        )
-      }
-      const key = String(k)
-      if (seen.has(key)) {
-        // Two source keys, one object key: the int 1 and the string "1", ~ and
-        // "null", 0x10 and "16". Writing the second would drop the first's
-        // value with nothing to show for it, so neither wins (spec F5.3). A Map
-        // iterates in insertion order, so this reports the same pair every run
-        // and names the keys in the order they were written.
-        throw new ConfigError(
-          `yaml: sibling mapping keys ${keyForm(seen.get(key))} and ${keyForm(k)} ` +
-            `both give the key "${key}"${atPath === '' ? '' : ` at "${atPath}"`}; ` +
-            `rename one of them, because one of the two values would otherwise ` +
-            `be lost. Quoting a non-string key helps only where that changes ` +
-            `the key text, as 0x10 does and 1 does not (spec F5.3)`,
-          atPath,
-        )
-      }
-      seen.set(key, k)
-      entries.push([key, convert(e, atPath === '' ? key : `${atPath}.${key}`)])
-    }
-    return Object.fromEntries(entries)
   }
   if (v instanceof Uint8Array) {
     // !!binary — HOCON has no binary type, so the bytes become base64 text
@@ -157,19 +222,6 @@ function convert(v: unknown, atPath: string): unknown {
     // library silently drops characters outside the alphabet while decoding, and
     // whitespace/line breaks in the source do not survive.
     return bytesToBase64(v)
-  }
-  if (v !== null && typeof v === 'object') {
-    // Object.fromEntries defines own data properties (CreateDataProperty). A
-    // `{}` carrier written with `out[k] = …` goes through [[Set]] instead, so a
-    // key named `__proto__` hit Object.prototype's setter and vanished — the
-    // library had handed it over correctly, and this adapter lost it. Same bug
-    // as config.ts's old Object.assign, same fix (F2.9's principle: safety by
-    // construction, never by dropping keys).
-    return Object.fromEntries(
-      Object.entries(v as Record<string, unknown>).map(
-        ([k, e]) => [k, convert(e, atPath === '' ? k : `${atPath}.${k}`)] as const,
-      ),
-    )
   }
   if (typeof v === 'number' && !Number.isFinite(v)) {
     throw new ConfigError(

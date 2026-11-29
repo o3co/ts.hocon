@@ -65,7 +65,7 @@ export class Substituted extends Obj {
         // already rewritten has nothing left to clear or defer.
         if (!(top instanceof Substituted) && (((yield top.resolvedTask()) as boolean) || carriesStack(f.stack))) {
           const inner = new Substituted(top, this.subst, [...this.path, k])
-          f = new Slot(k, [inner], f.path, f.synth, f.origin)
+          f = new Slot(k, [inner], f.pathSource, f.synth, f.origin)
         }
       } else if (carriesStack(f.stack)) {
         // Any other child that carries ignored fallbacks is replaced by a
@@ -74,7 +74,7 @@ export class Substituted extends Obj {
         // Its marker identity is the document reference at the root of the
         // creation chain, with its path (§6.1).
         const ref = new Subst([...this.path, k], s.optional, s.prefixLen, false, s.line, s.col, s.root ?? s)
-        f = new Slot(k, [ref], f.path, true)
+        f = new Slot(k, [ref], f.pathSource, true)
       }
     }
     this.cache.set(k, f)

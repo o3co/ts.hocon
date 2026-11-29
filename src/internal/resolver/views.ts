@@ -132,6 +132,11 @@ export class View {
    * The mappings of slots at (or, with `strict`, strictly) below `path`: the
    * part of the view a memo entry depends on (§5.2, §5.3).
    */
+  /** {@link below} for a slot's path, made only when the view has mappings. */
+  belowSlot(slot: Slot): ViewKey {
+    return this.m.size === 0 ? NO_MAPPINGS : this.below(slot.path)
+  }
+
   below(path: Path, strict = false): ViewKey {
     if (this.m.size === 0) return NO_MAPPINGS
     const n = path.length

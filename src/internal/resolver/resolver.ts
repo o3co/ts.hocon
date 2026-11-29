@@ -24,7 +24,7 @@ import type { ResolveOptions } from './types.js'
 import { NestingError, Obj, freeze, isResolved } from './values.js'
 
 export type { ResolveOptions } from './types.js'
-export { Placeholder, pendingView, probe, sameMarks, valContainsPlaceholders } from './convert.js'
+export { Placeholder, pendingView, postOrder, probe, sameMarks, valContainsPlaceholders } from './convert.js'
 
 /** An unresolved document, opaque outside this package. */
 export type Tree = Obj
@@ -64,17 +64,22 @@ export async function buildTreeAsync(ast: AstNode, opts: ResolveOptions): Promis
  * may hold {@link Placeholder} values.
  */
 export function resolveTree(tree: Tree, opts: ResolveOptions): HoconObject {
-  return named(opts, () => toHocon(new SubstitutionResolver(tree, opts).resolve()) as HoconObject)
+  return named(opts.originDescription, () => toHocon(new SubstitutionResolver(tree, opts).resolve()) as HoconObject)
 }
 
 /** `fn()`, with the origin description on a nesting-bound error (as on every other resolve error). */
-function named<T>(opts: ResolveOptions, fn: () => T): T {
+function named<T>(origin: string | undefined, fn: () => T): T {
   try {
     return fn()
   } catch (e) {
-    if (e instanceof NestingError) throw e.withOrigin(opts.originDescription)
+    if (e instanceof NestingError) throw e.withOrigin(origin)
     throw e
   }
+}
+
+/** The {@link pendingView} of a parsed tree, a nesting-bound error naming `origin`. */
+export function pendingOf(tree: Tree, origin: string | undefined): HoconObject {
+  return named(origin, () => pendingView(tree))
 }
 
 /**
@@ -85,7 +90,7 @@ function named<T>(opts: ResolveOptions, fn: () => T): T {
  */
 export function resolveWithTree(receiver: Tree, source: Tree, opts: ResolveOptions): HoconObject {
   const merged = withFallbackTree(receiver, source)
-  return named(opts, () => toHocon(new SubstitutionResolver(merged, opts, [receiver, source]).resolve()) as HoconObject)
+  return named(opts.originDescription, () => toHocon(new SubstitutionResolver(merged, opts, [receiver, source]).resolve()) as HoconObject)
 }
 
 /** Both phases, as the default `parse` does. */
@@ -138,12 +143,18 @@ export function partialRoot(tree: Tree): HoconObject {
  * substitution brings in.
  */
 export function treeKeyShape(tree: Tree): HoconObject {
-  const fields = new Map<string, HoconValue>()
-  for (const [k, s] of tree.fields) {
-    const top = s.stack[0]
-    fields.set(k, top instanceof Obj ? treeKeyShape(top) : { kind: 'scalar', raw: '', valueType: 'null' })
-  }
-  return { kind: 'object', fields }
+  return postOrder<Obj, HoconObject>(
+    tree,
+    (o) => [...o.fields.values()].map((s) => s.stack[0]).filter((top): top is Obj => top instanceof Obj),
+    (o, kids) => {
+      const fields = new Map<string, HoconValue>()
+      let i = 0
+      for (const [k, s] of o.fields) {
+        fields.set(k, s.stack[0] instanceof Obj ? kids[i++]! : { kind: 'scalar', raw: '', valueType: 'null' })
+      }
+      return { kind: 'object', fields }
+    },
+  )
 }
 
 /**

@@ -9,7 +9,7 @@
 
 import { Config } from './config.js'
 import { ConfigError } from './errors.js'
-import { depthError, guardStackDepth } from './internal/depth.js'
+import { MAX_VALUE_DEPTH } from './internal/depth.js'
 import type { HoconValue } from './value.js'
 
 /**
@@ -36,14 +36,7 @@ import type { HoconValue } from './value.js'
  * E12 decision 13.
  */
 export function fromMap(values: Record<string, unknown>, originDescription?: string): Config {
-  // Every adapter funnels its decoded tree through here, and the coercion below
-  // recurses once per level, so this is the one place that has to keep a
-  // too-deep tree from leaving as a RangeError (see internal/depth.ts).
-  const fields = guardStackDepth(
-    () => coerceObject(values, ''),
-    msg => depthError(`fromMap: ${msg}`),
-  )
-  const root: HoconValue & { kind: 'object' } = { kind: 'object', fields }
+  const root: HoconValue & { kind: 'object' } = { kind: 'object', fields: coerceRoot(values) }
   return Config._fromResolvedValue(root, { originDescription })
 }
 
@@ -63,15 +56,73 @@ export function empty(originDescription?: string): Config {
 const INT64_MAX = 9223372036854775807n
 const INT64_MIN = -9223372036854775808n
 
-function coerceObject(obj: Record<string, unknown>, atPath: string): Map<string, HoconValue> {
-  const fields = new Map<string, HoconValue>()
-  for (const [k, v] of Object.entries(obj)) {
-    const childPath = atPath ? `${atPath}.${k}` : k
-    fields.set(k, coerceValue(v, childPath))
-  }
-  return fields
+/** Where a value sits, as a chain shared by its children: made into text only for an error. */
+type At = { readonly up: At; readonly seg: string | number } | undefined
+
+function pathText(at: At): string {
+  const segs: Array<string | number> = []
+  for (let n = at; n !== undefined; n = n.up) segs.push(n.seg)
+  let out = ''
+  for (const seg of segs.reverse()) out += typeof seg === 'number' ? `[${seg}]` : out ? `.${seg}` : seg
+  return out
 }
 
+/**
+ * The root object's fields, coerced. Iterative (an explicit stack, children
+ * first), so the outcome does not depend on the caller's stack; nesting is
+ * bounded by MAX_VALUE_DEPTH levels of objects and lists, the root included,
+ * as a resolved value is, which also stops a cyclic input.
+ */
+function coerceRoot(values: Record<string, unknown>): Map<string, HoconValue> {
+  type Todo =
+    | { readonly v: unknown; readonly at: At; readonly depth: number }
+    | { readonly list: number }
+    | { readonly keys: readonly string[] }
+  const done: HoconValue[] = []
+  // The root is read as an object whatever it is (its own entries, depth 1).
+  const rootEntries = Object.entries(values)
+  const todo: Todo[] = [{ keys: rootEntries.map(([k]) => k) }]
+  for (let i = rootEntries.length - 1; i >= 0; i--) {
+    todo.push({ v: rootEntries[i]![1], at: { up: undefined, seg: rootEntries[i]![0] }, depth: 2 })
+  }
+  while (todo.length > 0) {
+    const x = todo.pop()!
+    if ('list' in x) {
+      done.push({ kind: 'array', items: done.splice(done.length - x.list) })
+      continue
+    }
+    if ('keys' in x) {
+      const vals = done.splice(done.length - x.keys.length)
+      done.push({ kind: 'object', fields: new Map(x.keys.map((k, i) => [k, vals[i]!])) })
+      continue
+    }
+    const { v, at, depth } = x
+    if (typeof v !== 'object' || v === null) {
+      done.push(coerceValue(v, pathText(at)))
+      continue
+    }
+    if (depth > MAX_VALUE_DEPTH) {
+      throw new ConfigError(
+        `fromMap: value nested too deeply: more than ${MAX_VALUE_DEPTH} levels of objects and lists, ` +
+          `or contains a cycle, at path "${pathText(at)}"`,
+        pathText(at),
+      )
+    }
+    if (Array.isArray(v)) {
+      todo.push({ list: v.length })
+      for (let i = v.length - 1; i >= 0; i--) todo.push({ v: v[i], at: { up: at, seg: i }, depth: depth + 1 })
+      continue
+    }
+    const entries = Object.entries(v as Record<string, unknown>)
+    todo.push({ keys: entries.map(([k]) => k) })
+    for (let i = entries.length - 1; i >= 0; i--) {
+      todo.push({ v: entries[i]![1], at: { up: at, seg: entries[i]![0] }, depth: depth + 1 })
+    }
+  }
+  return (done[0] as HoconValue & { kind: 'object' }).fields
+}
+
+/** A scalar (any value but an object or a list), coerced. */
 function coerceValue(v: unknown, atPath: string): HoconValue {
   if (v === null) {
     return { kind: 'scalar', raw: 'null', valueType: 'null' }
@@ -113,15 +164,6 @@ function coerceValue(v: unknown, atPath: string): HoconValue {
         )
       }
       return { kind: 'scalar', raw: String(v), valueType: 'number' }
-    }
-    case 'object': {
-      if (Array.isArray(v)) {
-        const items: HoconValue[] = v.map((item, i) => coerceValue(item, `${atPath}[${i}]`))
-        return { kind: 'array', items }
-      }
-      // Plain object.
-      const fields = coerceObject(v as Record<string, unknown>, atPath)
-      return { kind: 'object', fields }
     }
     default:
       throw new ConfigError(

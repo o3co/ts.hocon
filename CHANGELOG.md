@@ -164,6 +164,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deeply", after the origin description) instead of exhausting the stack.
   A document itself nested too deeply for the parser is still a
   `ParseError`, as before. **Workaround**: shorten the chain.
+- Every other walk of a value tree no longer uses the engine's stack either,
+  so its outcome no longer depends on how deep the caller already is:
+  `withFallback`, `resolveWith` (the merge, the receiver's key shape and the
+  filter by it), the pending view of an unresolved Config, `renderHocon`,
+  `fromMap`, `fromYamlValue` and the zod `validate` / `getValidated`.
+  `fromMap` and `fromYamlValue` take at most 3,000 levels of objects and lists
+  as well, the root included, and fail past that with a `ConfigError`
+  ("value nested too deeply … or contains a cycle"), which a cyclic input now
+  meets too (it was a stack overflow turned into a `ConfigError`).
+  A sparse array handed to `fromMap` or `fromYamlValue` is now refused at
+  the hole (`undefined is not a valid HOCON value at path "a[1]"`) instead of
+  building a value that later failed in `toObject` / `renderHocon` with a
+  `TypeError`. The zod walk is iterative for any schema; a schema that itself
+  recurses (`z.lazy`) still recurses per level, as zod's own `parse` does.
+  `withFallback` and `resolveWith` on a resolved Config no longer copy a path
+  for every field: a deep chain cost memory quadratic in its depth there.
 
 ### Fixed
 

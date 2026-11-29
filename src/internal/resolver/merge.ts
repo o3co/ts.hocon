@@ -174,21 +174,45 @@ export function foldEntries(entries: Stack): Stack {
  * flag is `e`'s. The result is not frozen yet: the builder (or `withFallback`)
  * freezes the finished tree.
  */
-function mergeObj(t: Obj, e: Obj, receiverFirst: boolean): Obj {
-  const out = new Map<string, Slot>()
-  const [first, second] = receiverFirst ? [t, e] : [e, t]
-  for (const [k, s] of first.fields) {
-    const other = second.fields.get(k)
-    if (other === undefined) {
-      out.set(k, s)
-      continue
+function mergeObj(t0: Obj, e0: Obj, receiverFirst: boolean): Obj {
+  // Iterative: a nested F5 merge is a new object filled from the worklist, so
+  // merging two deep trees (withFallback of a resolved Config) does not nest
+  // the engine's stack. The result is the recursive definition's.
+  const root = new Obj(new Map(), e0.flag, false)
+  const todo: Array<readonly [Obj, Obj, Obj]> = [[t0, e0, root]]
+  while (todo.length > 0) {
+    const [t, e, into] = todo.pop()!
+    const out = into.fields
+    const [first, second] = receiverFirst ? [t, e] : [e, t]
+    for (const [k, s] of first.fields) {
+      const other = second.fields.get(k)
+      if (other === undefined) {
+        out.set(k, s)
+        continue
+      }
+      const [ts, es] = receiverFirst ? [s, other] : [other, s]
+      const tt = ts.stack
+      const et = es.stack
+      if (
+        !stackIgnoresFallbacks(tt) &&
+        tt.length === 1 &&
+        et.length === 1 &&
+        !isPending(et[0]!) &&
+        tt[0] instanceof Obj &&
+        et[0] instanceof Obj
+      ) {
+        // F5, as fallback() would merge it
+        const child = new Obj(new Map(), et[0].flag, false)
+        out.set(k, new Slot(k, [child], es.pathSource))
+        todo.push([tt[0], et[0], child])
+        continue
+      }
+      const stack = fallback(tt, et, false, receiverFirst)
+      out.set(k, stack === tt ? ts : new Slot(k, stack, es.pathSource))
     }
-    const [ts, es] = receiverFirst ? [s, other] : [other, s]
-    const stack = fallback(ts.stack, es.stack, false, receiverFirst)
-    out.set(k, stack === ts.stack ? ts : new Slot(k, stack, es.path))
+    for (const [k, s] of second.fields) if (!out.has(k)) out.set(k, s)
   }
-  for (const [k, s] of second.fields) if (!out.has(k)) out.set(k, s)
-  return new Obj(out, e.flag, false)
+  return root
 }
 
 /**
@@ -289,7 +313,7 @@ export class Overlay extends Obj {
       folded.add(f.stack)
       if (stackIgnoresFallbacks(st)) break
     }
-    const r = first === undefined ? undefined : !owned ? first : new Slot(k, st, first.path, true)
+    const r = first === undefined ? undefined : !owned ? first : new Slot(k, st, first.pathSource, true)
     this.cache.set(k, r)
     return r
   }

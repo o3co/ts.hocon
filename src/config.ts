@@ -9,7 +9,9 @@ import {
   containsPlaceholders,
   Placeholder,
   partialRoot,
+  pendingOf,
   pendingView,
+  postOrder,
   probe,
   resolveTree,
   resolveWithTree,
@@ -107,7 +109,7 @@ export class Config {
     }
   ): Config {
     // The pending view is built once, here, and the partial root from it.
-    const pending = pendingView(tree)
+    const pending = pendingOf(tree, opts.originDescription)
     return new Config(stripPlaceholders(pending).stripped, {
       pending,
       resolved: opts.resolved,
@@ -855,24 +857,55 @@ function filterByReceiverShape(
   resolved: HoconValue & { kind: 'object' },
   receiverShape: HoconValue & { kind: 'object' },
 ): HoconValue & { kind: 'object' } {
-  const fields = new Map<string, HoconValue>()
-  for (const [k, rv] of resolved.fields) {
-    if (!receiverShape.fields.has(k)) continue
-    const receiverVal = receiverShape.fields.get(k)!
-    if (rv.kind === 'object' && receiverVal.kind === 'object') {
-      fields.set(k, filterByReceiverShape(rv, receiverVal))
-    } else {
-      fields.set(k, rv)
-    }
-  }
-  return sameMarks(resolved, { kind: 'object', fields })
+  // Iterative (postOrder): a deep resolved value must not nest the stack.
+  type Obj = HoconValue & { kind: 'object' }
+  type Pair = readonly [Obj, Obj]
+  const both = ([rv, sv]: readonly [HoconValue, HoconValue | undefined]): boolean =>
+    sv !== undefined && rv.kind === 'object' && sv.kind === 'object'
+  return postOrder<Pair, Obj>(
+    [resolved, receiverShape],
+    ([r, sh]) => {
+      const kids: Pair[] = []
+      for (const [k, rv] of r.fields) {
+        const sv = sh.fields.get(k)
+        if (both([rv, sv])) kids.push([rv as Obj, sv as Obj])
+      }
+      return kids
+    },
+    ([r, sh], kids) => {
+      const fields = new Map<string, HoconValue>()
+      let i = 0
+      for (const [k, rv] of r.fields) {
+        const sv = sh.fields.get(k)
+        if (sv === undefined) continue
+        fields.set(k, both([rv, sv]) ? kids[i++]! : rv)
+      }
+      return sameMarks(r, { kind: 'object', fields })
+    },
+  )
 }
 
 /**
  * renderHoconAsJSON — renders a resolved HoconValue tree as canonical JSON
  * (sorted-key objects, no whitespace). Used by _renderJSONForTest.
  */
-function renderHoconAsJSON(v: HoconValue): string {
+function renderHoconAsJSON(root: HoconValue): string {
+  // Iterative (postOrder): children are rendered first; an object's keys are sorted.
+  return postOrder<HoconValue, string>(
+    root,
+    (v) => (v.kind === 'array' ? v.items : v.kind === 'object' ? [...v.fields.keys()].sort().map((k) => v.fields.get(k)!) : undefined),
+    (v, kids) => {
+      if (v.kind === 'array') return `[${kids.join(',')}]`
+      if (v.kind === 'object') {
+        const keys = [...v.fields.keys()].sort()
+        return `{${keys.map((k, i) => `${JSON.stringify(k)}:${kids[i]}`).join(',')}}`
+      }
+      return renderJsonScalar(v)
+    },
+  )
+}
+
+function renderJsonScalar(v: HoconValue): string {
   switch (v.kind) {
     case 'scalar': {
       switch (v.valueType) {
@@ -893,18 +926,6 @@ function renderHoconAsJSON(v: HoconValue): string {
         case 'string': return JSON.stringify(v.raw)
       }
       break
-    }
-    case 'array': {
-      const items = v.items.map(renderHoconAsJSON)
-      return `[${items.join(',')}]`
-    }
-    case 'object': {
-      const keys = [...v.fields.keys()].sort()
-      const pairs = keys.map(k => {
-        const val = v.fields.get(k)!
-        return `${JSON.stringify(k)}:${renderHoconAsJSON(val)}`
-      })
-      return `{${pairs.join(',')}}`
     }
   }
   // Should never reach here for valid HoconValue.

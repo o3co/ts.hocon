@@ -20,7 +20,7 @@
  */
 
 import type { HoconValue } from '../../value.js'
-import { Lst, MAX_VALUE_DEPTH, NestingError, Obj, type Path, Scalar, Slot, type Val, isResolved, stackIgnoresFallbacks } from './values.js'
+import { Lst, MAX_VALUE_DEPTH, NestingError, Obj, type Path, type PathSource, Scalar, Slot, type Val, isResolved, pathOf, stackIgnoresFallbacks } from './values.js'
 
 type HoconObject = HoconValue & { kind: 'object' }
 
@@ -44,13 +44,16 @@ export class Placeholder {
  * from an unquoted one.
  */
 export function fromHocon(v: HoconValue, path: Path): Val {
-  type Node = { readonly v: HoconValue; readonly path: Path }
-  type Built = { readonly v: Val; readonly path: Path }
+  // Each field's path is a function of its parent's (PathSource), made only
+  // if something reads it, so a deep tree costs O(1) per slot, not a copied
+  // path per slot (a nested chain's n²/2 slots would otherwise cost O(n³)).
+  type Node = { readonly v: HoconValue; readonly path: PathSource }
+  type Built = { readonly v: Val; readonly path: PathSource }
   return postOrder<Node, Built>(
     { v, path },
     ({ v: x, path: p }) =>
       x.kind === 'object'
-        ? [...x.fields].map(([k, c]) => ({ v: c, path: [...p, k] }))
+        ? [...x.fields].map(([k, c]) => ({ v: c, path: childPath(p, k) }))
         : x.kind === 'array'
           ? x.items.map((c) => ({ v: c, path: p }))
           : undefined,
@@ -60,12 +63,18 @@ export function fromHocon(v: HoconValue, path: Path): Val {
       const fields = new Map<string, Slot>()
       let i = 0
       for (const k of x.fields.keys()) {
-        const kid = kids[i++]! // its path is this field's, made once
+        const kid = kids[i++]!
         fields.set(k, new Slot(k, [kid.v], kid.path))
       }
       return { v: new Obj(fields, IGNORES_FALLBACKS.has(x)), path: p }
     },
   ).v
+}
+
+/** `parent ++ [key]`, made (once) only when asked. */
+function childPath(parent: PathSource, key: string): PathSource {
+  let made: Path | undefined
+  return () => (made ??= [...pathOf(parent), key])
 }
 
 /** A resolved public object as a model tree (complete before it is frozen). */
@@ -110,8 +119,10 @@ export function postOrder<T, R>(
  * still hold unresolved parts; each becomes a {@link Placeholder} (cast to
  * `HoconValue`: callers strip or detect them with
  * {@link valContainsPlaceholders}).
+ *
+ * `above` is how deep `root` sits (its levels count against MAX_VALUE_DEPTH).
  */
-export function toHocon(root: Val): HoconValue {
+export function toHocon(root: Val, above = 0): HoconValue {
   return postOrder<Val, HoconValue>(
     root,
     (v) => {
@@ -140,7 +151,7 @@ export function toHocon(root: Val): HoconValue {
       }
       return new Placeholder(v) as unknown as HoconValue
     },
-    MAX_VALUE_DEPTH,
+    MAX_VALUE_DEPTH - above,
   )
 }
 
@@ -156,17 +167,35 @@ export function sameMarks(old: HoconObject, next: HoconObject): HoconObject {
  * substitution, a concatenation, a field with several assignments left, a
  * list holding a substitution) is a {@link Placeholder}.
  */
-export function pendingView(o: Obj): HoconObject {
-  const fields = new Map<string, HoconValue>()
-  for (const [k, s] of o.fields) {
-    const top = s.stack[0]!
-    if (s.stack.length === 1 && top instanceof Obj) fields.set(k, pendingView(top))
-    else if (s.stack.length === 1 && isResolved(top)) fields.set(k, toHocon(top))
-    else fields.set(k, new Placeholder(s.stack) as unknown as HoconValue)
-  }
-  const out: HoconObject = { kind: 'object', fields }
-  if (o.flag) IGNORES_FALLBACKS.add(out)
-  return out
+export function pendingView(root: Obj): HoconObject {
+  // Iterative (postOrder); a resolved value below an object is converted by
+  // toHocon, so the whole view keeps to MAX_VALUE_DEPTH.
+  type Node = { readonly o: Obj; readonly depth: number }
+  return postOrder<Node, HoconObject>(
+    { o: root, depth: 1 },
+    ({ o, depth }) => {
+      const kids: Node[] = []
+      for (const s of o.fields.values()) {
+        const top = s.stack[0]!
+        if (s.stack.length === 1 && top instanceof Obj) kids.push({ o: top, depth: depth + 1 })
+      }
+      return kids
+    },
+    ({ o, depth }, kids) => {
+      const fields = new Map<string, HoconValue>()
+      let i = 0
+      for (const [k, s] of o.fields) {
+        const top = s.stack[0]!
+        if (s.stack.length === 1 && top instanceof Obj) fields.set(k, kids[i++]!)
+        else if (s.stack.length === 1 && isResolved(top)) fields.set(k, toHocon(top, depth))
+        else fields.set(k, new Placeholder(s.stack) as unknown as HoconValue)
+      }
+      const out: HoconObject = { kind: 'object', fields }
+      if (o.flag) IGNORES_FALLBACKS.add(out)
+      return out
+    },
+    MAX_VALUE_DEPTH,
+  )
 }
 
 /** Whether a public value tree holds a {@link Placeholder} anywhere. */

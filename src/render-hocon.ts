@@ -28,50 +28,60 @@ import type { HoconValue } from './value.js'
  * them.
  */
 export function renderHoconFromRoot(root: HoconValue & { kind: 'object' }): string {
+  // Iterative: an explicit stack of pieces still to write, in order (the
+  // next on top), so a deep value does not nest the engine's stack.
   const out: string[] = []
-  renderObjectBody(out, root, 0)
+  const todo: Piece[] = [{ body: root, depth: 0 }]
+  while (todo.length > 0) {
+    const p = todo.pop()!
+    if (typeof p === 'string') out.push(p)
+    else if ('body' in p) pushAll(todo, objectBody(p.body, p.depth))
+    else pushAll(todo, value(p.value, p.depth))
+  }
   return out.join('')
 }
 
-function renderObjectBody(out: string[], o: HoconValue & { kind: 'object' }, depth: number): void {
+/** Text, an object's fields, or one value, each at an indent depth. */
+type Piece =
+  | string
+  | { readonly body: HoconValue & { kind: 'object' }; readonly depth: number }
+  | { readonly value: HoconValue; readonly depth: number }
+
+/** Push `pieces` so that the first is written first. */
+function pushAll(todo: Piece[], pieces: readonly Piece[]): void {
+  for (let i = pieces.length - 1; i >= 0; i--) todo.push(pieces[i]!)
+}
+
+function objectBody(o: HoconValue & { kind: 'object' }, depth: number): Piece[] {
   const indent = '  '.repeat(depth)
+  const out: Piece[] = []
   for (const [k, v] of o.fields) {
     out.push(indent, renderKey(k))
     if (v.kind === 'object') {
-      out.push(' {')
-      if (v.fields.size === 0) {
-        out.push('}\n')
-        continue
-      }
-      out.push('\n')
-      renderObjectBody(out, v, depth + 1)
-      out.push(indent, '}\n')
+      if (v.fields.size === 0) out.push(' {}\n')
+      else out.push(' {\n', { body: v, depth: depth + 1 }, `${indent}}\n`)
     } else {
-      out.push(' = ')
-      renderValue(out, v, depth)
-      out.push('\n')
+      out.push(' = ', { value: v, depth }, '\n')
     }
   }
+  return out
 }
 
-function renderValue(out: string[], v: HoconValue, depth: number): void {
+function value(v: HoconValue, depth: number): Piece[] {
   switch (v.kind) {
-    case 'object': {
-      if (v.fields.size === 0) {
-        out.push('{}')
-        return
-      }
-      out.push('{\n')
-      renderObjectBody(out, v, depth + 1)
-      out.push('  '.repeat(depth), '}')
-      return
+    case 'object':
+      if (v.fields.size === 0) return ['{}']
+      return ['{\n', { body: v, depth: depth + 1 }, `${'  '.repeat(depth)}}`]
+    case 'array': {
+      if (v.items.length === 0) return ['[]']
+      const inner = '  '.repeat(depth + 1)
+      const out: Piece[] = ['[\n']
+      for (const e of v.items) out.push(inner, { value: e, depth: depth + 1 }, '\n')
+      out.push(`${'  '.repeat(depth)}]`)
+      return out
     }
-    case 'array':
-      renderArray(out, v, depth)
-      return
     case 'scalar':
-      out.push(renderScalar(v))
-      return
+      return [renderScalar(v)]
     default:
       // Unreachable for a well-formed HoconValue; a placeholder masquerading
       // as one (allowUnresolved leftovers) has no `kind` and lands here.
@@ -80,21 +90,6 @@ function renderValue(out: string[], v: HoconValue, depth: number): void {
         '',
       )
   }
-}
-
-function renderArray(out: string[], a: HoconValue & { kind: 'array' }, depth: number): void {
-  if (a.items.length === 0) {
-    out.push('[]')
-    return
-  }
-  const inner = '  '.repeat(depth + 1)
-  out.push('[\n')
-  for (const e of a.items) {
-    out.push(inner)
-    renderValue(out, e, depth + 1)
-    out.push('\n')
-  }
-  out.push('  '.repeat(depth), ']')
 }
 
 function renderScalar(s: HoconValue & { kind: 'scalar' }): string {

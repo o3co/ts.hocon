@@ -32,6 +32,7 @@ import {
   Partial,
   Patch,
   type Path,
+  type PathSource,
   type Result,
   Scalar,
   Slot,
@@ -42,6 +43,7 @@ import {
   hasPath,
   isResolved,
   pathKey,
+  pathOf,
   stackIgnoresFallbacks,
   stackKey,
 } from './values.js'
@@ -127,7 +129,7 @@ export class SubstitutionResolver {
    */
   private *valueOf(slot: Slot, view: View, restrict: Restriction | undefined): Task<Result> {
     let st = this.stackOf(slot, view) as Stack
-    const below = view.below(slot.path)
+    const below = view.belowSlot(slot)
     const base = `${slot.id}|${stackId(st)}|${below}|`
     const full = this.memo.stack(`${base}-`)
     if (full !== undefined) {
@@ -267,7 +269,7 @@ export class SubstitutionResolver {
       for (const [k, s] of o.fields) {
         if (this.stackOf(s, view) instanceof Empty) continue
         const r: Result = yield this.valueOf(s, view, undefined)
-        if (!(r instanceof Missing)) out.set(k, new Slot(k, entries(r), s.path))
+        if (!(r instanceof Missing)) out.set(k, new Slot(k, entries(r), s.pathSource))
       }
       return new Obj(out, o.flag)
     }
@@ -285,11 +287,11 @@ export class SubstitutionResolver {
       // leaf, §10.1), so a merge sees the look-back and a further look-back
       // advances it.
       if (st === child.stack) return o
-      return new Patch(o, k, new Slot(k, st, child.path, child.synth, child.origin))
+      return new Patch(o, k, new Slot(k, st, child.pathSource, child.synth, child.origin))
     }
     const r: Result = yield this.valueOf(child, view, rest)
     if (r instanceof Missing) return new Patch(o, k, undefined)
-    const slot = new Slot(k, entries(r), child.path, true)
+    const slot = new Slot(k, entries(r), child.pathSource, true)
     // §10.2 item 10: this slot already holds the value restricted to `rest`,
     // and find (§3.3) descends into it and asks exactly that next, so record
     // it (in the memo valueOf reads, J7's own during a second descent).
@@ -298,7 +300,7 @@ export class SubstitutionResolver {
     // stack, and a merged leaf is mapped by its entries (§3.5), so handing the
     // same instances to a second walk would change which views apply (rv161).
     if (!(r instanceof Partial)) {
-      const key = `${slot.id}|${stackId(slot.stack)}|${view.below(slot.path)}|${rest.key}`
+      const key = `${slot.id}|${stackId(slot.stack)}|${view.belowSlot(slot)}|${rest.key}`
       if (this.raw > 0) this.memo.putRawStack(key, r)
       else this.memo.putStack(key, r)
     }
@@ -392,7 +394,7 @@ export class SubstitutionResolver {
    * [LB 1.4.10 ConfigDelayedMergeObject.attemptPeekWithPartialResolve]. A
    * stack whose top entry is not an object is not an object: not found.
    */
-  private static child(v: Val, key: string, parent: Path, requested: Path): Slot | undefined {
+  private static child(v: Val, key: string, parent: PathSource, requested: Path): Slot | undefined {
     if (v instanceof Obj) return v.getField(key)
     if (v instanceof Partial) {
       let st: Stack | undefined
@@ -412,7 +414,7 @@ export class SubstitutionResolver {
         st = st === undefined ? f.stack : fallback(st, f.stack, true)
         if (stackIgnoresFallbacks(st)) break // cut (W1): nothing below can contribute
       }
-      return st === undefined ? undefined : new Slot(key, st, [...parent, key], true)
+      return st === undefined ? undefined : new Slot(key, st, () => [...pathOf(parent), key], true)
     }
     return undefined
   }
@@ -450,7 +452,7 @@ export class SubstitutionResolver {
         }
       }
       if (v instanceof Missing) return { slot: undefined, reachedEmpty: false }
-      const nxt = SubstitutionResolver.child(v, path[j + 1]!, slot.path, path)
+      const nxt = SubstitutionResolver.child(v, path[j + 1]!, slot.pathSource, path)
       if (nxt === undefined) return { slot: undefined, reachedEmpty: false }
       slot = nxt
     }

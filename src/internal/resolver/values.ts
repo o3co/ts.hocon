@@ -28,10 +28,25 @@
  */
 
 import { ResolveError } from '../../errors.js'
+import { MAX_VALUE_DEPTH } from '../depth.js'
 import type { ScalarValueType } from '../../value.js'
 import { type Task, run } from './task.js'
 
 export type Path = readonly string[]
+
+/**
+ * A slot's path, or a function that makes it when first asked. A value tree
+ * built from public values (a resolved Config merged again) gives each slot a
+ * function of its parent's, so a deep tree costs O(1) per slot instead of a
+ * copied path per slot (O(depth) each); a path is made only where something
+ * reads it (a look-back view, a restricted lookup through it).
+ */
+export type PathSource = Path | (() => Path)
+
+/** The path a {@link PathSource} names. */
+export function pathOf(p: PathSource): Path {
+  return typeof p === 'function' ? p() : p
+}
 
 let nextId = 0
 /** A fresh identity for a value, a slot or a substitute. */
@@ -98,18 +113,8 @@ export class NestingError extends ResolveError {
   }
 }
 
-/**
- * The deepest a resolved value may nest (objects and lists, the root object
- * included), counted while it is converted to public values. It holds for a
- * document nested this deep too, though the parser's own depth guard (see
- * internal/depth) usually stops one first. Substitutions can build a value
- * far deeper than the document (a chain `c_i = { v = ${c_(i-1)} }` nests one
- * level per line, and every field holds its own copy, so the output grows as
- * the square of its depth). Without a count the cut-off was wherever the
- * engine's stack ran out, which depends on the caller; now it is this number
- * on every host.
- */
-export const MAX_VALUE_DEPTH = 3000
+/** The deepest a value may nest; defined, with why, in internal/depth. */
+export { MAX_VALUE_DEPTH }
 
 /** Enter one level of {@link lazyRead} (the hot reads, without a closure). Pair with {@link leaveLazy}. */
 export function enterLazy(): void {
@@ -225,15 +230,33 @@ export class Slot {
   // append never copies the stack). They join `_stack` when it is read.
   private _tops: Val[] | undefined
 
+  // The full path, or a function that makes it on first use (see PathSource).
+  private _path: PathSource
+
   constructor(
     readonly key: string,
     stack: Stack,
-    readonly path: Path,
+    path: PathSource,
     readonly synth = false,
     origin?: Slot,
   ) {
     this._stack = stack
+    this._path = path
     this.origin = origin ?? this
+  }
+
+  /** The key's full path from the document root (made on first use when it was given lazily). */
+  get path(): Path {
+    const p = this._path
+    if (typeof p !== 'function') return p
+    const made = p()
+    this._path = made
+    return made
+  }
+
+  /** The path as given, not made: a slot copied from this one shares it. */
+  get pathSource(): PathSource {
+    return this._path
   }
 
   /** The stack, top first. */
@@ -630,10 +653,15 @@ export function fieldResolved(s: Slot): boolean {
 
 /** §1.2: no Subst and no stack with more than one entry anywhere inside. */
 export function isResolved(v: Val): boolean {
-  if (v instanceof Scalar) return true
-  if (v instanceof Lst) return v.items.every(isResolved)
-  if (v instanceof Obj) return v.isResolved()
-  return false
+  // Lists nested in lists are walked without recursion; an object answers for itself.
+  const todo: Val[] = [v]
+  while (todo.length > 0) {
+    const x = todo.pop()!
+    if (x instanceof Scalar) continue
+    if (x instanceof Lst) for (const i of x.items) todo.push(i)
+    else if (!(x instanceof Obj && x.isResolved())) return false
+  }
+  return true
 }
 
 /**
