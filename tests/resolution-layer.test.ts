@@ -58,6 +58,10 @@ describe('§1.3 joins at resolve time', () => {
   it('a numeric-key object next to a list converts (S15)', () => {
     expect(load(`o = {"0" = a, "1" = b}\nl = [z]\nx = ${D}{l} ${D}{o}`)).toEqual({ o: { 0: 'a', 1: 'b' }, l: ['z'], x: ['z', 'a', 'b'] })
   })
+  it('an object that still holds a substitution next to a list converts once resolved (S15, both orders)', () => {
+    expect(load(`y = 1\na = {"0" = ${D}{y}} [2]\nb = [2] {"0" = ${D}{y}}`)).toEqual({ y: 1, a: [1, 2], b: [2, 1] })
+    expect(() => load(`y = 1\na = {k = ${D}{y}} [2]`)).toThrow(/requires same-kind operands/)
+  })
   it('an object without numeric keys next to a list is a type error', () => {
     expect(() => load(`o = {k = 1}\nl = [z]\nx = ${D}{l} ${D}{o}`)).toThrow(/requires same-kind operands/)
   })
@@ -178,6 +182,13 @@ describe('§10.2 lazy objects', () => {
     expect(folded.carryingKeys()).toEqual(['k1'])
     expect(folded.fieldsBuilt).toBe(false)
     expect(new Overlay([obj({ u: [new Subst(['nope'], true)] }), obj(wide(100))]).carries()).toBe(false)
+  })
+  it('a §5.5 wrapper lists and counts its base\'s keys', () => {
+    const base = obj(wide(3))
+    const wrapped = new Substituted(base, new Subst(['p'], false), ['p'])
+    expect(wrapped.fieldKeys()).toEqual(['k0', 'k1', 'k2'])
+    expect(wrapped.nkeys()).toBe(3)
+    expect(wrapped.fieldsBuilt).toBe(false)
   })
   it('a patch lists its keys and its carrying keys from its base and the one key', () => {
     const flagged = new Obj(new Map([['x', new Slot('x', [scalar('1')], ['x'])]]), true)
