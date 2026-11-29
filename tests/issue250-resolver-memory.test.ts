@@ -116,7 +116,7 @@ describe('ts.hocon#250: toObject converts deep values iteratively', () => {
     expect(x).toEqual({ leaf: 1 })
   })
 
-  // The first 500 levels recurse as before and deeper ones use an explicit
+  // The first 64 levels recurse as before and deeper ones use an explicit
   // stack: each case below runs at the top and under 600 single-item lists.
   const wrap = (v: HoconValue, n: number): Config => {
     for (let i = 0; i < n; i++) v = { kind: 'array', items: [v] }
@@ -181,6 +181,15 @@ describe('ts.hocon#250: toObject converts deep values iteratively', () => {
         expect(nested.length).toBe(2)
         expect(0 in nested).toBe(false)
         expect(nested[1]).toBe(2)
+      })
+
+      it('leaves the holes of a large sparse array unallocated', () => {
+        const sparse: unknown[] = []
+        sparse[1_000_000] = 1
+        const src = (fromMap({ a: sparse }) as unknown as { root: HoconValue }).root
+        const out = unwrap(wrap(src, n).toObject(), n) as { a: unknown[] }
+        expect(out.a.length).toBe(1_000_001)
+        expect(Object.keys(out.a)).toEqual(['1000000'])
       })
 
       it('keeps a __proto__ key as data, with or without a prototype', () => {

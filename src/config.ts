@@ -716,20 +716,23 @@ function hoconToJs(v: HoconValue, nullPrototype = false, depth = 0): unknown {
   }
 }
 
-/** How deep hoconToJs recurses before it hands a subtree to deepHoconToJs. */
-const RECURSIVE_TO_JS_DEPTH = 500
+/**
+ * How deep hoconToJs recurses before it hands a subtree to deepHoconToJs:
+ * shallow enough for any stack, deep enough that ordinary values never leave
+ * the recursive path (which is the faster one for many small containers).
+ */
+const RECURSIVE_TO_JS_DEPTH = 64
 
 /**
  * A container deepHoconToJs is converting: its children, the converted ones
- * (a hole in a sparse array is put back at the end), the next index, and
- * where the result goes in its parent.
+ * (a hole in a sparse array stays a hole), the next index, and where the
+ * result goes in its parent.
  */
 type ToJsFrame = {
   v: HoconValue
   kids: ReadonlyArray<HoconValue | undefined>
   keys: string[] | undefined
   out: unknown[]
-  holes: number[] | undefined
   i: number
   at: number
 }
@@ -739,26 +742,22 @@ function deepHoconToJs(root: HoconValue & { kind: 'array' | 'object' }, nullProt
   // The containers being converted, root to top: a value that holds itself
   // (only a hand-built Config can) would otherwise never finish.
   const onPath = new Set<HoconValue>([root])
-  // The buffers are made with Array.from, which defines every index as an
-  // own data property (as map() did), so assigning into them never reaches a
-  // setter inherited from Array.prototype.
+  // The buffers are made with map(), as hoconToJs makes a list: an own data
+  // property at every index the source has (so assigning into one never
+  // reaches a setter inherited from Array.prototype) and a hole where it
+  // has one.
   const open = (v: HoconValue, at: number): ToJsFrame => {
-    if (v.kind === 'array') {
-      return { v, kids: v.items, keys: undefined, out: Array.from({ length: v.items.length }), holes: undefined, i: 0, at }
-    }
+    if (v.kind === 'array') return { v, kids: v.items, keys: undefined, out: v.items.map(() => undefined), i: 0, at }
     const fields = (v as HoconValue & { kind: 'object' }).fields
     const keys = Array.from(fields.keys())
-    return { v, kids: Array.from(fields.values()), keys, out: Array.from({ length: keys.length }), holes: undefined, i: 0, at }
+    return { v, kids: Array.from(fields.values()), keys, out: keys.map(() => undefined), i: 0, at }
   }
   const stack: ToJsFrame[] = [open(root, -1)]
   for (;;) {
     const f = stack[stack.length - 1]!
     if (f.i < f.kids.length) {
       const at = f.i++
-      if (!(at in f.kids)) {
-        ;(f.holes ??= []).push(at) // a hole in a sparse array
-        continue
-      }
+      if (!(at in f.kids)) continue // a hole in a sparse array
       const child = f.kids[at]!
       if (child.kind === 'scalar') f.out[at] = scalarToJs(child.raw, child.valueType)
       else if (child.kind === 'array' || child.kind === 'object') {
@@ -768,7 +767,6 @@ function deepHoconToJs(root: HoconValue & { kind: 'array' | 'object' }, nullProt
       } else f.out[at] = undefined // not a value, as in hoconToJs
       continue
     }
-    if (f.holes !== undefined) for (const h of f.holes) delete f.out[h]
     const value = f.keys === undefined
       ? f.out
       : entriesToJs(f.keys.map((k, i) => [k, f.out[i]] as const), nullPrototype)

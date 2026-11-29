@@ -51,8 +51,12 @@ describe.runIf(process.env.HOCON_HEAVY_TESTS === '1')('ts.hocon#250 at the limit
     expect(run('c', 4500, { stack: true })).toEqual({ outcome: 'ResolveError', message: workingSet })
   })
 
-  it('caching a value walks it without recursion: a 900-link chain loads on a small stack', () => {
+  it('caching and converting a value walk it without recursion: a 900-link chain loads on a small stack', () => {
+    // 1.14.4: the chain loads at 180 KB but toObject() throws a RangeError;
+    // at 90 KB the parse already fails.
     expect(run('obj', 900, { stackKB: 180 })).toEqual({ outcome: 'loads' })
+    expect(run('obj', 900, { stackKB: 180, toObject: true })).toEqual({ outcome: 'loads' })
+    expect(run('obj', 900, { stackKB: 90, toObject: true })).toEqual({ outcome: 'loads' })
   })
 
   it('the limits fire within a 2 GB heap, as the README says', () => {
