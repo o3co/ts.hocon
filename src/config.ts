@@ -734,10 +734,6 @@ function hoconToJs(v: HoconValue, nullPrototype = false): unknown {
       done.push(scalarToJs(x.raw, x.valueType))
       continue
     }
-    if (x.kind !== 'array' && x.kind !== 'object') {
-      done.push(undefined) // not a value (as the recursive form returned)
-      continue
-    }
     todo.push({ finish: x })
     const children = x.kind === 'array' ? x.items : [...x.fields.values()]
     for (let i = children.length - 1; i >= 0; i--) todo.push(children[i]!)

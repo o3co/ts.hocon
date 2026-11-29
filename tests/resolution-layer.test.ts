@@ -14,6 +14,7 @@ import { utf8Length } from '../src/internal/resolver/limits.js'
 import { Overlay, fallback } from '../src/internal/resolver/merge.js'
 import { buildTree } from '../src/internal/resolver/resolver.js'
 import { Substituted } from '../src/internal/resolver/substituted.js'
+import { run } from '../src/internal/resolver/task.js'
 import { SubstitutionResolver } from '../src/internal/resolver/substitution-resolver.js'
 import { Obj, Patch, Scalar, Slot, Subst, UnresolvedKeys, type Val } from '../src/internal/resolver/values.js'
 
@@ -214,6 +215,12 @@ describe('§10.2 lazy objects', () => {
     // A nested overlay whose keys are known is not walked again.
     const again = new Overlay([obj({ d: [scalar('1')] }), inner, inner])
     expect(again.fieldKeys()).toEqual(['a', 'b', 'd'])
+  })
+  it('a plain object answers a field read and "resolved" as tasks too', () => {
+    const plain = obj({ a: [scalar('1')] })
+    expect(run(plain.fieldTask('a'))).toBe(plain.getField('a'))
+    expect(run(plain.resolvedTask())).toBe(true)
+    expect(plain.lazy).toBe(false)
   })
   it('unresolved keys are found once and replayed; a failed source keeps failing', () => {
     let pulls = 0
