@@ -74,3 +74,32 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           slug: o3co/ts.hocon
           fail_ci_if_error: false
+
+  # ts.hocon#250: the resolver's caps at their limits and the input that used
+  # to end in a fatal heap out-of-memory. Each case runs in a child process
+  # with a raised heap (about 1-1.5 GB each), on the built package.
+  heavy:
+    name: heavy limits (ts.hocon#250)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      - name: Heavy limit tests
+        run: pnpm vitest run tests/issue250-heavy.test.ts
+        env:
+          HOCON_HEAVY_TESTS: "1"

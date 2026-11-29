@@ -693,32 +693,56 @@ function scalarToJs(raw: string, valueType: ScalarValueType): unknown {
   }
 }
 
-function hoconToJs(v: HoconValue, nullPrototype = false): unknown {
-  switch (v.kind) {
-    case 'scalar': return scalarToJs(v.raw, v.valueType)
-    case 'array': return v.items.map(item => hoconToJs(item, nullPrototype))
-    case 'object': {
-      // Copy with CreateDataProperty semantics (Object.fromEntries), never
-      // [[Set]]: Object.assign / plain assignment on a {} target would route a
-      // key literally named "__proto__" through the Object.prototype.__proto__
-      // setter — the key would vanish from the result and config data would
-      // choose the result's prototype. fromEntries defines every key as an own
-      // data property on a normal Object.prototype-backed object.
-      const entries = Array.from(v.fields, ([k, val]) => [k, hoconToJs(val, nullPrototype)] as const)
-      if (nullPrototype) {
-        // Opt-in hardening for handing the result to code that might copy it
-        // with Object.assign or a naive deep merge: with no prototype there is
-        // no __proto__ setter for those to trigger, so an own __proto__ key
-        // stays inert data.
-        const obj = Object.create(null) as Record<string, unknown>
-        for (const [k, val] of entries) Object.defineProperty(obj, k, {
-          value: val, writable: true, enumerable: true, configurable: true,
-        })
-        return obj
-      }
-      return Object.fromEntries(entries)
+/** A container hoconToJs is converting: its children, and those done so far. */
+type ToJsFrame = { kids: HoconValue[]; keys: string[] | undefined; done: unknown[] }
+
+/**
+ * Converts a value to plain JS. Iterative, so a value nested deeper than the
+ * engine's stack converts like any other (ts.hocon#250; it used to throw a
+ * RangeError from about 2,500 levels).
+ */
+function hoconToJs(root: HoconValue, nullPrototype = false): unknown {
+  if (root.kind === 'scalar') return scalarToJs(root.raw, root.valueType)
+  const open = (v: HoconValue): ToJsFrame =>
+    v.kind === 'array'
+      ? { kids: v.items, keys: undefined, done: [] }
+      : { kids: Array.from((v as HoconValue & { kind: 'object' }).fields.values()), keys: Array.from((v as HoconValue & { kind: 'object' }).fields.keys()), done: [] }
+  const stack: ToJsFrame[] = [open(root)]
+  for (;;) {
+    const f = stack[stack.length - 1]!
+    if (f.done.length < f.kids.length) {
+      const child = f.kids[f.done.length]!
+      if (child.kind === 'scalar') f.done.push(scalarToJs(child.raw, child.valueType))
+      else stack.push(open(child))
+      continue
     }
+    const value = f.keys === undefined ? f.done : objectToJs(f.keys, f.done, nullPrototype)
+    stack.pop()
+    if (stack.length === 0) return value
+    stack[stack.length - 1]!.done.push(value)
   }
+}
+
+function objectToJs(keys: string[], values: unknown[], nullPrototype: boolean): unknown {
+  // Copy with CreateDataProperty semantics (Object.fromEntries), never
+  // [[Set]]: Object.assign / plain assignment on a {} target would route a
+  // key literally named "__proto__" through the Object.prototype.__proto__
+  // setter — the key would vanish from the result and config data would
+  // choose the result's prototype. fromEntries defines every key as an own
+  // data property on a normal Object.prototype-backed object.
+  const entries = keys.map((k, i) => [k, values[i]] as const)
+  if (nullPrototype) {
+    // Opt-in hardening for handing the result to code that might copy it
+    // with Object.assign or a naive deep merge: with no prototype there is
+    // no __proto__ setter for those to trigger, so an own __proto__ key
+    // stays inert data.
+    const obj = Object.create(null) as Record<string, unknown>
+    for (const [k, val] of entries) Object.defineProperty(obj, k, {
+      value: val, writable: true, enumerable: true, configurable: true,
+    })
+    return obj
+  }
+  return Object.fromEntries(entries)
 }
 
 /**

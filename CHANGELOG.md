@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — a small document could exhaust the heap ([#250](https://github.com/o3co/ts.hocon/issues/250))
+
+- **The resolver's cache no longer grows with the cube of the nesting
+  depth.** It cached every resolved value and each value below it under its
+  full dotted path, as a string, so `c_i = { v = ${c_(i-1)} {} }` written N
+  times held about N³/3 characters: N = 2,000 took 2.8 GB and 68 s, and
+  N = 3,000 ended in a fatal heap out-of-memory that callers cannot catch
+  (since 1.6.0). The cache is now keyed by path segments, with the same
+  entries and the same lookups, so every result is the same: N = 2,000 takes
+  0.5 GB and 4 s. A differential against 1.14.4 on about 220,000 runs (the
+  fixtures, the xx testdata, the sibling set, 30,000 fuzz inputs and the
+  limit probes, strict and allowUnresolved) found no difference.
+- **A resolved value may hold at most 5,000,000 objects and lists**, counted
+  once per place they appear (as `toObject()` builds them), the root
+  included. Past that, `parse()`, `resolve()` and `resolveWith()` fail with
+  `ResolveError` "resolved value too large: more than 5000000 objects and
+  lists" (origin-prefixed), the same limit and message as later versions.
+  Before, such a value either built for minutes or ran out of memory.
+- **The resolver's working set is limited to 8,000,000 cached paths**, as a
+  `ResolveError` "resolver working set too large: more than 8000000 cached
+  paths". This limit is specific to 1.14.x's resolver.
+- **`toObject()` converts iteratively.** It recursed, and threw an untyped
+  `RangeError` from about 2,000 levels; a value of any depth now converts.
+
+  Every config that loaded before reads the same; only inputs that ran out of
+  memory, threw a `RangeError` from `toObject()`, or build more than the
+  limits now fail with a `ResolveError` (or convert). Both limits are sized
+  for Node's default heap: a much smaller heap can still run out of memory
+  below them.
+
 ## [1.14.4] - 2026-11-29
 
 **Patch.** A substitution cycle written twice (`a = ${?b}` / `b = ${?a}`,

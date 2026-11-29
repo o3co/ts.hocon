@@ -649,6 +649,17 @@ When parsing untrusted HOCON input, be aware of:
   `RangeError` — but the depth at which that happens depends on how deep the
   calling code already is, so validate size before parsing untrusted input (see
   above) rather than relying on a fixed level.
+- **Resolved value size:** a resolved value may hold at most 5,000,000
+  objects and lists, counted once per place they appear (as `toObject()`
+  builds them). Past that, `parse()`, `resolve()` and `resolveWith()` fail with
+  `ResolveError` "resolved value too large: more than 5000000 objects and
+  lists". A small document can expand far past its size, because a key that
+  copies another holds its own copy. In 1.14.x the resolver also limits its own
+  working set to 8,000,000 cached paths (`ResolveError` "resolver working set
+  too large"); that limit is specific to 1.14.x. Both are sized for Node's
+  default heap (about 4 GB on 64-bit): a process with a much smaller heap
+  (`--max-old-space-size`) can still run out of memory below them, so limit
+  the size of untrusted input.
 - **Prototype pollution:** keys named `__proto__`, `constructor` or `prototype`
   are **kept as ordinary keys** — a `.properties` file or environment variable
   may legitimately use them, and dropping them would be silent data loss.
