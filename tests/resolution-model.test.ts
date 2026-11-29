@@ -435,16 +435,18 @@ describe('stack depth: deep chains do not overflow the engine stack', () => {
     for (let i = n - 1; i > 0; i--) src += `b${i} = \${b${i - 1}} {}\n`
     return `${src}b0 = {x = 0}\n`
   }
-  it('"resolved" asked through lazy objects nested in plain ones, 3,000 levels (and the 3,000-deep value converted)', { timeout: 120_000 }, () => {
-    const N = 3000
+  // Sizes past where 36717f9 overflowed (about 600 levels here), kept small
+  // enough for CI memory: the views of a top-down chain grow O(N²).
+  it('"resolved" asked through lazy objects nested in plain ones, 1,500 levels (and the 1,500-deep value converted)', { timeout: 120_000 }, () => {
+    const N = 1500
     let src = `w = \${c${N}}\n`
     for (let i = N; i > 0; i--) src += `c${i} = { v = \${c${i - 1}} {} }\n`
     let x = (parse(`${src}c0 = {x = 1}\n`, { env: {} }).toObject() as Record<string, unknown>).w as Record<string, unknown>
     for (let i = 0; i < N; i++) x = x.v as Record<string, unknown>
     expect(x).toEqual({ x: 1 })
   })
-  it('inertness asked through lazy objects (§10.2 item 9) is a task too: 3,000 levels of w_i = ${s_i} ${s_i}', { timeout: 120_000 }, () => {
-    const N = 3000
+  it('inertness asked through lazy objects (§10.2 item 9) is a task too: 1,500 levels of w_i = ${s_i} ${s_i}', { timeout: 120_000 }, () => {
+    const N = 1500
     let src = ''
     for (let i = N; i > 0; i--) src += `w${i} = \${s${i}} \${s${i}}\ns${i} = {x = \${w${i - 1}}}\n`
     const out = parse(`${src}w0 = {q = 1}\n`, { env: {} }).toObject() as Record<string, unknown>
