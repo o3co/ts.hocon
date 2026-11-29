@@ -147,35 +147,41 @@ export function treeKeyShape(tree: Tree): HoconObject {
 }
 
 /**
- * The keys a receiver writes at each path in any of its assignments: every
- * object entry of a key's stack is merged in, not only the top one. A key
- * none of whose entries is an object is a leaf: anything below it comes from
- * the receiver's own value (a substitution it wrote). Paths read through a
- * kept stack after resolveWith keep to it.
+ * The keys a receiver writes at each path, for paths read through a kept
+ * stack after resolveWith. As {@link treeKeyShape}, a key whose top entry is
+ * not an object is a leaf: anything below it comes from the receiver's own
+ * value (a substitution it wrote). A key whose top entry is an object has the
+ * keys of every object entry of its stack, earlier assignments included (they
+ * show through a kept stack). Where two assignments disagree, a leaf wins.
+ * Built with a worklist and maps of its own, so a deep or wide receiver costs
+ * O(its size).
  */
 export function treeKeyUnion(tree: Tree): HoconObject {
-  const fields = new Map<string, HoconValue>()
-  for (const [k, s] of tree.fields) {
-    let shape: HoconValue = LEAF
-    for (const e of s.stack) if (e instanceof Obj) shape = unionShape(shape, treeKeyUnion(e))
-    fields.set(k, shape)
+  const root = new Map<string, HoconValue>()
+  const todo: Array<readonly [Obj, Map<string, HoconValue>]> = [[tree, root]]
+  while (todo.length > 0) {
+    const [o, into] = todo.pop()!
+    for (const [k, s] of o.fields) {
+      const had = into.get(k)
+      if (had === LEAF) continue // a leaf wins
+      if (!(s.stack[0] instanceof Obj)) {
+        into.set(k, LEAF)
+        continue
+      }
+      let fields: Map<string, HoconValue>
+      if (had === undefined) {
+        fields = new Map()
+        into.set(k, { kind: 'object', fields })
+      } else {
+        fields = (had as HoconObject).fields
+      }
+      for (const e of s.stack) if (e instanceof Obj) todo.push([e, fields])
+    }
   }
-  return { kind: 'object', fields }
+  return { kind: 'object', fields: root }
 }
 
 const LEAF: HoconValue = { kind: 'scalar', raw: '', valueType: 'null' }
-
-/** Both shapes' keys; an object's keys win over a leaf (only object entries say which keys a receiver writes). */
-function unionShape(a: HoconValue, b: HoconValue): HoconValue {
-  if (a.kind !== 'object') return b
-  if (b.kind !== 'object') return a
-  const fields = new Map(a.fields)
-  for (const [k, v] of b.fields) {
-    const had = fields.get(k)
-    fields.set(k, had === undefined ? v : unionShape(had, v))
-  }
-  return { kind: 'object', fields }
-}
 
 /**
  * `v` without its unresolved values, and whether it had any. An object keeps

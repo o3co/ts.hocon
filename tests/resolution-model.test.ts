@@ -226,6 +226,9 @@ describe('allowUnresolved (§8.2)', () => {
     expect(probeOf(earlier, 'b.y')).toBe('NotResolved')
     expect(() => earlier.getValue('b.y')).toThrow(NotResolvedError)
     expect(probeOf(earlier, 'b.x')).toBe('1')
+    // A substitution on top: anything below it is the receiver's own value.
+    const subst = deferred('b = {y = 2}\nb = ${obj}').resolveWith(parse('obj = {x = 1}\n', { env: {} }), PARTIAL)
+    expect(subst.getNumber('b.x')).toBe(1)
   })
   it('an idempotent resolve keeps how the getters read', () => {
     const cfg = deferred('a = ${n}\nn = 1').resolve(PARTIAL)
