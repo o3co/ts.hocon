@@ -47,6 +47,11 @@ export class Below {
     private readonly fold: (entries: Stack) => Stack,
   ) {}
 
+  /** Whether this substitute is EMPTY (nothing below), known without folding. */
+  get empty(): boolean {
+    return this.start >= this.st.length
+  }
+
   /** EMPTY when there are no entries, the entry itself when there is one, else their fold (computed once). */
   value(): Substitute {
     let v = this._value
@@ -119,6 +124,30 @@ export class View {
   get(slot: Slot): Substitute | undefined {
     if (this.m.size === 0) return undefined
     return this.m.get(mappingKey(slot))?.sub.value()
+  }
+
+  /** The substitute the view maps the slot to (by identity), or undefined. */
+  mappingOf(slot: Slot): Below | undefined {
+    if (this.m.size === 0) return undefined
+    return this.m.get(mappingKey(slot))?.sub
+  }
+
+  /** The paths of the slots the view maps to EMPTY (§4.3), with their substitutes. */
+  *emptyMappings(): Generator<{ readonly path: Path; readonly sub: Below }> {
+    for (const e of this.m.values()) if (e.sub.empty) yield { path: e.path, sub: e.sub }
+  }
+
+  /** The paths of the mapped slots strictly below `path` (§3.4). */
+  pathsBelow(path: Path): Path[] {
+    const out: Path[] = []
+    if (this.m.size === 0) return out
+    for (const e of this.m.values()) {
+      if (e.path.length <= path.length) continue
+      let under = true
+      for (let i = 0; i < path.length; i++) if (e.path[i] !== path[i]) { under = false; break }
+      if (under) out.push(e.path)
+    }
+    return out
   }
 
   with(slot: Slot, sub: Below): View {

@@ -17,7 +17,7 @@ import { NotResolvedError, ResolveError } from '../../errors.js'
 import { Limits } from './limits.js'
 import { Memo } from './memo.js'
 import { type Restriction, Restrictions } from './restriction.js'
-import { Overlay, consolidate, fallback, foldEntries } from './merge.js'
+import { Overlay, consolidate, fallback, foldEntries, isWhitespaceString } from './merge.js'
 import { Substituted } from './substituted.js'
 import { type Task, run } from './task.js'
 import type { ResolveOptions } from './types.js'
@@ -40,6 +40,7 @@ import {
   Subst,
   Unresolved,
   type Val,
+  carriesStack,
   hasPath,
   isResolved,
   pathKey,
@@ -47,7 +48,7 @@ import {
   stackIgnoresFallbacks,
   stackKey,
 } from './values.js'
-import { Empty, ROOT_VIEW, type Substitute, Substitutes, type View } from './views.js'
+import { type Below, Empty, ROOT_VIEW, type Substitute, Substitutes, type View } from './views.js'
 
 /**
  * §6.2: a re-entry, caught by the innermost active substitution frame (§6.3).
@@ -95,6 +96,8 @@ export class SubstitutionResolver {
   private readonly useEnv: boolean
   // J7 (§5.3): > 0 while find descends again from the root through a kept stack.
   private raw = 0
+  // J1 (v5): set when Lightbend's peek gave up in the current descent (child).
+  private peekGaveUp = false
   private readonly allowUnresolved: boolean
 
   /**
@@ -273,6 +276,29 @@ export class SubstitutionResolver {
       }
       return new Obj(out, o.flag)
     }
+    const res = (yield* this.resolveObjRestricted(o, view, restrict)) as Obj
+    return this.dropEmpty(res, view, restrict.head)
+  }
+
+  /**
+   * §4.3 (dropempty): in a restricted result, a key other than the
+   * restriction's own that the view maps to EMPTY is absent, as in an
+   * unrestricted one [LB ResolveSource.replaceWithinCurrentParent(old, null)].
+   * Only the view's EMPTY mappings are looked at, not the object's keys
+   * (§10.2): a key is dropped when the result's field for the mapping's last
+   * segment is the very slot the view maps.
+   */
+  private dropEmpty(res: Obj, view: View, k: string): Obj {
+    for (const { path, sub } of view.emptyMappings()) {
+      const last = path[path.length - 1]!
+      if (last === k) continue
+      const f = res.getField(last)
+      if (f !== undefined && view.mappingOf(f) === sub) res = new Patch(res, last, undefined)
+    }
+    return res
+  }
+
+  private *resolveObjRestricted(o: Obj, view: View, restrict: Restriction): Task<Obj> {
     // §3.4: only key k changes, as a patch of the original (§10.2). An EMPTY
     // slot stays, so that find reaches it.
     const k = restrict.head
@@ -286,6 +312,14 @@ export class SubstitutionResolver {
       // but is still the same slot (its origin; a merged leaf stays a merged
       // leaf, §10.1), so a merge sees the look-back and a further look-back
       // advances it.
+      // fix158: slots below it that the view maps carry their mapped stacks
+      // too, as in Lightbend's replaced tree [LB ResolveSource.java:206-287]:
+      // a look-back's raw leaf then resolves later as the look-back view saw it.
+      const below = view.pathsBelow(child.path)
+      if (below.length > 0) {
+        const nb = this.bind(st, view, below, child.path.length)
+        if (nb !== st) return new Patch(o, k, new Slot(k, nb, child.pathSource, child.synth, child.origin))
+      }
       if (st === child.stack) return o
       return new Patch(o, k, new Slot(k, st, child.pathSource, child.synth, child.origin))
     }
@@ -305,6 +339,38 @@ export class SubstitutionResolver {
       else this.memo.putStack(key, r)
     }
     return new Patch(o, k, slot)
+  }
+
+  /**
+   * §3.4 (fix158): the stack `st` of a raw restricted leaf, with each slot
+   * below it that the view maps (`paths`) replaced, inside a patch chain, by an
+   * alias of that slot carrying the mapped stack. An EMPTY mapping is left as
+   * it is, for find (§4.3). The same stack when nothing is mapped. `depth` is
+   * the length of the path of st's slot: only the mapped paths' next segments
+   * are looked at, never the objects' other keys (§10.2).
+   */
+  private bind(st: Stack, view: View, paths: readonly Path[], depth: number): Stack {
+    const out = st.map((e) => (e instanceof Obj ? this.bindObj(e, view, paths, depth) : e))
+    return out.every((e, i) => e === st[i]) ? st : out
+  }
+
+  private bindObj(o: Obj, view: View, paths: readonly Path[], depth: number): Obj {
+    const prefixed = (p: Path, q: Path): boolean => q.every((seg, i) => p[i] === seg)
+    let r = o
+    for (const k of new Set(paths.filter((p) => p.length > depth).map((p) => p[depth]!))) {
+      const g = o.getField(k)
+      if (g === undefined) continue
+      const gp = g.path
+      if (!paths.some((p) => p.length >= gp.length && prefixed(p, gp))) continue
+      const m = view.get(g)
+      let nst: Stack
+      if (m === undefined) nst = g.stack
+      else if (m instanceof Empty) continue
+      else nst = m
+      if (paths.some((p) => p.length > gp.length && prefixed(p, gp))) nst = this.bind(nst, view, paths, gp.length)
+      if (nst !== g.stack) r = new Patch(r, k, new Slot(k, nst, g.pathSource, g.synth, g.origin))
+    }
+    return r
   }
 
   /**
@@ -349,25 +415,51 @@ export class SubstitutionResolver {
       // them. Nothing is charged at a join: the kept concatenation weighs its
       // resolved pieces one by one, not joined, when a lookup returns it
       // (§10.3).
+      //
+      // dk2: the joins Lightbend still makes are checked left to right as
+      // §1.3 joins them. A pending merge with an object on top that does not
+      // carry ignored fallbacks joins like an object: an object after it
+      // merges into it and leaves it pending (kept as it is, not joined), the
+      // whitespace after it is dropped, and next to a list it is NotResolved
+      // [LB ConfigConcatenation.join -> DefaultTransformer.java:83-93 keySet()
+      // -> ConfigDelayedMergeObject.java:195-202].
       const pieces: Val[] = []
       let run: Val[] = []
+      let prev: Val | undefined // the last piece as joined so far
+      let pending = false // prev is a pending merge
       const endRun = (): void => {
         if (run.length > 1) {
           const joined = consolidate(run, false, c.line, c.col)
           if (joined.length !== 1) throw new ResolveError('internal: concatenation did not join', '', c.line, c.col)
           pieces.push(joined[0]!)
+          prev = joined[0]!
         } else if (run.length === 1) {
           pieces.push(run[0]!)
+          prev = run[0]!
         }
         run = []
       }
+      const notResolved = (): NotResolvedError =>
+        new NotResolvedError(pathToKey(c.fpath), 'allowUnresolved: an unresolved merge with an object on top next to a list in a concatenation')
       for (const p of resolved) {
         if (p instanceof Unresolved) {
           endRun()
+          const xp = pendingObject(p)
+          if (xp && prev instanceof Lst) throw notResolved()
           pieces.push(p)
-        } else {
-          run.push(p)
+          prev = p
+          pending = xp
+          continue
         }
+        if (pending) {
+          if (p instanceof Lst) throw notResolved()
+          if (p instanceof Obj || isWhitespaceString(p)) {
+            pieces.push(p) // merged into the pending merge, or dropped: kept as it is
+            continue
+          }
+        }
+        run.push(p)
+        pending = false
       }
       endRun()
       result = new Unresolved(c, pieces, undefined, weighed)
@@ -394,7 +486,7 @@ export class SubstitutionResolver {
    * [LB 1.4.10 ConfigDelayedMergeObject.attemptPeekWithPartialResolve]. A
    * stack whose top entry is not an object is not an object: not found.
    */
-  private static child(v: Val, key: string, parent: PathSource, requested: Path): Slot | undefined {
+  private static child(v: Val, key: string, parent: PathSource, requested: Path): Slot | typeof GAVE_UP | undefined {
     if (v instanceof Obj) return v.getField(key)
     if (v instanceof Partial) {
       let st: Stack | undefined
@@ -407,7 +499,12 @@ export class SubstitutionResolver {
             pathToKey(requested),
             'allowUnresolved: a kept unresolved value on its path may hold or hide it',
           )
-          break // J1: a resolved non-object ends the objects
+          // J1 (v5): a resolved non-object ends the objects. When the key's
+          // stack collected so far holds a non-object entry and does not
+          // ignore fallbacks, Lightbend's peek gives up: not found
+          // [LB 1.4.10 ConfigDelayedMergeObject.java:263-275, 296-316].
+          if (st !== undefined && !stackIgnoresFallbacks(st) && !st.every((x) => x instanceof Obj)) return GAVE_UP
+          break
         }
         const f = layer.getField(key)
         if (f === undefined) continue
@@ -426,6 +523,27 @@ export class SubstitutionResolver {
    * when the walk reached an EMPTY slot that counts as a re-entry (§4.4).
    */
   private *find(path: Path, view: View, s: Subst): Task<Found> {
+    // J1 (v5): a path the peek gave up on in this view stays not found
+    // [LB ResolveContext.java:149-227, MemoKey(root, path)]: keyed by (path,
+    // view), never a value, and journalled like the memos (§5.3, §5.4). J7's
+    // second descent keeps its own entries.
+    const key = `${pathKey(path)}|${view.key}|${this.raw > 0 ? 1 : 0}`
+    if (this.memo.notFound(key)) return { slot: undefined, reachedEmpty: false }
+    this.peekGaveUp = false
+    let found: Found
+    try {
+      found = (yield this.descend(path, view, s)) as Found
+    } catch (e) {
+      this.peekGaveUp = false
+      throw e
+    }
+    const gaveUp = this.peekGaveUp
+    this.peekGaveUp = false
+    if (found.slot === undefined && gaveUp) this.memo.putNotFound(key)
+    return found
+  }
+
+  private *descend(path: Path, view: View, s: Subst): Task<Found> {
     let slot = this.root.getField(path[0]!)
     if (slot === undefined) return { slot: undefined, reachedEmpty: false }
     for (let j = 0; ; j++) {
@@ -434,6 +552,11 @@ export class SubstitutionResolver {
         // §4.4 own-path exception: the slot's own reference, written in the
         // bottom entry, is simply not found.
         if (st.owned.has(s) && pathKey(s.path) === pathKey(slot.path)) return { slot: undefined, reachedEmpty: false }
+        // j5au (§4.4 / §8.2): under allowUnresolved a lookup that finds
+        // nothing here is the undefined case §8.2 keeps (a required Subst
+        // stays itself, an optional one is MISSING), not a re-entry
+        // [LB ResolveSource.java:90-136].
+        if (this.allowUnresolved) return { slot: undefined, reachedEmpty: false }
         return { slot: undefined, reachedEmpty: true }
       }
       if (j === path.length - 1) return { slot, reachedEmpty: false }
@@ -446,13 +569,17 @@ export class SubstitutionResolver {
         // first does not matter.
         this.raw++
         try {
-          return yield this.find(path, view, s)
+          return yield this.descend(path, view, s)
         } finally {
           this.raw--
         }
       }
       if (v instanceof Missing) return { slot: undefined, reachedEmpty: false }
       const nxt = SubstitutionResolver.child(v, path[j + 1]!, slot.pathSource, path)
+      if (nxt === GAVE_UP) {
+        this.peekGaveUp = true
+        return { slot: undefined, reachedEmpty: false }
+      }
       if (nxt === undefined) return { slot: undefined, reachedEmpty: false }
       slot = nxt
     }
@@ -517,7 +644,13 @@ export class SubstitutionResolver {
         // present: a found leaf that is MISSING never falls back to the
         // original path or the environment (#123).
         r = yield this.valueOf(slot, view, restrict)
-        if (r instanceof Obj) r = this.substitutedOf(r, s)
+        // dk2 (§8.2) [LB 1.4.10 ConfigReference.java:113-118]: a kept stack
+        // that carries ignored fallbacks (§5.5) is not substituted: the
+        // substitution stays itself. One that does not carry them is
+        // substituted, and resolveConcat rejects it next to a list.
+        const kst = keptStackEntries(r)
+        if (this.allowUnresolved && kst !== undefined && carriesStack(kst)) r = new Unresolved(s)
+        else if (r instanceof Obj) r = this.substitutedOf(r, s)
         if (r instanceof Missing && !s.optional) {
           if (!this.allowUnresolved) throw this.error(s, 'could not resolve substitution')
           r = new Unresolved(s)
@@ -636,19 +769,57 @@ function isKeptStack(r: Result): boolean {
   return r instanceof Unresolved && r.stack !== undefined
 }
 
+/** J1 (v5): what child gives when Lightbend's peek gives up on the key. */
+const GAVE_UP: unique symbol = Symbol('gave up')
+
+/** §8.2: a multi-entry stack with an entry kept unresolved is a kept stack. */
+function keepsUnresolved(st: Stack): boolean {
+  return st.length > 1 && st.some((x) => x instanceof Unresolved)
+}
+
+/** The entries of a result that is a kept stack (a restricted Partial or an unrestricted kept merge), else undefined. */
+function keptStackEntries(r: Result): Stack | undefined {
+  const st = r instanceof Partial ? r.stack : r instanceof Unresolved ? r.stack : undefined
+  return st !== undefined && keepsUnresolved(st) ? st : undefined
+}
+
 /**
- * §3.2 W2: `e` is a non-empty object every key of which is already in the
- * single object `merged` with a stack that ignores fallbacks.
+ * §8.2 (dk2): a kept multi-entry value with an object on top that does not
+ * carry ignored fallbacks (Lightbend's ConfigDelayedMergeObject that its
+ * ConfigReference substitutes, ConfigReference.java:113-118).
+ */
+function pendingObject(v: Unresolved): boolean {
+  const st = v.stack
+  return st !== undefined && st.length > 1 && st[0] instanceof Obj && !carriesStack(st)
+}
+
+/**
+ * §3.2 W2: key k of the merged value (top first) ignores fallbacks: walking
+ * the entries from the top, an object entry has k with a stack that ignores
+ * fallbacks before the walk reaches an entry that is not an object. On a
+ * single object that is its own field; on a kept stack it is Lightbend's peek
+ * [LB 1.4.10 ConfigDelayedMergeObject.java:246-325].
+ */
+function peekIgnores(merged: Stack, k: string): boolean {
+  for (const layer of merged) {
+    if (!(layer instanceof Obj)) return false
+    const f = layer.getField(k)
+    if (f !== undefined && stackIgnoresFallbacks(f.stack)) return true
+  }
+  return false
+}
+
+/**
+ * §3.2 W2: `e` is a non-empty object every key of which is shadowed by
+ * `merged`: one object, or a kept stack (§8.2) with an object on top
+ * (w2kept) [LB ConfigDelayedMerge.java:140-148; allKeysShadowed :183-197].
  */
 function shadowed(merged: Stack, e: Val): boolean {
-  if (merged.length !== 1 || !(merged[0] instanceof Obj)) return false
+  if (!(merged[0] instanceof Obj)) return false
+  if (merged.length !== 1 && !keepsUnresolved(merged)) return false
   if (!(e instanceof Obj)) return false
   const fields = e.fields // e is a document entry: a plain object, never copied
   if (fields.size === 0) return false
-  const top = merged[0]
-  for (const k of fields.keys()) {
-    const s = top.getField(k)
-    if (s === undefined || !stackIgnoresFallbacks(s.stack)) return false
-  }
+  for (const k of fields.keys()) if (!peekIgnores(merged, k)) return false
   return true
 }

@@ -28,6 +28,9 @@ export class Memo {
   // through a kept stack, reused only by such descents.
   private readonly rawStacks: Table<string, Val> = new Map()
   private readonly rawSubsts: Table<string, Result> = new Map()
+  // §3.4 / J1 (v5): the (path, view) lookups that Lightbend's peek gave up
+  // on: not found [LB ResolveContext.java:149-227, MemoKey(root, path)].
+  private readonly notFounds: Table<string, true> = new Map()
   // Each journal entry deletes one key from one table.
   private readonly journal: Array<() => void> = []
 
@@ -79,6 +82,16 @@ export class Memo {
 
   putStack(key: string, result: Val): void {
     this.write(this.stacks, key, result)
+  }
+
+  // ---- J1 (v5): not-found lookups, never values (§5.3)
+
+  notFound(key: string): boolean {
+    return this.notFounds.has(key)
+  }
+
+  putNotFound(key: string): void {
+    this.write(this.notFounds, key, true)
   }
 
   // ---- J7: the second descent's own memo (§5.3)
