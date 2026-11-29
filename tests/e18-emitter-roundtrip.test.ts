@@ -11,14 +11,13 @@ import { fileURLToPath } from 'node:url'
 
 import { parseString } from '../src/parse.js'
 import { fromMap } from '../src/value-factory.js'
+import { guardFixtureDir } from './_helpers/fixture-group.js'
 
 const corpusDir = fileURLToPath(new URL('./testdata/emitter-roundtrip', import.meta.url))
 
 describe('E18 emitter round-trip corpus', () => {
-  if (!existsSync(corpusDir)) {
-    it.skip('emitter-roundtrip corpus not synced — run `make testdata`', () => {})
-    return
-  }
+  guardFixtureDir('emitter-roundtrip', corpusDir, f => f.endsWith('.json'))
+  if (!existsSync(corpusDir)) return
 
   const fixtures = readdirSync(corpusDir)
     .filter(f => f.endsWith('.json'))

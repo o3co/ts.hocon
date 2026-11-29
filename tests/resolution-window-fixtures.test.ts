@@ -33,6 +33,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { NotResolvedError, ParseError, ResolutionLimitError, ResolveError } from '../src/errors.js'
 import { parseFile } from '../src/index.js'
+import { guardFixtureDir } from './_helpers/fixture-group.js'
 
 const root = fileURLToPath(new URL('./lightbend/testdata/', import.meta.url))
 
@@ -97,10 +98,9 @@ for (const group of GROUPS) {
   const dir = join(root, 'hocon', group)
   const expDir = join(root, 'expected', group)
   describe(`${group}/ fixtures`, () => {
-    if (!existsSync(expDir)) {
-      it.skip('expected files not found — run `make testdata` first', () => {})
-      return
-    }
+    guardFixtureDir(group, dir, f => f.endsWith('.conf'))
+    guardFixtureDir(`expected/${group}`, expDir)
+    if (!existsSync(dir) || !existsSync(expDir)) return
     const cases = readdirSync(dir)
       .filter((f) => f.endsWith('.conf') && !f.endsWith('-inner.conf'))
       .sort()

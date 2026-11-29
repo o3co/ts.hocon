@@ -15,27 +15,14 @@
  * that set the ts.hocon lexer let through. Backtick inside a QUOTED string
  * stays ordinary content.
  *
- * Fixtures (xx.hocon, fetched by `make testdata`):
- *   tests/lightbend/testdata/hocon/path-empty-segment/pe01-pe08
- *   tests/lightbend/testdata/hocon/unquoted-forbidden/uf01-uf04 (uf05-uf12: o3co/xx.hocon#170)
+ * Fixtures (xx.hocon, fetched by `make testdata`): every fixture in
+ * testdata/hocon/path-empty-segment/ and testdata/hocon/unquoted-forbidden/.
  */
 import { describe, expect, it } from 'vitest'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { isDeepStrictEqual } from 'node:util'
 import { parse } from '../src/index.js'
-import { gapVerdict, missingMessage, planGapCases, unpublishedTitle, warnIfStaleMarker } from './_helpers/known-gaps.js'
-import type { Failure, KnownGap } from './_helpers/known-gaps.js'
-
-const peDir = fileURLToPath(new URL('./lightbend/testdata/hocon/path-empty-segment', import.meta.url))
-const ufDir = fileURLToPath(new URL('./lightbend/testdata/hocon/unquoted-forbidden', import.meta.url))
-const peExpectedDir = fileURLToPath(new URL('./lightbend/testdata/expected/path-empty-segment', import.meta.url))
-const ufExpectedDir = fileURLToPath(new URL('./lightbend/testdata/expected/unquoted-forbidden', import.meta.url))
-
-const readConf = (dir: string, name: string) => readFileSync(join(dir, `${name}.conf`), 'utf-8')
-const readExpected = (dir: string, name: string) =>
-  JSON.parse(readFileSync(join(dir, `${name}-expected.json`), 'utf-8'))
+import { listFixtures, runFixtureGroup, sidecarFailures } from './_helpers/fixture-group.js'
+import type { Fixture } from './_helpers/fixture-group.js'
+import type { KnownGap } from './_helpers/known-gaps.js'
 
 describe('S11.7 — empty path segments in key position (xx.hocon#68)', () => {
   it('a..b: adjacent dots are an error, not a collapsed two-element path', () => {
@@ -139,70 +126,21 @@ const KNOWN_GAPS: ReadonlyMap<string, KnownGap> = new Map([
   ['uf11-colon-after-substitution', XX170_COLON_EQUALS],
 ])
 
-/** The failed checks of one fixture: an error fixture must not parse; a success fixture must parse to its JSON. */
-function fixtureFailures(dir: string, expectedDir: string, name: string, error: boolean): Failure[] {
-  let got: unknown
-  try {
-    got = parse(readConf(dir, name)).toObject()
-  } catch (e) {
-    return error ? [] : [{ check: 'parse', kind: 'threw', detail: String(e) }]
-  }
-  if (error) return [{ check: 'parse', kind: 'no-error', detail: `parsed to ${JSON.stringify(got)}` }]
-  const want: unknown = readExpected(expectedDir, name)
-  return isDeepStrictEqual(got, want)
-    ? []
-    : [{ check: 'parse', kind: 'wrong-value', detail: `want ${JSON.stringify(want)}, got ${JSON.stringify(got)}` }]
-}
+describe('xx.hocon#68 fixture conformance (path-empty-segment, unquoted-forbidden)', () => {
+  // Every fixture in both groups (tests/_helpers/fixture-group.ts): a `.error`
+  // sidecar means parse throws, an `-expected.json` that toObject() matches it.
+  const pe = listFixtures('path-empty-segment')
+  const uf = listFixtures('unquoted-forbidden')
+  const check = (f: Fixture) => sidecarFailures(f, () => parse(f.text()).toObject(), () => true)
 
-describe('xx.hocon#68 fixture conformance (pe01-pe08, uf01-uf04)', () => {
-  // Auto-discovered from the fetched corpus rather than hardcoded, so a new
-  // pe*/uf* fixture in xx.hocon starts running here as soon as `make testdata`
-  // pulls it. A fixture is an error case iff it has a `.error` sidecar, and a
-  // success case iff it has an `-expected.json`; a `.conf` with neither fails
-  // (an incomplete corpus), whether or not it is a known gap.
-  const FIXTURES = (
-    [[peDir, peExpectedDir], [ufDir, ufExpectedDir]] as const
-  ).flatMap(([dir, expectedDir]) =>
-    readdirSync(dir)
-      .filter(f => f.endsWith('.conf'))
-      .map(f => f.slice(0, -'.conf'.length))
-      .sort()
-      .flatMap(name => {
-        const error = existsSync(join(expectedDir, `${name}.error`))
-        const success = existsSync(join(expectedDir, `${name}-expected.json`))
-        return [{ dir, expectedDir, name, error, sidecar: error || success }]
-      }),
-  )
-  const byName = new Map(FIXTURES.map(f => [f.name, f]))
-  const { run, unpublished, missing } = planGapCases(FIXTURES.map(f => f.name), KNOWN_GAPS)
-
-  // Lower bound, not an exact count: this fails loudly when `make testdata`
-  // has not run (0 discovered) without needing an edit every time xx.hocon
-  // adds a pe*/uf* fixture.
-  it('discovered the error fixtures (testdata present)', () => {
-    expect(FIXTURES.filter(f => f.error).length).toBeGreaterThanOrEqual(10)
-  })
-
-  it('discovered the success guards (pe07, uf04)', () => {
-    expect(FIXTURES.filter(f => f.sidecar && !f.error).map(f => f.name)).toEqual(
+  // Lower bounds, not exact counts, so a fixture xx.hocon adds needs no edit.
+  it('discovered the error fixtures and the success guards (pe07, uf04)', () => {
+    expect([...pe, ...uf].filter(f => f.sidecar === 'error').length).toBeGreaterThanOrEqual(10)
+    expect([...pe, ...uf].filter(f => f.sidecar === 'json').map(f => f.id)).toEqual(
       expect.arrayContaining(['pe07-quoted-empty-segment-ok', 'uf04-backtick-quoted-ok']),
     )
   })
 
-  for (const { name, gap } of unpublished) it.skip(unpublishedTitle(name, gap), () => {})
-  for (const { name, gap } of missing) it(name, () => expect.fail(missingMessage(name, gap)))
-
-  for (const { name, gap } of run) {
-    const { dir, expectedDir, error, sidecar } = byName.get(name)!
-    if (!sidecar) {
-      it(`${name}: has a sidecar`, () => expect.fail(`${name}.conf has neither a .error nor an -expected.json sidecar`))
-      continue
-    }
-    const title = error ? `${name}: rejected (.error sidecar)` : `${name}: parses to expected JSON`
-    it(gap === undefined ? title : `${title} (known gap: see KNOWN_GAPS)`, () => {
-      if (gap !== undefined) warnIfStaleMarker(name, gap)
-      const verdict = gapVerdict(gap, fixtureFailures(dir, expectedDir, name, error))
-      if (verdict !== undefined) expect.fail(verdict)
-    })
-  }
+  runFixtureGroup({ group: 'path-empty-segment', fixtures: pe, check })
+  runFixtureGroup({ group: 'unquoted-forbidden', fixtures: uf, check, gaps: KNOWN_GAPS })
 })

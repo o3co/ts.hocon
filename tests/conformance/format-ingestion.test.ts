@@ -19,6 +19,7 @@ import { parseJsonc } from '../../src/adapters/jsonc.js'
 import { parsePropertiesConfig } from '../../src/adapters/properties.js'
 import { parseTomlConfig } from '../../src/adapters/toml.js'
 import { parseYaml } from '../../src/adapters/yaml.js'
+import { guardFixtureDir } from '../_helpers/fixture-group.js'
 
 const root = fileURLToPath(new URL('../lightbend/testdata/format-ingestion', import.meta.url))
 
@@ -36,10 +37,8 @@ type Case = {
 }
 
 describe('format-ingestion fixtures (xx.hocon)', () => {
-  if (!existsSync(join(root, 'manifest.json'))) {
-    it.skip('fixtures unavailable — run `make testdata`', () => {})
-    return
-  }
+  guardFixtureDir('format-ingestion', root, f => f === 'manifest.json')
+  if (!existsSync(join(root, 'manifest.json'))) return
 
   const manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf-8')) as {
     cases: Case[]

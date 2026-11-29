@@ -14,42 +14,16 @@
 // We compare directly against the parsed expected JSON sidecar.
 
 import { describe, it, expect } from 'vitest'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { listFixtures, runFixtureGroup, sidecarFailures } from '../_helpers/fixture-group.js'
 import { parseProperties } from '../../src/internal/properties/properties.js'
 
-const fixtureDir = fileURLToPath(
-  new URL('../lightbend/testdata/hocon/properties-conflict', import.meta.url)
-)
-const expectedDir = fileURLToPath(
-  new URL('../lightbend/testdata/expected/properties-conflict', import.meta.url)
-)
-
-describe('S23.4 conformance — properties-conflict fixtures (pc01-pc04)', () => {
-  // Both dirs come from `pnpm fetch-testdata` (xx.hocon submodule) and are
-  // `.gitignore`d. Skip the suite in fresh checkouts so missing fixtures don't
-  // surface as confusing fs errors. Same skip-guard pattern as
-  // tests/conformance/empty-file.test.ts and tests/concat-errors.test.ts.
-  if (!existsSync(fixtureDir) || !existsSync(expectedDir)) {
-    it.skip('fixtures unavailable — run `pnpm fetch-testdata`', () => {})
-    return
-  }
-
-  const entries = readdirSync(fixtureDir)
-    .sort()
-    .filter(f => f.endsWith('.properties'))
-
-  for (const entry of entries) {
-    const base = entry.replace('.properties', '')
-    const expectedFile = join(expectedDir, `${base}-expected.json`)
-
-    it(`${entry} — object wins, matches expected JSON`, () => {
-      const propsContent = readFileSync(join(fixtureDir, entry), 'utf-8')
-      const result = parseProperties(propsContent)
-
-      const expected = JSON.parse(readFileSync(expectedFile, 'utf-8'))
-      expect(result).toEqual(expected)
-    })
-  }
+describe('S23.4 conformance — properties-conflict fixtures', () => {
+  // Every fixture in testdata/hocon/properties-conflict/ (tests/_helpers/fixture-group.ts)
+  // parses to its -expected.json.
+  runFixtureGroup({
+    group: 'properties-conflict',
+    fixtures: listFixtures('properties-conflict', { ext: ['.properties'] }),
+    check: f => sidecarFailures(f, () => parseProperties(f.text()), () => true),
+    title: f => `${f.file} — object wins, matches expected JSON`,
+  })
 })

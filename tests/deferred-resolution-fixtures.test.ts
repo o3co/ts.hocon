@@ -13,6 +13,7 @@ import { load as loadYaml } from 'js-yaml'
 import type { Scenario } from './_helpers/yaml-scenario.js'
 import { executeOps, matchesCategory, scenarioKeyProblems, successFailures } from './_helpers/deferred-resolution-runner.js'
 import { gapVerdict, missingMessage, planGapCases, unpublishedTitle, warnIfStaleMarker } from './_helpers/known-gaps.js'
+import { guardFixtureDir } from './_helpers/fixture-group.js'
 import type { FailureKind, KnownGap } from './_helpers/known-gaps.js'
 
 // ── Paths ─────────────────────────────────────────────────────────────────────
@@ -72,11 +73,11 @@ const KNOWN_GAPS: ReadonlyMap<string, KnownGap> = new Map([
 
 // ── Main fixture runner ───────────────────────────────────────────────────────
 
-if (!existsSync(FIXTURE_DIR)) {
-  describe('deferred-resolution YAML fixtures', () => {
-    it.skip('fixture dir not found — run `make testdata` first', () => {})
-  })
-} else {
+describe('deferred-resolution YAML fixtures: the fetch', () => {
+  guardFixtureDir('deferred-resolution', FIXTURE_DIR, f => f.endsWith('.yaml'))
+})
+
+if (existsSync(FIXTURE_DIR)) {
   const entries = readdirSync(FIXTURE_DIR).sort().filter(f => f.endsWith('.yaml'))
   const { run, unpublished, missing } = planGapCases(entries, KNOWN_GAPS)
 

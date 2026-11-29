@@ -12,16 +12,17 @@
 //                       the basename case-check in defaultPackageResolver handles it,
 //                       but the custom resolver in tests enforces strict equality directly.
 //
-// Fixtures: xx.hocon testdata/hocon/include-package/ (package content in
-// _packages/), copied to tests/lightbend/testdata/hocon/include-package/ by
-// `make testdata`.
+// Fixtures: every ipk*.conf in xx.hocon testdata/hocon/include-package/
+// (package content in _packages/), fetched by `make testdata`; each has its
+// assertion below, keyed by fixture ID (tests/_helpers/fixture-group.ts).
 
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import type { PackageResolver } from '../../src/index.js'
 import { PackageLookupError, ParseError, ResolveError, parse } from '../../src/index.js'
+import { guardFixtureDir, listFixtures, runFixtureGroup } from '../_helpers/fixture-group.js'
 
 // ---- Paths ----------------------------------------------------------------
 
@@ -101,19 +102,11 @@ function parseFixture(name: string, registry: Registry): ReturnType<typeof parse
 
 // ---- Tests -----------------------------------------------------------------
 
-describe('E11 conformance — include-package fixtures (ipk01-ipk14)', () => {
-
-  // Missing fixtures fail loudly instead of skipping: this suite used to read a
-  // sibling checkout that no clone has, so it skipped silently, CI included.
-  if (!existsSync(FIXTURE_DIR) || !existsSync(PACKAGES_DIR)) {
-    it('fixtures present (run `make testdata`)', () => {
-      expect.fail(`include-package fixtures not found at ${FIXTURE_DIR}; run \`make testdata\``)
-    })
-    return
-  }
-
+// Each fixture's assertion, keyed by fixture ID: ts.hocon has no package
+// registry of its own, so each sets up the in-memory registry it needs.
+const ASSERTIONS: Record<string, readonly [title: string, check: () => void]> = {
   // ipk01: happy path — basic package include
-  it('ipk01-basic: success, merged config', () => {
+  'ipk01-basic': ['success, merged config', () => {
     const registry: Registry = new Map([
       [registryKey('github.com/example/lib', 'reference.conf'),
        readPackage('github.com_example_lib/reference.conf')],
@@ -122,37 +115,26 @@ describe('E11 conformance — include-package fixtures (ipk01-ipk14)', () => {
     expect(config.get('host')).toBe('example.com')
     expect(config.get('port')).toBe(8080)
     expect(config.get('app.name')).toBe('lib')
-  })
-
+  }],
   // ipk02: one-arg form must be rejected at parse time
-  it('ipk02-one-arg-rejected: ParseError on one-arg form', () => {
+  'ipk02-one-arg-rejected': ['ParseError on one-arg form', () => {
     expect(() => parse(fixtureContent('ipk02-one-arg-rejected'), {}))
       .toThrow(ParseError)
-  })
-
-  // ipk03: N/A for ts.hocon (no explicit registry, no collision detection)
-  it.skip('ipk03-collision: N/A for ts.hocon (no explicit registry)', () => {
-    // ts.hocon delegates to require.resolve; host filesystem doesn't detect
-    // two different byte-content registrations for the same (id, file) pair.
-    // Per-impl override: IMPL_OVERRIDE_NA.
-  })
-
+  }],
   // ipk04: registry miss (empty registry) — lookup failure
-  it('ipk04-lookup-miss: PackageLookupError on registry miss', () => {
+  'ipk04-lookup-miss': ['PackageLookupError on registry miss', () => {
     const registry: Registry = new Map()
     expect(() => parseFixture('ipk04-lookup-miss', registry))
       .toThrow(PackageLookupError)
-  })
-
+  }],
   // ipk05: required(package(...)) + miss
-  it('ipk05-required-miss: PackageLookupError on required + miss', () => {
+  'ipk05-required-miss': ['PackageLookupError on required + miss', () => {
     const registry: Registry = new Map()
     expect(() => parseFixture('ipk05-required-miss', registry))
       .toThrow(PackageLookupError)
-  })
-
+  }],
   // ipk06: case-sensitive identifier — "foo/bar" != "Foo/Bar"
-  it('ipk06-byte-exact-id-case: PackageLookupError on case-mismatch identifier', () => {
+  'ipk06-byte-exact-id-case': ['PackageLookupError on case-mismatch identifier', () => {
     // Registry has ("Foo/Bar", "x.conf"); fixture uses ("foo/bar", "x.conf")
     const registry: Registry = new Map([
       [registryKey('Foo/Bar', 'x.conf'),
@@ -160,10 +142,9 @@ describe('E11 conformance — include-package fixtures (ipk01-ipk14)', () => {
     ])
     expect(() => parseFixture('ipk06-byte-exact-id-case', registry))
       .toThrow(PackageLookupError)
-  })
-
+  }],
   // ipk07: case-sensitive file — "reference.conf" != "Reference.conf"
-  it('ipk07-byte-exact-file-case: PackageLookupError on case-mismatch file', () => {
+  'ipk07-byte-exact-file-case': ['PackageLookupError on case-mismatch file', () => {
     // Registry has ("github.com/example/lib", "Reference.conf"); fixture uses lowercase
     const registry: Registry = new Map([
       [registryKey('github.com/example/lib', 'Reference.conf'),
@@ -171,16 +152,72 @@ describe('E11 conformance — include-package fixtures (ipk01-ipk14)', () => {
     ])
     expect(() => parseFixture('ipk07-byte-exact-file-case', registry))
       .toThrow(PackageLookupError)
-  })
-
+  }],
   // ipk08: empty registered content is NOT a lookup failure; contributes {}
-  it('ipk08-empty-content: success, empty include contributes {}', () => {
+  'ipk08-empty-content': ['success, empty include contributes {}', () => {
     const registry: Registry = new Map([
       [registryKey('github.com/example/lib', 'empty.conf'), ''],
     ])
     const config = parseFixture('ipk08-empty-content', registry)
     expect(config.get('app')).toBe('host')
+  }],
+  // ipk09: empty string file argument — ParseError (E11 decision 6)
+  'ipk09-file-empty': ['ParseError on empty file argument', () => {
+    expect(() => parse(fixtureContent('ipk09-file-empty'), {}))
+      .toThrow(ParseError)
+  }],
+  // ipk10: absolute path file argument — ParseError (E11 decision 6)
+  'ipk10-file-absolute': ['ParseError on absolute path file argument', () => {
+    expect(() => parse(fixtureContent('ipk10-file-absolute'), {}))
+      .toThrow(ParseError)
+  }],
+  // ipk11: .. traversal in file argument — ParseError (E11 decision 6)
+  'ipk11-file-traversal': ['ParseError on .. in file argument', () => {
+    expect(() => parse(fixtureContent('ipk11-file-traversal'), {}))
+      .toThrow(ParseError)
+  }],
+  // ipk12: backslash in file argument (after HOCON unescape: literal \) — ParseError (E11 decision 6)
+  'ipk12-file-backslash': ['ParseError on backslash in file argument', () => {
+    // The fixture contains package("foo", "x\\y.conf"); after HOCON unescape → "x\y.conf"
+    // Validation must run on the unescaped string and reject the literal backslash.
+    expect(() => parse(fixtureContent('ipk12-file-backslash'), {}))
+      .toThrow(ParseError)
+  }],
+  // ipk13: self-include cycle
+  'ipk13-cycle-self': ['ResolveError on self-include cycle', () => {
+    const selfContent = readPackage('_cycle/ipk13-self.conf')
+    const registry: Registry = new Map([
+      [registryKey('foo', 'self.conf'), selfContent],
+    ])
+    expect(() => parseFixture('ipk13-cycle-self', registry))
+      .toThrow(ResolveError)
+  }],
+  // ipk14: mutual-include cycle
+  'ipk14-cycle-mutual': ['ResolveError on mutual-include cycle', () => {
+    const registry: Registry = new Map([
+      [registryKey('foo', 'a.conf'), readPackage('_cycle/ipk14-a.conf')],
+      [registryKey('foo', 'b.conf'), readPackage('_cycle/ipk14-b.conf')],
+    ])
+    expect(() => parseFixture('ipk14-cycle-mutual', registry))
+      .toThrow(ResolveError)
+  }],
+}
+
+describe('E11 conformance — include-package fixtures', () => {
+  runFixtureGroup({
+    group: 'include-package',
+    fixtures: listFixtures('include-package'),
+    check: () => [],
+    title: f => `${f.id}: ${ASSERTIONS[f.id]?.[0] ?? 'ts assertion'}`,
+    notRun: {
+      // ts.hocon delegates to require.resolve; there is no explicit registry to
+      // detect two different byte-content registrations for one (id, file) pair.
+      'ipk03-collision': 'N/A for ts.hocon (no explicit registry)',
+    },
+    overrides: Object.fromEntries(Object.entries(ASSERTIONS).map(([id, [, check]]) => [id, check])),
   })
+
+  guardFixtureDir('include-package/_packages', PACKAGES_DIR)
 
   // ipk08 variant: whitespace-only / comment-only registered content also
   // contributes {} — same S3.1 rule as zero-byte (an empty document parses to
@@ -201,51 +238,4 @@ describe('E11 conformance — include-package fixtures (ipk01-ipk14)', () => {
     const config = parseFixture('ipk08-empty-content', registry)
     expect(config.get('app')).toBe('host')
   })
-
-  // ipk09: empty string file argument — ParseError (E11 decision 6)
-  it('ipk09-file-empty: ParseError on empty file argument', () => {
-    expect(() => parse(fixtureContent('ipk09-file-empty'), {}))
-      .toThrow(ParseError)
-  })
-
-  // ipk10: absolute path file argument — ParseError (E11 decision 6)
-  it('ipk10-file-absolute: ParseError on absolute path file argument', () => {
-    expect(() => parse(fixtureContent('ipk10-file-absolute'), {}))
-      .toThrow(ParseError)
-  })
-
-  // ipk11: .. traversal in file argument — ParseError (E11 decision 6)
-  it('ipk11-file-traversal: ParseError on .. in file argument', () => {
-    expect(() => parse(fixtureContent('ipk11-file-traversal'), {}))
-      .toThrow(ParseError)
-  })
-
-  // ipk12: backslash in file argument (after HOCON unescape: literal \) — ParseError (E11 decision 6)
-  it('ipk12-file-backslash: ParseError on backslash in file argument', () => {
-    // The fixture contains package("foo", "x\\y.conf"); after HOCON unescape → "x\y.conf"
-    // Validation must run on the unescaped string and reject the literal backslash.
-    expect(() => parse(fixtureContent('ipk12-file-backslash'), {}))
-      .toThrow(ParseError)
-  })
-
-  // ipk13: self-include cycle
-  it('ipk13-cycle-self: ResolveError on self-include cycle', () => {
-    const selfContent = readPackage('_cycle/ipk13-self.conf')
-    const registry: Registry = new Map([
-      [registryKey('foo', 'self.conf'), selfContent],
-    ])
-    expect(() => parseFixture('ipk13-cycle-self', registry))
-      .toThrow(ResolveError)
-  })
-
-  // ipk14: mutual-include cycle
-  it('ipk14-cycle-mutual: ResolveError on mutual-include cycle', () => {
-    const registry: Registry = new Map([
-      [registryKey('foo', 'a.conf'), readPackage('_cycle/ipk14-a.conf')],
-      [registryKey('foo', 'b.conf'), readPackage('_cycle/ipk14-b.conf')],
-    ])
-    expect(() => parseFixture('ipk14-cycle-mutual', registry))
-      .toThrow(ResolveError)
-  })
-
 })

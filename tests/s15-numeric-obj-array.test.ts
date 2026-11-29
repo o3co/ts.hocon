@@ -12,7 +12,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse } from '../src/index.js'
-import { ConfigError } from '../src/errors.js'
+import { ConfigError, ResolveError } from '../src/errors.js'
+import { listFixtures, runFixtureGroup, sidecarFailures } from './_helpers/fixture-group.js'
 
 const confDir = fileURLToPath(new URL('./lightbend/testdata/hocon/numeric-obj-array', import.meta.url))
 
@@ -25,44 +26,19 @@ function loadFixture(name: string): ReturnType<typeof parse> {
 // Parse-tree conformance (all 16 fixtures must parse without error and produce
 // the correct resolved tree, identical between Lightbend and o3co).
 // ---------------------------------------------------------------------------
+// Every fixture in testdata/hocon/numeric-obj-array/ (tests/_helpers/fixture-group.ts):
+// `-expected.json` → the parse tree matches the JSON; `.error` → parse/resolve
+// throws a ResolveError (S10 concat of a list and an object that is not
+// numeric-keyed). The accessor and concat tests below pin ts-specific reads of
+// named fixtures on top.
 describe('S15 — numeric-obj-array parse-tree conformance', () => {
-  const expectedDir = fileURLToPath(new URL('./lightbend/testdata/expected/numeric-obj-array', import.meta.url))
-
-  const fixtures = [
-    'na01-basic',
-    'na02-lazy-getobject',
-    'na03a-concat-left-list',
-    'na03b-concat-right-list',
-    'na03c-concat-two-objs',
-    'na03d-concat-multi-piece',
-    'na03e-multi-piece-overlap',
-    'na04-empty',
-    'na05-non-int-keys',
-    'na06-gaps',
-    'na07-sort',
-    'na08-leading-zero',
-    'na09-negative',
-    'na10a-plus-sign',
-    'na10b-minus-zero',
-    'na11-overflow',
-    'na12-no-eligible',
-  ]
-
-  for (const name of fixtures) {
-    it(`${name}: parse tree matches expected JSON`, () => {
-      const content = readFileSync(join(confDir, `${name}.conf`), 'utf-8')
-      const config = parse(content)
-      const expectedContent = readFileSync(join(expectedDir, `${name}-expected.json`), 'utf-8')
-      const expected = JSON.parse(expectedContent)
-      expect(config.toObject()).toEqual(expected)
-    })
-  }
+  runFixtureGroup({
+    group: 'numeric-obj-array',
+    fixtures: listFixtures('numeric-obj-array'),
+    check: f => sidecarFailures(f, () => parse(f.text()).toObject(), e => e instanceof ResolveError),
+  })
 })
 
-// ---------------------------------------------------------------------------
-// Accessor-side conversion (na01, na04-na12): getList() must invoke
-// numericObjectToArray and return the o3co canonical result.
-// ---------------------------------------------------------------------------
 describe('S15 — accessor-side conversion (getList)', () => {
   // na01: basic conversion
   it('na01: getList("items") on {"0":"a","1":"b"} returns ["a","b"]', () => {
