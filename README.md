@@ -644,11 +644,26 @@ When parsing untrusted HOCON input, be aware of:
   `.properties` dotted key are limited to 64 segments. One name produces one
   arbitrarily deep chain, so without the cap a single long variable name was
   enough to exhaust the stack. rs.hocon and py.hocon cap the same mapping at 64.
-- **Document nesting depth:** not capped. A document nested past what the
-  engine's stack holds fails as `ParseError` or `ConfigError` — never as a bare
-  `RangeError` — but the depth at which that happens depends on how deep the
-  calling code already is, so validate size before parsing untrusted input (see
-  above) rather than relying on a fixed level.
+- **Document nesting depth:** fixed limits, the same on every host and from
+  every caller (counted objects and lists, the root included; past a limit the
+  reader's typed error, never a `RangeError`):
+
+  | reader | limit | error past it |
+  |---|---|---|
+  | HOCON (`parse`, `parseFile`, …) | 3,000 | `ParseError` "document nested too deeply" |
+  | JSON5 (`parseJson5`) | 3,000 | `ConfigError` |
+  | JSONC (`parseJsonc`) | 3,000 | `ConfigError` |
+  | TOML (`parseTomlConfig`), tables and arrays (headers included) | 200 | `ConfigError` |
+  | YAML (`parseYaml`), an alias counting as deep as its anchor's node | 80 | `ConfigError` |
+
+  The HOCON, JSON5 and JSONC readers walk on an explicit stack, so their limit
+  is the value bound (3,000 levels): **render and parse share the 3,000 limit**,
+  and whatever `renderHocon` writes, `parse` reads back. The TOML and YAML
+  limits are those of the third-party decoders (`smol-toml` and `yaml` recurse
+  once per level), measured with a fifth of the stack left on every OS and
+  Node version CI runs (#252, #253). These are per-format limits each
+  implementation documents; Lightbend reads about 3,300 levels of objects and
+  go.hocon 5,000.
 - **Prototype pollution:** keys named `__proto__`, `constructor` or `prototype`
   are **kept as ordinary keys** — a `.properties` file or environment variable
   may legitimately use them, and dropping them would be silent data loss.

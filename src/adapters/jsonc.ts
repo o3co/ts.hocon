@@ -2,7 +2,7 @@ import { fromMap } from '../value-factory.js'
 import type { Config } from '../config.js'
 import { ConfigError } from '../errors.js'
 import { stripBom } from '../internal/strip-bom.js'
-import { depthError, guardStackDepth } from '../internal/depth.js'
+import { MAX_JSONC_DEPTH, depthError, documentTooDeep } from '../internal/depth.js'
 
 /**
  * Read JSON with comments and trailing commas — the dialect VS Code and
@@ -40,10 +40,14 @@ import { depthError, guardStackDepth } from '../internal/depth.js'
 export function parseJsonc(input: string, originDescription?: string): Config {
   // JSON.parse recurses per level and gives out before anything here does, so
   // the guard has to wrap it rather than only the conversion below.
-  const doc: unknown = guardStackDepth(
-    () => JSON.parse(stripTrailingCommas(stripComments(stripBom(input))), bigIntReviver) as unknown,
-    msg => depthError(`jsonc: ${msg}`),
-  )
+  const text = stripTrailingCommas(stripComments(stripBom(input)))
+  if (nesting(text) > MAX_JSONC_DEPTH) throw depthError(`jsonc: ${documentTooDeep(MAX_JSONC_DEPTH)}`)
+  // JSON.parse checks the syntax and reports every error, with its own
+  // message and position; the value is then built by `decode`, which keeps
+  // integers past 2^53 exact. (A reviver did that before, but JSON.parse
+  // walks a reviver once per level on the engine's stack.)
+  JSON.parse(text)
+  const doc = decode(text)
   if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) {
     throw new ConfigError(
       `jsonc: document root is ${Array.isArray(doc) ? 'an array' : typeof doc}, but a config root must be an object (spec F0.3)`,
@@ -54,11 +58,25 @@ export function parseJsonc(input: string, originDescription?: string): Config {
 }
 
 /**
- * The reviver's third argument, standard since ES2025 and present in Node 22
- * (this package's minimum). `source` is the literal's own source text, which is
- * the only place an integer past 2^53 still exists intact after decoding.
+ * The deepest the objects and arrays of JSON text nest, the root included
+ * (brackets inside strings do not count). Malformed text is left for
+ * `JSON.parse` to report: an unbalanced bracket only changes the count.
  */
-type ParseContext = { source?: string }
+function nesting(text: string): number {
+  let depth = 0
+  let max = 0
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (c === '"') {
+      for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === '\\') i++
+    } else if (c === '{' || c === '[') {
+      if (++depth > max) max = depth
+    } else if (c === '}' || c === ']') {
+      depth--
+    }
+  }
+  return max
+}
 
 /** A JSON number literal is an integer when it has no fraction and no exponent. */
 function isIntegerLiteral(source: string): boolean {
@@ -66,47 +84,72 @@ function isIntegerLiteral(source: string): boolean {
 }
 
 /**
- * Whether this runtime hands the reviver the literal's source text (the
- * JSON.parse source-access proposal). True on Node ≥ 22, this package's
- * minimum; a browser without it exists, and `parse()` is documented as usable
- * in one, so the capability is measured rather than assumed.
+ * The value of JSON text that `JSON.parse` has already accepted, built
+ * iteratively (an explicit stack, each container finished after its
+ * children). It gives what `JSON.parse` gives — the same key order, the last
+ * of duplicate keys at the first one's place, `__proto__` as an own data
+ * property — except that an integer literal a JS `number` cannot hold exactly
+ * is a BigInt of its digits (spec F0.5): `fromMap` keeps them, and refuses
+ * past int64.
  */
-const HAS_SOURCE_TEXT_ACCESS: boolean = (() => {
-  let seen: string | undefined
-  JSON.parse('1', function (_k, v, context?: ParseContext) {
-    seen = context?.source
-    return v as unknown
-  } as (this: unknown, key: string, value: unknown) => unknown)
-  return seen !== undefined
-})()
-
-/**
- * Route an integer literal that a JS `number` cannot hold exactly into a
- * BigInt, so `fromMap` receives its digits rather than a rounded double
- * (spec F0.5: `Number`-only decoding is exactly the forbidden case). Values
- * past int64 are refused there; floats and safe integers pass through
- * untouched.
- *
- * Without source text there is no lossless path, and quietly returning the
- * rounded double would be the very thing F0.5 forbids — a snowflake ID silently
- * off by one. So the document is refused instead, and only when it actually
- * contains such a literal: a config with no oversized integer keeps working on
- * a runtime that lacks the proposal.
- */
-function bigIntReviver(this: unknown, key: string, value: unknown, context?: ParseContext): unknown {
-  if (typeof value !== 'number' || Number.isSafeInteger(value)) return value
-  const source = context?.source
-  if (source === undefined) {
-    if (!Number.isInteger(value)) return value  // a float too large to be safe is still a float
-    throw new ConfigError(
-      `jsonc: the integer at "${key || '<root>'}" needs more precision than a JS number holds, and this runtime ` +
-      `does not expose JSON.parse source text (${HAS_SOURCE_TEXT_ACCESS ? 'unexpected — the capability probe said otherwise' : 'requires Node >= 22 or an engine with JSON.parse source access'}), ` +
-      `so it cannot be read losslessly (spec F0.5)`,
-      key,
-    )
+function decode(text: string): unknown {
+  let i = 0
+  const space = (): void => {
+    while (i < text.length && (text[i] === ' ' || text[i] === '\t' || text[i] === '\n' || text[i] === '\r')) i++
   }
-  if (!isIntegerLiteral(source)) return value
-  return BigInt(source)
+  const string = (): string => {
+    const start = i
+    for (i++; text[i] !== '"'; i++) if (text[i] === '\\') i++
+    i++
+    return JSON.parse(text.slice(start, i)) as string
+  }
+  // An open container: its value, and the key the next member goes under.
+  type Open = { readonly v: Record<string, unknown> | unknown[]; key?: string }
+  const open: Open[] = []
+  let result: unknown
+  const put = (v: unknown): void => {
+    const top = open[open.length - 1]
+    if (top === undefined) result = v
+    else if (Array.isArray(top.v)) top.v.push(v)
+    else Object.defineProperty(top.v, top.key!, { value: v, writable: true, enumerable: true, configurable: true })
+  }
+  for (;;) {
+    space()
+    const top = open[open.length - 1]
+    const c = text[i]
+    if (c === ']' || c === '}') {
+      i++
+      open.pop()
+      put(top!.v)
+    } else if (c === ',') {
+      i++
+      continue
+    } else if (top !== undefined && !Array.isArray(top.v) && top.key === undefined) {
+      top.key = string() // a member's name, then ':'
+      space()
+      i++
+      continue
+    } else if (c === '{' || c === '[') {
+      i++
+      open.push({ v: c === '{' ? {} : [] })
+      continue
+    } else if (c === '"') {
+      put(string())
+    } else if (c === 't' || c === 'f' || c === 'n') {
+      const word = c === 't' ? 'true' : c === 'f' ? 'false' : 'null'
+      i += word.length
+      put(c === 't' ? true : c === 'f' ? false : null)
+    } else {
+      const start = i
+      while (i < text.length && /[-+0-9.eE]/.test(text[i]!)) i++
+      const lit = text.slice(start, i)
+      const n = Number(lit)
+      put(Number.isSafeInteger(n) || !isIntegerLiteral(lit) ? n : BigInt(lit))
+    }
+    if (open.length === 0) return result
+    const cur = open[open.length - 1]!
+    if (!Array.isArray(cur.v)) cur.key = undefined // the member is in; the next one names itself
+  }
 }
 
 /**

@@ -1,25 +1,61 @@
 import { DECIMAL_NUMBER_RE } from '../../coerce.js'
 import { ParseError } from '../../errors.js'
+import { MAX_VALUE_DEPTH, PARSE_DEPTH_MESSAGE } from '../depth.js'
 import type { ScalarValueType } from '../../value.js'
 import type { Token, TokenKind } from '../lexer/token.js'
 import type { AstNode, AstField, IncludeQualifier, Pos } from './ast.js'
+
+/**
+ * A parse step that needs a nested value yields that value's own step and
+ * receives its result: {@link run} keeps the open steps on an explicit stack,
+ * so a document nested n levels deep does not nest n calls on the engine's
+ * stack (the depth is bounded by the count in {@link Parser.enter} instead).
+ */
+type Step = Generator<Step, AstNode, AstNode>
+
+function run(root: Step): AstNode {
+  const open: Step[] = [root]
+  let input: AstNode | undefined
+  for (;;) {
+    const step = open[open.length - 1]!.next(input as AstNode)
+    if (step.done) {
+      open.pop()
+      if (open.length === 0) return step.value
+      input = step.value
+    } else {
+      open.push(step.value)
+      input = undefined
+    }
+  }
+}
 
 const EOF_TOKEN: Token = { kind: 'eof', value: '', line: 0, col: 0, isQuoted: false, precedingSpace: false, precedingWhitespace: '', subst: undefined }
 
 class Parser {
   private pos = 0
+  /**
+   * Objects and lists open around the current token, the root included
+   * (MAX_VALUE_DEPTH). After an error a Parser is discarded (the steps still
+   * open are never resumed), so the count is not unwound.
+   */
+  private depth = 0
 
   constructor(private tokens: Token[]) {}
 
   parse(): AstNode {
+    return run(this.parseRoot())
+  }
+
+  private *parseRoot(): Step {
     this.skip('newline')
     const t = this.peek()
+    this.enter(t) // the root, braced or not, or a root list
     if (t.kind === 'lbrace') {
       // Braced root: parse first braced object, then continue parsing
       // any trailing content as additional root fields to merge (per HOCON spec,
       // root is always an object and content after } is still part of the root).
       this.advance()
-      const first = this.parseObject(true)
+      const first = yield this.parseObject(true)
       const allFields = first.kind === 'object' ? [...first.fields] : []
 
       // Merge any additional braced objects or unbraced key-value content
@@ -28,11 +64,11 @@ class Parser {
         if (this.peek().kind === 'eof') break
         if (this.peek().kind === 'lbrace') {
           this.advance()
-          const extra = this.parseObject(true)
+          const extra = yield this.parseObject(true)
           if (extra.kind === 'object') allFields.push(...extra.fields)
         } else {
           // Remaining tokens are unbraced root content (key-value pairs, includes)
-          const rest = this.parseObject(false)
+          const rest = yield this.parseObject(false)
           if (rest.kind === 'object') allFields.push(...rest.fields)
           break
         }
@@ -55,7 +91,7 @@ class Parser {
       // Lightbend's Parseable.forceParsedToObject (WrongType, not a syntax
       // error). Malformed arrays and trailing content remain syntax errors.
       this.advance()
-      const arr = this.parseArray()
+      const arr = yield this.parseArray()
       this.skip('newline')
       const remaining = this.peek()
       if (remaining.kind !== 'eof') {
@@ -69,13 +105,18 @@ class Parser {
     // S3.4 (HOCON.md L138): an unbraced root ends at EOF. parseObject(false)
     // stops at a stray `}` (it has no opening brace to match), so any token
     // left over here is unbalanced trailing content, not root content.
-    const root = this.parseObject(false)
+    const root = yield this.parseObject(false)
     this.skip('newline')
     const remaining = this.peek()
     if (remaining.kind !== 'eof') {
       throw new ParseError(`Unexpected token '${remaining.value}' after root content`, remaining.line, remaining.col)
     }
     return root
+  }
+
+  /** One more level open at `t`: past MAX_VALUE_DEPTH a ParseError there. */
+  private enter(t: Token): void {
+    if (++this.depth > MAX_VALUE_DEPTH) throw new ParseError(PARSE_DEPTH_MESSAGE, t.line, t.col)
   }
 
   private peek(offset = 0): Token { return this.tokens[this.pos + offset] ?? EOF_TOKEN }
@@ -93,7 +134,7 @@ class Parser {
     return { line: t.line, col: t.col }
   }
 
-  private parseObject(expectClosingBrace: boolean): AstNode {
+  private *parseObject(expectClosingBrace: boolean): Step {
     const p = this.currentPos()
     const fields: AstField[] = []
 
@@ -154,7 +195,7 @@ class Parser {
       }
 
       this.skip('newline')
-      const value = this.parseValue()
+      const value = yield this.parseValue()
       fields.push({ key, value, append, pos: keyPos })
 
       // trailing separator
@@ -553,7 +594,7 @@ class Parser {
     return { qualifier: { kind: 'package', identifier }, path: filePath }
   }
 
-  private parseValue(): AstNode {
+  private *parseValue(): Step {
     const p = this.currentPos()
     const parts: AstNode[] = []
 
@@ -567,11 +608,15 @@ class Parser {
 
       let node: AstNode
       if (t.kind === 'lbrace') {
+        this.enter(t)
         this.advance()
-        node = this.parseObject(true)
+        node = yield this.parseObject(true)
+        this.depth--
       } else if (t.kind === 'lbracket') {
+        this.enter(t)
         this.advance()
-        node = this.parseArray()
+        node = yield this.parseArray()
+        this.depth--
       } else if (t.kind === 'subst') {
         this.advance()
         if (!t.subst) {
@@ -613,14 +658,14 @@ class Parser {
     return { kind: 'concat', nodes: parts, pos: p }
   }
 
-  private parseArray(): AstNode {
+  private *parseArray(): Step {
     const p = this.currentPos()
     const items: AstNode[] = []
 
     while (true) {
       this.skip('newline')
       if (this.peek().kind === 'rbracket' || this.peek().kind === 'eof') break
-      items.push(this.parseValue())
+      items.push(yield this.parseValue())
       this.skip('newline')
       if (this.peek().kind === 'comma') this.advance()
       this.skip('newline')

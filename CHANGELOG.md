@@ -186,6 +186,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   recurses (`z.lazy`) still recurses per level, as zod's own `parse` does.
   `withFallback` and `resolveWith` on a resolved Config no longer copy a path
   for every field: a deep chain cost memory quadratic in its depth there.
+- **Document nesting has a fixed limit per reader, the same on every host.**
+  The HOCON parser walks on an explicit stack, and its limit is the value
+  bound: a document nests at most **3,000 levels** of objects and lists, root
+  included, and past that `parse` fails with a `ParseError` ("document nested
+  too deeply: more than 3000 levels of objects and lists") at the token that
+  went one level too deep. Before, the limit was wherever the engine's stack
+  ran out: about 1,100–1,300 levels from a top-level caller on the default
+  stack, and much less from a deep caller (about 350 with a fifth of the stack
+  left). Render and parse now share the 3,000 limit, so whatever `renderHocon`
+  writes, `parse` reads back. The format adapters: JSON5 and JSONC read 3,000
+  levels too (the JSON5 parser is iterative; JSONC values are now built by an
+  iterative decoder after `JSON.parse` checks the syntax, with the same
+  errors, and an integer past 2^53 is read exactly on any runtime, where one
+  without `JSON.parse` source text refused it); TOML reads 200 levels of
+  tables and arrays, headers included (smol-toml recurses per level, #252) and YAML 80
+  levels, an alias counting as deep as its anchor's node (the `yaml` library
+  composes recursively, #253), each a `ConfigError` past its limit, measured
+  with a fifth of the stack left on every OS and Node version CI runs.
+  Below its limit every reader gives the same results and the same errors as
+  before; above it the depth error comes first (a JSONC document both too
+  deep and malformed reports the depth). A YAML alias inside its own anchor's
+  node still ends in the value bound's "or contains a cycle" error.
 - **The resolved value holds at most 5,000,000 objects and lists** (ts#250),
   counted once per place as the result is converted to public values. Past
   that the resolve fails with a `ResolveError` ("resolved value too large:
