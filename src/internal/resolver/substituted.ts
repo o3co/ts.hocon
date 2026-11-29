@@ -13,7 +13,7 @@
  * (§10.2).
  */
 
-import { Obj, type Path, Slot, Subst, carriesStack } from './values.js'
+import { Obj, type Path, Slot, Subst, carriesStack, enterLazy, lazyRead, leaveLazy } from './values.js'
 
 /**
  * `base` as the substitution `subst` returns it, at `path`.
@@ -44,7 +44,13 @@ export class Substituted extends Obj {
   override getField(k: string): Slot | undefined {
     if (this._fields !== undefined) return this._fields.get(k)
     if (this.cache.has(k)) return this.cache.get(k)
-    let f = this.base.getField(k)
+    let f: Slot | undefined
+    enterLazy()
+    try {
+      f = this.base.getField(k)
+    } finally {
+      leaveLazy()
+    }
     if (f !== undefined) {
       const top = f.stack[0]!
       if (f.stack.length === 1 && top instanceof Obj) {
@@ -72,22 +78,22 @@ export class Substituted extends Obj {
   override get fields(): Map<string, Slot> {
     if (this._fields === undefined) {
       const fields = new Map<string, Slot>()
-      for (const k of this.base.fieldKeys()) fields.set(k, this.getField(k)!)
+      for (const k of lazyRead(() => this.base.fieldKeys())) fields.set(k, this.getField(k)!)
       this._fields = fields
     }
     return this._fields
   }
 
   override fieldKeys(): readonly string[] {
-    return this.base.fieldKeys() // the rewrite keeps every key, in order
+    return lazyRead(() => this.base.fieldKeys()) // the rewrite keeps every key, in order
   }
 
   override nkeys(): number {
-    return this.base.nkeys()
+    return lazyRead(() => this.base.nkeys())
   }
 
   override isResolved(): boolean {
-    if (this._res === undefined) this._res = this.base.isResolved()
+    if (this._res === undefined) this._res = lazyRead(() => this.base.isResolved())
     return this._res
   }
 

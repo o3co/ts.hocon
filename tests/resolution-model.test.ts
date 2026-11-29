@@ -21,7 +21,7 @@ import { tokenize } from '../src/internal/lexer/lexer.js'
 import { parseTokens } from '../src/internal/parser/parser.js'
 import { buildTree } from '../src/internal/resolver/resolver.js'
 import { SubstitutionResolver } from '../src/internal/resolver/substitution-resolver.js'
-import { Obj } from '../src/internal/resolver/values.js'
+import { MAX_LAZY_NESTING, Obj } from '../src/internal/resolver/values.js'
 
 const ERR = 'ERR'
 
@@ -300,12 +300,14 @@ describe('allowUnresolved (§8.2)', () => {
 // §10.2 item 9: a chain of aliases each written twice kept both copies at
 // every level: 2^n entries, in strict mode too (a raw list that holds a
 // substitution does not ignore fallbacks, so nothing cut it).
+/** `n` levels of aliases each written twice, read first through `${?o.x.y}` (§10.2 item 9 probes). */
+const chain = (n: number, base: string, top: string) => {
+  let src = `z = \${?o.x.y}\n${base}\nr = 5\n`
+  for (let i = 1; i <= n; i++) src += `t${i} = \${t${i - 1}}\nt${i} = \${t${i - 1}}\n`
+  return src + top.replace('N', String(n)) + '\n'
+}
+
 describe('§10.2 item 9: no value is folded under itself', () => {
-  const chain = (n: number, base: string, top: string) => {
-    let src = `z = \${?o.x.y}\n${base}\nr = 5\n`
-    for (let i = 1; i <= n; i++) src += `t${i} = \${t${i - 1}}\nt${i} = \${t${i - 1}}\n`
-    return src + top.replace('N', String(n)) + '\n'
-  }
   it('list_alias_chain: twice-written aliases of a raw list (n = 100)', () => {
     expect(parse(chain(100, 't0 = [${r}]', 'o = {x = ${tN}}'), { env: {} }).toObject()).toMatchObject({ o: { x: [5] } })
   })
@@ -314,11 +316,61 @@ describe('§10.2 item 9: no value is folded under itself', () => {
     expect(out.o).toEqual({ x: [5] })
     expect('z' in out).toBe(false)
   })
+
 })
 
-// §10.2 item 10: a deep path is looked up once per level. §3.4's restricted
-// slot records its value for the rest of the path, which find asks next;
-// without it every step of `${a.k.….k}` re-walks every level below it.
+describe('stack depth: deep chains do not overflow the engine stack', () => {
+  // The resolver's recursion runs on an explicit stack of tasks, so chains
+  // thousands of levels deep resolve on the engine's default stack instead
+  // of overflowing it. Reads nested through lazy objects (a field read
+  // through a chain of overlays and §5.5 wrappers) are bounded by
+  // MAX_LAZY_NESTING with a ResolveError.
+  const DEEP = 3000
+  it(`list_alias_chain at n = ${DEEP} does not overflow the stack`, { timeout: 120_000 }, () => {
+    expect(parse(chain(DEEP, 't0 = [${r}]', 'o = {x = ${tN}}'), { env: {} }).toObject()).toEqual({
+      r: 5,
+      t0: [5],
+      ...Object.fromEntries(Array.from({ length: DEEP }, (_, i) => [`t${i + 1}`, [5]])),
+      o: { x: [5] },
+    })
+  })
+  it(`obj_alias_chain at n = ${DEEP} does not overflow the stack`, { timeout: 120_000 }, () => {
+    const out = parse(chain(DEEP, 't0 = {x = [${r}]}', 'o = ${tN}'), { env: {} }).toObject() as Record<string, unknown>
+    expect(out.o).toEqual({ x: [5] })
+    expect(out[`t${DEEP}`]).toEqual({ x: [5] })
+    expect('z' in out).toBe(false)
+  })
+  it(`chain_override_rev (a chain of overrides written top-down) at n = ${DEEP} does not overflow the stack`, { timeout: 120_000 }, () => {
+    let src = ''
+    for (let i = DEEP - 1; i > 0; i--) src += `b${i} = \${b${i - 1}} { x = ${i} }\n`
+    const out = parse(`${src}b0 = {x = 0}\n`, { env: {} }).toObject() as Record<string, unknown>
+    expect(out[`b${DEEP - 1}`]).toEqual({ x: DEEP - 1 })
+  })
+  // `b_i = ${b_(i-1)} {}` written top-down: reading b_N.x descends through
+  // every level's overlay and wrapper (2 nested reads per level).
+  const emptyChain = (n: number) => {
+    let src = ''
+    for (let i = n - 1; i > 0; i--) src += `b${i} = \${b${i - 1}} {}\n`
+    return `${src}b0 = {x = 0}\n`
+  }
+  it('a field read through a chain of lazy objects within the bound resolves', () => {
+    const n = Math.floor(MAX_LAZY_NESTING / 2) - 10
+    expect((parse(emptyChain(n), { env: {} }).toObject() as Record<string, unknown>)[`b${n - 1}`]).toEqual({ x: 0 })
+  })
+  for (const n of [MAX_LAZY_NESTING, 10_000]) {
+    it(`a field read through a chain of lazy objects past the bound is a ResolveError, not a stack overflow (n = ${n})`, { timeout: 120_000 }, () => {
+      let err: unknown
+      try {
+        parse(emptyChain(n), { env: {} }).toObject()
+      } catch (e) {
+        err = e
+      }
+      expect(err).toBeInstanceOf(ResolveError)
+      expect((err as Error).message).toMatch(/resolution nested too deeply: more than 3000 levels/)
+    })
+  }
+})
+
 describe('§10.2 item 10: a deep path is looked up once per level', () => {
   it('one reader of an n-level path walks O(n) objects', () => {
     const n = 200

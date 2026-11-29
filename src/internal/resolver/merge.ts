@@ -26,10 +26,14 @@ import {
   type Stack,
   Subst,
   Unresolved,
+  UnresolvedKeys,
   type Val,
   carriesStack,
   fieldResolved,
+  enterLazy,
   isResolved,
+  lazyRead,
+  leaveLazy,
   stackIgnoresFallbacks,
 } from './values.js'
 
@@ -198,7 +202,15 @@ export class Overlay extends Obj {
   }
 
   override get flag(): boolean {
-    return this.setFlag === undefined ? this.layers[this.layers.length - 1]!.flag : this.setFlag
+    if (this.setFlag !== undefined) return this.setFlag
+    const bottom = this.layers[this.layers.length - 1]!
+    if (bottom.constructor === Obj) return bottom.flag
+    enterLazy()
+    try {
+      return bottom.flag
+    } finally {
+      leaveLazy()
+    }
   }
 
   private reset(): void {
@@ -209,6 +221,7 @@ export class Overlay extends Obj {
     this._carrying = undefined
     this._keys = undefined
     this._prefix = undefined
+    this._unresolved = undefined
   }
 
   /** Add a bottom layer. Only while the walk that made this overlay still owns it (§3.2 W5: one overlay per walk). */
@@ -230,7 +243,16 @@ export class Overlay extends Obj {
     let st: Stack = []
     let owned = false
     for (const layer of this.layers) {
-      const f = layer.getField(k)
+      let f: Slot | undefined
+      if (layer.constructor === Obj) f = layer.getField(k)
+      else {
+        enterLazy()
+        try {
+          f = layer.getField(k)
+        } finally {
+          leaveLazy()
+        }
+      }
       if (f === undefined) continue
       if (first === undefined) {
         first = f
@@ -301,7 +323,7 @@ export class Overlay extends Obj {
       if (done.has(o)) continue
       done.add(o)
       if (!(o instanceof Overlay)) {
-        add(o.constructor === Obj ? o.fields.keys() : o.fieldKeys())
+        add(o.constructor === Obj ? o.fields.keys() : lazyRead(() => o.fieldKeys()))
       } else if (o !== this && (o._keys !== undefined || o._prefix !== undefined)) {
         add(o.fieldKeys())
       } else {
@@ -334,11 +356,17 @@ export class Overlay extends Obj {
    * and a layer met twice (an object merged with itself) is looked at once, so
    * a nested overlay is never walked twice.
    */
-  override *unresolvedKeys(): Generator<string> {
+  private _unresolved: UnresolvedKeys | undefined
+
+  override unresolvedKeys(): Generator<string> {
+    return (this._unresolved ??= new UnresolvedKeys(this.findUnresolved())).keys()
+  }
+
+  private *findUnresolved(): Generator<string> {
     const seen = new Set<string>()
     const met = new Set<Obj>()
     for (const layer of this.layers) {
-      if (met.has(layer) || layer.isResolved()) continue
+      if (met.has(layer) || lazyRead(() => layer.isResolved())) continue
       met.add(layer)
       for (const k of layer.unresolvedKeys()) {
         if (seen.has(k)) continue
@@ -351,7 +379,7 @@ export class Overlay extends Obj {
 
   override isResolved(): boolean {
     if (this._res === undefined) {
-      this._res = this.layers.every((l) => l.isResolved()) || this.unresolvedKeys().next().done === true
+      this._res = this.layers.every((l) => lazyRead(() => l.isResolved())) || this.unresolvedKeys().next().done === true
     }
     return this._res
   }
@@ -372,9 +400,9 @@ export class Overlay extends Obj {
   override carryingKeys(): readonly string[] {
     if (this._carrying === undefined) {
       let widest = this.layers[0]!
-      let most = widest.nkeys()
+      let most = lazyRead(() => widest.nkeys())
       for (let i = 1; i < this.layers.length; i++) {
-        const n = this.layers[i]!.nkeys()
+        const n = lazyRead(() => this.layers[i]!.nkeys())
         if (n > most) {
           widest = this.layers[i]!
           most = n
@@ -383,7 +411,7 @@ export class Overlay extends Obj {
       const seen = new Set<string>()
       const out: string[] = []
       for (const layer of this.layers) {
-        for (const k of layer === widest ? layer.carryingKeys() : layer.fieldKeys()) {
+        for (const k of lazyRead(() => (layer === widest ? layer.carryingKeys() : layer.fieldKeys()))) {
           if (seen.has(k)) continue
           seen.add(k)
           if (carriesStack(this.getField(k)!.stack)) out.push(k)

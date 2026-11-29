@@ -27,6 +27,7 @@
  * use.
  */
 
+import { ResolveError } from '../../errors.js'
 import type { ScalarValueType } from '../../value.js'
 
 export type Path = readonly string[]
@@ -35,6 +36,105 @@ let nextId = 0
 /** A fresh identity for a value, a slot or a substitute. */
 export function newId(): number {
   return ++nextId
+}
+
+/**
+ * The most reads that may be nested through lazy objects (see
+ * {@link lazyRead}). Node's default stack holds about 4,000 of the deepest
+ * kind (a field read through a chain of overlays and §5.5 wrappers), so this
+ * leaves room for the caller's own frames. A chain of N `a = ${a} {…}`
+ * assignments nests about 3N reads, a chain of N aliases of an object that
+ * each add nothing 2N.
+ */
+export const MAX_LAZY_NESTING = 3000
+
+let lazyNesting = 0
+
+/**
+ * `read()`, one level deeper through lazy objects (§10.2: an overlay, a
+ * patch, a §5.5 wrapper). A lazy object answers a field, "resolved",
+ * "carries" or its keys by asking the objects it wraps, so a chain of them
+ * (an alias of an alias of …, each resolving to a wrapper of the last) is
+ * read by nested calls as deep as the chain. Every such read goes through
+ * here, and more than {@link MAX_LAZY_NESTING} nested ones fail the resolve
+ * with a {@link ResolveError}, which nothing catches, instead of exhausting
+ * the engine's stack. (The resolver's own recursion runs on an explicit stack
+ * of tasks and has no such bound.)
+ */
+export function lazyRead<T>(read: () => T): T {
+  enterLazy()
+  try {
+    return read()
+  } finally {
+    lazyNesting--
+  }
+}
+
+/** Enter one level of {@link lazyRead} (the hot reads, without a closure). Pair with {@link leaveLazy}. */
+export function enterLazy(): void {
+  if (lazyNesting >= MAX_LAZY_NESTING) {
+    throw new ResolveError(
+      `resolution nested too deeply: more than ${MAX_LAZY_NESTING} levels of merged or substituted objects ` +
+        '(shorten the chain of substitutions)',
+      '',
+      0,
+      0,
+    )
+  }
+  lazyNesting++
+}
+
+/** Leave a level entered with {@link enterLazy}. */
+export function leaveLazy(): void {
+  lazyNesting--
+}
+
+/**
+ * A lazy object's unresolved keys (§10.2 item 5), produced on demand by
+ * `source` and kept: a key once found is never looked for again, so asking a
+ * chain of lazy objects whether each is resolved, as the resolver does for
+ * every restricted result, does not walk the chain again at every level.
+ * Each key taken from `source` is one level deeper through lazy objects
+ * ({@link lazyRead}).
+ */
+export class UnresolvedKeys {
+  private readonly found: string[] = []
+  private source: Iterator<string> | undefined
+  private failed: { readonly error: unknown } | undefined
+
+  constructor(source: Iterator<string>) {
+    this.source = source
+  }
+
+  *keys(): Generator<string> {
+    for (let i = 0; ; i++) {
+      if (i < this.found.length) {
+        yield this.found[i]!
+        continue
+      }
+      if (this.failed !== undefined) throw this.failed.error // the source is spent: never answer from it
+      const src = this.source
+      if (src === undefined) return
+      let step: IteratorResult<string>
+      enterLazy()
+      try {
+        step = src.next()
+      } catch (error) {
+        this.failed = { error }
+        throw error
+      } finally {
+        leaveLazy()
+      }
+      if (step.done === true) {
+        this.source = undefined
+        return
+      }
+      // Kept in the order found; yielded from `found` on the next turn (an
+      // iteration that ran while this one waited may have kept keys first).
+      this.found.push(step.value)
+      i--
+    }
+  }
 }
 
 /**
@@ -260,7 +360,7 @@ export class Patch extends Obj {
 
   override get fields(): Map<string, Slot> {
     if (this._fields === undefined) {
-      const out = new Map(this.base.fields)
+      const out = new Map(lazyRead(() => this.base.fields))
       if (this.field === undefined) out.delete(this.key)
       else out.set(this.key, this.field)
       this._fields = out
@@ -269,10 +369,22 @@ export class Patch extends Obj {
   }
 
   override getField(k: string): Slot | undefined {
-    return k === this.key ? this.field : this.base.getField(k)
+    if (k === this.key) return this.field
+    enterLazy()
+    try {
+      return this.base.getField(k)
+    } finally {
+      leaveLazy()
+    }
   }
 
-  override *unresolvedKeys(): Generator<string> {
+  private _unresolved: UnresolvedKeys | undefined
+
+  override unresolvedKeys(): Generator<string> {
+    return (this._unresolved ??= new UnresolvedKeys(this.findUnresolved())).keys()
+  }
+
+  private *findUnresolved(): Generator<string> {
     // §10.2 item 5: only the replaced key can differ from the base, so no
     // field map is built.
     for (const k of this.base.unresolvedKeys()) if (k !== this.key) yield k
@@ -293,18 +405,24 @@ export class Patch extends Obj {
   override fieldKeys(): readonly string[] {
     if (this._keys === undefined) {
       const removed = this.field === undefined
-      this._keys = this.base.fieldKeys().filter((k) => k !== this.key || !removed)
+      this._keys = lazyRead(() => this.base.fieldKeys()).filter((k) => k !== this.key || !removed)
     }
     return this._keys
   }
 
+  private _nkeys: number | undefined
+
   override nkeys(): number {
-    return this.base.nkeys() - (this.field === undefined && this.base.getField(this.key) !== undefined ? 1 : 0)
+    if (this._nkeys === undefined) {
+      const removed = this.field === undefined && lazyRead(() => this.base.getField(this.key)) !== undefined
+      this._nkeys = lazyRead(() => this.base.nkeys()) - (removed ? 1 : 0)
+    }
+    return this._nkeys
   }
 
   override carryingKeys(): readonly string[] {
     if (this._carrying === undefined) {
-      const out = this.base.carryingKeys().filter((k) => k !== this.key)
+      const out = lazyRead(() => this.base.carryingKeys()).filter((k) => k !== this.key)
       if (this.field !== undefined && carriesStack(this.field.stack)) out.push(this.key)
       this._carrying = out
     }

@@ -15,7 +15,7 @@ import { Overlay, fallback } from '../src/internal/resolver/merge.js'
 import { buildTree } from '../src/internal/resolver/resolver.js'
 import { Substituted } from '../src/internal/resolver/substituted.js'
 import { SubstitutionResolver } from '../src/internal/resolver/substitution-resolver.js'
-import { Obj, Patch, Scalar, Slot, Subst, type Val } from '../src/internal/resolver/values.js'
+import { Obj, Patch, Scalar, Slot, Subst, UnresolvedKeys, type Val } from '../src/internal/resolver/values.js'
 
 const D = '$'
 const load = (src: string): unknown => parse(src, { env: {} }).toObject()
@@ -203,6 +203,30 @@ describe('§10.2 lazy objects', () => {
     // A nested overlay whose keys are known is not walked again.
     const again = new Overlay([obj({ d: [scalar('1')] }), inner, inner])
     expect(again.fieldKeys()).toEqual(['a', 'b', 'd'])
+  })
+  it('unresolved keys are found once and replayed; a failed source keeps failing', () => {
+    let pulls = 0
+    const keys = new UnresolvedKeys(
+      (function* () {
+        for (const k of ['a', 'b']) {
+          pulls++
+          yield k
+        }
+      })(),
+    )
+    expect(keys.keys().next().value).toBe('a')
+    expect([...keys.keys()]).toEqual(['a', 'b'])
+    expect([...keys.keys()]).toEqual(['a', 'b'])
+    expect(pulls).toBe(2)
+    const boom = new Error('boom')
+    const failing = new UnresolvedKeys(
+      (function* (): Generator<string> {
+        yield 'a'
+        throw boom
+      })(),
+    )
+    expect(() => [...failing.keys()]).toThrow(boom)
+    expect(() => [...failing.keys()]).toThrow(boom)
   })
   it('an unflagged object over a scalar is flagged once resolved (F6)', () => {
     const merged = fallback([obj({ x: [scalar('1')] })], [scalar('5')], true)

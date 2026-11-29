@@ -60,6 +60,57 @@ class ReEntry {
   ) {}
 }
 
+/**
+ * A step of the resolver that may need another: it yields the sub-task and is
+ * resumed with the sub-task's result (or has its error thrown into it).
+ * The resolver's recursion (a substitution's lookup resolves the slots on its
+ * path, whose entries hold substitutions, …) runs through {@link run} instead
+ * of the call stack, so a chain of substitutions as deep as the document
+ * allows (aliases of aliases, a chain of overrides written top-down) never
+ * exhausts the engine's stack. The sub-task's result type is not known to the
+ * yield expression, so it is `any`: each call site names the type its callee
+ * returns.
+ */
+type Task<T> = Generator<Task<unknown>, T, any>
+
+/**
+ * Run `task` to completion with an explicit stack of suspended tasks: one
+ * engine frame per step, however deep the tasks nest. An error a task throws
+ * is thrown into the task that started it, at its `yield`, so `try` /
+ * `catch` / `finally` behave as for a call.
+ */
+function run<T>(task: Task<T>): T {
+  const stack: Task<unknown>[] = [task]
+  let input: unknown
+  let thrown = false
+  let error: unknown
+  for (;;) {
+    const top = stack[stack.length - 1]!
+    let step: IteratorResult<Task<unknown>, unknown>
+    try {
+      step = thrown ? top.throw(error) : top.next(input)
+    } catch (e) {
+      stack.pop()
+      if (stack.length === 0) throw e
+      thrown = true
+      error = e
+      continue
+    }
+    thrown = false
+    if (step.done) {
+      stack.pop()
+      if (stack.length === 0) return step.value as T
+      input = step.value
+    } else {
+      stack.push(step.value)
+      input = undefined
+    }
+  }
+}
+
+/** What `find` gives: the leaf slot, and whether the walk reached EMPTY (§4.4). */
+type Found = { slot: Slot | undefined; reachedEmpty: boolean }
+
 // Identities of stacks (plain arrays) for memo keys.
 const stackIds = new WeakMap<Stack, number>()
 let nextStackId = 0
@@ -106,7 +157,7 @@ export class SubstitutionResolver {
 
   /** §3.1: the root object, resolved in the root view. */
   resolve(): Obj {
-    return this.resolveObj(this.root, ROOT_VIEW, undefined)
+    return run(this.resolveObj(this.root, ROOT_VIEW, undefined))
   }
 
   // ---------------------------------------------------------- §3.2 stacks
@@ -120,7 +171,7 @@ export class SubstitutionResolver {
    * §3.2 `valueOf(slot, view, restrict)`, with the stack memo of §5.3. The
    * caller has checked that the slot is not EMPTY in the view.
    */
-  private valueOf(slot: Slot, view: View, restrict: Restriction | undefined): Result {
+  private *valueOf(slot: Slot, view: View, restrict: Restriction | undefined): Task<Result> {
     let st = this.stackOf(slot, view) as Stack
     const below = view.below(slot.path)
     const base = `${slot.id}|${stackId(st)}|${below}|`
@@ -161,13 +212,13 @@ export class SubstitutionResolver {
         // (a merged leaf by its path and entries, §3.5). A single entry makes
         // no view.
         const inner = st.length > 1 ? view.with(slot, this.substitutes.get(st, i + 1)) : view
-        r = e instanceof Subst ? this.resolveSubst(e, inner, restrict) : this.resolveConcat(e, inner)
+        r = e instanceof Subst ? yield this.resolveSubst(e, inner, restrict) : yield this.resolveConcat(e, inner)
       } else if (merged !== undefined && shadowed(merged, e)) {
         continue // W2 shadow skip
       } else if (e instanceof Obj) {
-        r = this.resolveObj(e, view, restrict) // W4 forward
+        r = yield this.resolveObj(e, view, restrict) // W4 forward
       } else {
-        r = this.resolveValue(e, view, restrict)
+        r = e instanceof Scalar ? e : yield this.resolveValue(e, view, restrict)
       }
       if (r instanceof Missing) continue // W5: a missing entry contributes nothing
       let rs = entries(r)
@@ -232,34 +283,34 @@ export class SubstitutionResolver {
 
   // ---------------------------------------------------------- §3.4 / §3.6 values
 
-  private resolveValue(v: Val, view: View, restrict: Restriction | undefined): Result {
+  private *resolveValue(v: Val, view: View, restrict: Restriction | undefined): Task<Result> {
     if (v instanceof Scalar) return v
     if (v instanceof Lst) {
       if (restrict !== undefined) return v // §3.4: a list is returned unchanged
       const items: Val[] = []
       for (const item of v.items) {
-        const r = this.resolveValue(item, view, undefined)
+        const r: Result = item instanceof Scalar ? item : yield this.resolveValue(item, view, undefined)
         if (!(r instanceof Missing)) items.push(r) // §7.3: a missing item is dropped
       }
       return new Lst(items)
     }
-    if (v instanceof Obj) return this.resolveObj(v, view, restrict)
-    if (v instanceof Subst) return this.resolveSubst(v, view, restrict)
-    if (v instanceof Concat) return this.resolveConcat(v, view)
+    if (v instanceof Obj) return yield this.resolveObj(v, view, restrict)
+    if (v instanceof Subst) return yield this.resolveSubst(v, view, restrict)
+    if (v instanceof Concat) return yield this.resolveConcat(v, view)
     // allowUnresolved: a memoized object can hold one as a leaf; reading it
     // again leaves it unresolved.
     if (v instanceof Unresolved) return v
     throw new ResolveError(`internal: cannot resolve ${v.constructor.name}`, '', 0, 0)
   }
 
-  private resolveObj(o: Obj, view: View, restrict: Restriction | undefined): Obj {
+  private *resolveObj(o: Obj, view: View, restrict: Restriction | undefined): Task<Obj> {
     if (restrict === undefined) {
       // §3.6: every key in order; an EMPTY slot is absent (§4.3), a missing
       // value is omitted.
       const out = new Map<string, Slot>()
       for (const [k, s] of o.fields) {
         if (this.stackOf(s, view) instanceof Empty) continue
-        const r = this.valueOf(s, view, undefined)
+        const r: Result = yield this.valueOf(s, view, undefined)
         if (!(r instanceof Missing)) out.set(k, new Slot(k, entries(r), s.path))
       }
       return new Obj(out, o.flag)
@@ -280,7 +331,7 @@ export class SubstitutionResolver {
       if (st === child.stack) return o
       return new Patch(o, k, new Slot(k, st, child.path, child.synth, child.origin))
     }
-    const r = this.valueOf(child, view, rest)
+    const r: Result = yield this.valueOf(child, view, rest)
     if (r instanceof Missing) return new Patch(o, k, undefined)
     const slot = new Slot(k, entries(r), child.path, true)
     // §10.2 item 10: this slot already holds the value restricted to `rest`,
@@ -297,18 +348,23 @@ export class SubstitutionResolver {
    * §1.3 with the concatenation memo of §5.2. Pieces resolve unrestricted,
    * even under a restriction (§3.4).
    */
-  private resolveConcat(c: Concat, view: View): Result {
+  private *resolveConcat(c: Concat, view: View): Task<Result> {
     const key = `${c.id}|${view.below(c.fpath, true)}`
     const hit = this.memo.concat(key)
     if (hit !== undefined) return hit
     const resolved: Val[] = []
     for (const p of c.pieces) {
-      const r = p instanceof Subst ? this.resolveSubst(p, view, undefined) : this.resolveValue(p, view, undefined)
+      const r: Result =
+        p instanceof Subst
+          ? yield this.resolveSubst(p, view, undefined)
+          : p instanceof Scalar
+            ? p
+            : yield this.resolveValue(p, view, undefined)
       if (r instanceof Missing) continue // §1.3: an omitted optional piece
       // §8.2: a kept concatenation used as a piece is flattened into this
       // one, as Lightbend flattens nested concatenations: its known pieces
       // then meet their new neighbours.
-      if (r instanceof Unresolved && r.pieces !== undefined) resolved.push(...r.pieces)
+      if (r instanceof Unresolved && r.pieces !== undefined) for (const q of r.pieces) resolved.push(q)
       else resolved.push(r)
     }
     let result: Result = MISSING // every piece omitted
@@ -385,7 +441,7 @@ export class SubstitutionResolver {
    * `find(path, view)`: the leaf slot, or undefined. `reachedEmpty` is true
    * when the walk reached an EMPTY slot that counts as a re-entry (§4.4).
    */
-  private find(path: Path, view: View, s: Subst): { slot: Slot | undefined; reachedEmpty: boolean } {
+  private *find(path: Path, view: View, s: Subst): Task<Found> {
     let slot = this.root.getField(path[0]!)
     if (slot === undefined) return { slot: undefined, reachedEmpty: false }
     for (let j = 0; ; j++) {
@@ -398,7 +454,7 @@ export class SubstitutionResolver {
       }
       if (j === path.length - 1) return { slot, reachedEmpty: false }
       // Only the ancestors are resolved, each restricted to the rest.
-      const v = this.valueOf(slot, view, this.restrictions.of(path, j + 1))
+      const v: Result = yield this.valueOf(slot, view, this.restrictions.of(path, j + 1))
       if (this.raw === 0 && isKeptPartial(v)) {
         // J7 (§5.3): a kept stack is judged on the stacks as the restriction
         // leaves them. Descend again from the root with no full result
@@ -406,7 +462,7 @@ export class SubstitutionResolver {
         // first does not matter.
         this.raw++
         try {
-          return this.find(path, view, s)
+          return yield this.find(path, view, s)
         } finally {
           this.raw--
         }
@@ -421,7 +477,7 @@ export class SubstitutionResolver {
   // ---------------------------------------------------------- §6 substitutions
 
   /** §6.1 (with the substitution memo of §5.1) around the lookup of §7.2. */
-  private resolveSubst(s: Subst, view: View, restrict: Restriction | undefined): Result {
+  private *resolveSubst(s: Subst, view: View, restrict: Restriction | undefined): Task<Result> {
     const hit = this.memo.subst(s)
     if (hit !== undefined) {
       const result = hit.result
@@ -459,9 +515,9 @@ export class SubstitutionResolver {
     try {
       // §7.2 steps 1–2: the full path, then (only if not found) the path as
       // written in an included file.
-      let { slot, reachedEmpty } = this.find(s.path, view, s)
+      let { slot, reachedEmpty }: Found = yield this.find(s.path, view, s)
       if (slot === undefined && s.prefixLen > 0) {
-        const second = this.find(s.path.slice(s.prefixLen), view, s)
+        const second: Found = yield this.find(s.path.slice(s.prefixLen), view, s)
         slot = second.slot
         reachedEmpty = reachedEmpty || second.reachedEmpty
       }
@@ -476,7 +532,7 @@ export class SubstitutionResolver {
         // The leaf resolves under the caller's restriction (§3.3). Found means
         // present: a found leaf that is MISSING never falls back to the
         // original path or the environment (#123).
-        r = this.valueOf(slot, view, restrict)
+        r = yield this.valueOf(slot, view, restrict)
         if (r instanceof Obj) r = this.substitutedOf(r, s)
         if (r instanceof Missing && !s.optional) {
           if (!this.allowUnresolved) throw this.error(s, 'could not resolve substitution')
