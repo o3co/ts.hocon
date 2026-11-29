@@ -1,12 +1,5 @@
 import type { HoconValue } from '../../value.js'
-
-/**
- * Trie nodes one resolution may make (ts.hocon#250): a node per cached path
- * and per path above one, the resolver's working set, about 250-370 B each. A
- * 1.14.x limit only: the cache is this resolver's, so the limit has no
- * counterpart in other versions.
- */
-export const MAX_CACHE_NODES = 8_000_000
+import { cacheNodeLimit } from './limits.js'
 
 /**
  * The resolver's value cache, keyed by path segments. A path per entry, so
@@ -30,9 +23,13 @@ type Entry = PathCacheNode | HoconValue
 export class PathCache {
   private readonly root = new PathCacheNode()
   private nodes = 0
+  private readonly limit = cacheNodeLimit()
 
-  /** onLimit throws when a path would be made past MAX_CACHE_NODES. */
-  constructor(private readonly onLimit: () => never) {}
+  /**
+   * onLimit throws, given the limit, when a path would be made past it: the
+   * limit in effect when the cache is made (MAX_CACHE_NODES, see limits.ts).
+   */
+  constructor(private readonly onLimit: (limit: number) => never) {}
 
   /** The entry at `path`, or undefined when there is none. */
   private entry(path: readonly string[]): Entry | undefined {
@@ -73,7 +70,7 @@ export class PathCache {
    */
   reserve(n: PathCacheNode, seg: string): void {
     if (n.children?.has(seg)) return
-    if (++this.nodes > MAX_CACHE_NODES) this.onLimit()
+    if (++this.nodes > this.limit) this.onLimit(this.limit)
   }
 
   /** Caches value at `seg` below `n`, with nothing below it (reserve first). */

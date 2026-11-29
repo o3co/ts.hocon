@@ -11,58 +11,128 @@
  *   levels.
  *
  * 1.14.5 keys the cache by path segments (same entries, same lookups), caps
- * it at 8,000,000 cached paths, caps the resolved value at 5,000,000 objects
- * and lists counted once per place, and converts with recursion for the
- * first 64 levels and an explicit stack below them. The caps at
- * their limits, and the former out-of-memory input, need a raised heap; they
- * are in issue250-heavy.test.ts (HOCON_HEAVY_TESTS=1, run in their own CI job).
+ * it at 2^24 cached paths, caps the resolved value at 5,000,000 objects and
+ * lists counted once per place, and converts with recursion for the first 64
+ * levels and an explicit stack below them.
+ *
+ * The two caps are definitions (internal/resolver/limits.ts) and are not run
+ * at their size here: their counting and their errors are tested at small
+ * limits, through withLimitsForTesting, which the package does not export.
  */
 import { describe, expect, it, vi } from 'vitest'
-import { Config, ConfigError, fromMap, parse, ResolveError } from '../src/index.js'
+import { Config, ConfigError, fromMap, parse, parseAsync, ResolveError } from '../src/index.js'
 import type { HoconValue } from '../src/value.js'
+import { MAX_CACHE_NODES, MAX_VALUE_CONTAINERS, withLimitsForTesting } from '../src/internal/resolver/limits.js'
 import { PathCache } from '../src/internal/resolver/path-cache.js'
 
 const refs = (ref: string, n: number) => Array(n).fill(ref).join(', ')
 
 describe('ts.hocon#250: the resolved value is capped at 5,000,000 objects and lists', () => {
-  // Lists that share lists: few values to resolve, millions of places. Per
-  // place: root 1, e 1, l1 1 + 1,000, l2 1 + 1,000 × 1,001, out
-  // 1 + 3 × 1,001,001, pad 1 + 993 × 1,001, pad2 1 + n — 4,999,003 + n.
-  const shared = (n: number) =>
-    [
+  // The limit is a definition; its counting and its error are tested at small
+  // limits, through an internal hook the package does not export.
+  const message = (limit: number) => `resolved value too large: more than ${limit} objects and lists`
+  const under = <T>(limit: number, fn: () => T): T => withLimitsForTesting({ valueContainers: limit }, fn)
+  const outcome = (limit: number, fn: () => unknown): string =>
+    under(limit, () => {
+      try {
+        fn()
+        return 'loads'
+      } catch (e) {
+        return `${(e as Error).constructor.name}: ${(e as Error).message}`
+      }
+    })
+  // The smallest limit fn succeeds under: the objects and lists it returns.
+  const containers = (fn: () => unknown): number => {
+    let lo = 0
+    let hi = 1 << 16
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1
+      if (outcome(mid, fn) === 'loads') hi = mid
+      else lo = mid
+    }
+    return hi
+  }
+  const p = (src: string) => () => parse(src, { env: {} })
+  // w_i = ${s_i} ${s_i}, s_i = { x = ${w_(i-1)} }: (N + 1)(N + 2) per place.
+  const w = (n: number) => {
+    let src = 'w0 = {}\n'
+    for (let i = 1; i <= n; i++) src += `s${i} = { x = \${w${i - 1}} }\nw${i} = \${s${i}} \${s${i}}\n`
+    return src
+  }
+  // Lists that share lists: root 1, e 1, l 1 + 10, out 1 + 10 × 11 = 124.
+  const sharedLists = `e = {}\nl = [${refs('${e}', 10)}]\nout = [${refs('${l}', 10)}]`
+
+  it.each([
+    ['w_i at 20', w(20), 462],
+    ['w_i at 40', w(40), 1722],
+    ['lists that share lists', sharedLists, 124],
+    // Root 1, a 1 + 1, b 1 + 3 × 2.
+    ['a value in three places', 'a = [{}]\nb = [${a}, ${a}, ${a}]', 10],
+  ])('%s: loads at exactly its count, fails one below with the typed error', (_name, src, count) => {
+    expect(containers(p(src))).toBe(count)
+    expect(outcome(count, p(src))).toBe('loads')
+    expect(outcome(count - 1, p(src))).toBe(`ResolveError: ${message(count - 1)}`)
+  })
+
+  it('prefixes the origin description', () => {
+    expect(outcome(123, () => parse(sharedLists, { originDescription: 'app.conf' }))).toBe(
+      `ResolveError: app.conf: ${message(123)}`,
+    )
+  })
+
+  it('applies to parseAsync and to a deferred resolve() too', async () => {
+    const asyncOutcome = await under(123, async () => {
+      try {
+        await parseAsync(sharedLists)
+        return 'loads'
+      } catch (e) {
+        return (e as Error).message
+      }
+    })
+    expect(asyncOutcome).toBe(message(123))
+    const deferred = parse(sharedLists, { resolveSubstitutions: false })
+    expect(outcome(123, () => deferred.resolve())).toBe(`ResolveError: ${message(123)}`)
+    expect(outcome(124, () => deferred.resolve())).toBe('loads')
+  })
+
+  it('counts what resolveWith returns, after dropping the source-only keys', () => {
+    const source = parse(sharedLists)
+    const small = parse('x = ${e}\ny = []\n', { resolveSubstitutions: false })
+    // Root, x and y: the source's 124 are not returned.
+    expect(containers(() => small.resolveWith(source))).toBe(3)
+    const big = parse('x = ${out}\n', { resolveSubstitutions: false })
+    // Root, and x holding out's 111.
+    expect(containers(() => big.resolveWith(source))).toBe(112)
+  })
+
+  it('counts allowUnresolved results after stripping the unresolved fields', () => {
+    const src = `k = [{}]\nw = [${refs('{}', 50)}, \${nope}]\n`
+    const cfg = parse(src, { resolveSubstitutions: false })
+    // Root and k: w, with its 51 lists and objects, is stripped.
+    expect(containers(() => cfg.resolve({ allowUnresolved: true }))).toBe(3)
+    expect(containers(() => cfg.resolveWith(parse('q = 1'), { allowUnresolved: true }))).toBe(3)
+  })
+
+  it('restores the default limit after the hook, even when it throws', () => {
+    expect(() => under(1, p(sharedLists))).toThrow(ResolveError)
+    expect(p(sharedLists)).not.toThrow()
+  })
+
+  it('is 5,000,000 by default: a 6-line document past it fails fast with the typed error', () => {
+    // Per place: root 1, e 1, l1 1 + 1,000, l2 1 + 1,000 × 1,001, out
+    // 1 + 3 × 1,001,001, pad 1 + 993 × 1,001, pad2 1 + 998: 5,000,001. The
+    // lists are shared, so this takes milliseconds, not the memory it names.
+    expect(MAX_VALUE_CONTAINERS).toBe(5_000_000)
+    const src = [
       'e = {}',
       `l1 = [${refs('${e}', 1000)}]`,
       `l2 = [${refs('${l1}', 1000)}]`,
       `out = [${refs('${l2}', 3)}]`,
       `pad = [${refs('${l1}', 993)}]`,
-      `pad2 = [${refs('${e}', n)}]`,
+      `pad2 = [${refs('${e}', 998)}]`,
     ].join('\n')
-
-  it('loads exactly 5,000,000', () => {
-    expect(() => parse(shared(997))).not.toThrow()
-  })
-
-  it('fails one more with a ResolveError', () => {
-    let err: unknown
-    try {
-      parse(shared(998))
-    } catch (e) {
-      err = e
-    }
-    expect(err).toBeInstanceOf(ResolveError)
-    expect((err as Error).message).toBe('resolved value too large: more than 5000000 objects and lists')
-  })
-
-  it('prefixes the origin description', () => {
-    expect(() => parse(shared(998), { originDescription: 'app.conf' })).toThrow(
-      'app.conf: resolved value too large: more than 5000000 objects and lists',
-    )
-  })
-
-  it('counts what resolveWith returns, after dropping the source-only keys', () => {
-    const source = parse(shared(997))
-    const receiver = parse('x = ${e}\ny = []\n', { resolveSubstitutions: false })
-    expect(receiver.resolveWith(source).toObject()).toEqual({ x: {}, y: [] })
+    expect(() => parse(src)).toThrow(ResolveError)
+    expect(() => parse(src)).toThrow(message(5_000_000))
   })
 
   it('counts each shared value once, however often it is shared', () => {
@@ -91,10 +161,6 @@ describe('ts.hocon#250: the resolved value is capped at 5,000,000 objects and li
     expect(performance.now() - t0).toBeLessThan(1000)
   })
 
-  it('is raised by resolve() too', () => {
-    const cfg = parse(shared(998), { resolveSubstitutions: false })
-    expect(() => cfg.resolve()).toThrow('resolved value too large: more than 5000000 objects and lists')
-  })
 })
 
 describe('ts.hocon#250: toObject converts values of any depth', () => {
@@ -313,5 +379,110 @@ describe('ts.hocon#250: the resolver cache is keyed by path segments', () => {
     expect(cache.has(['a'], true)).toBe(true)
     expect(cache.get(['a', 'b'], false)).toBe(two)
     expect(cache.has(['x'], false)).toBe(false)
+  })
+})
+
+describe('ts.hocon#250: the resolver working set is capped at 2^24 cached paths', () => {
+  // 2^24 is V8's limit on one Map's entries, which 1.14.4's cache hit; it is
+  // not tested at that size. The counting and the error are tested at small
+  // limits, through an internal hook the package does not export.
+  const message = (limit: number) => `resolver working set too large: more than ${limit} cached paths`
+  const outcome = (limit: number, src: string, opts: { originDescription?: string } = {}): string =>
+    withLimitsForTesting({ cacheNodes: limit }, () => {
+      try {
+        parse(src, { env: {}, ...opts })
+        return 'loads'
+      } catch (e) {
+        return `${(e as Error).constructor.name}: ${(e as Error).message}`
+      }
+    })
+  // The smallest limit the document loads under: the paths it caches.
+  const cachedPaths = (src: string, env: Record<string, string> = {}): number => {
+    let lo = 0
+    let hi = 1 << 16
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1
+      const loads = withLimitsForTesting({ cacheNodes: mid }, () => {
+        try {
+          parse(src, { env })
+          return true
+        } catch (e) {
+          if (!(e instanceof ResolveError) || !e.message.startsWith('resolver working set too large')) throw e
+          return false
+        }
+      })
+      if (loads) hi = mid
+      else lo = mid
+    }
+    return hi
+  }
+  const keys = (k: number) => Array.from({ length: k }, (_, i) => `k${i} = ${i}`).join(', ')
+  // N copies of a K-key object: (K + 1)(N + 1) paths.
+  const copies = (k: number, n: number) => `t = { ${keys(k)} }\n` + Array.from({ length: n }, (_, i) => `c${i} = \${t}`).join('\n')
+  // N services from a K-key template: (K + 6)(N + 1) - 2 paths.
+  const services = (k: number, n: number) =>
+    `defaults { ${keys(k)}, nested { a = 1, b = [1, 2] } }\n` +
+    Array.from({ length: n }, (_, i) => `svc${i} = \${defaults} { name = s${i}, port = ${8000 + i} }`).join('\n')
+
+  it('is 2^24 by default', () => {
+    expect(MAX_CACHE_NODES).toBe(16_777_216)
+  })
+
+  it.each([
+    ['10 copies of a 9-key object', copies(9, 10), 110],
+    ['20 copies of a 9-key object', copies(9, 20), 210],
+    ['1 service from a 5-key template', services(5, 1), 20],
+    ['10 services from a 5-key template', services(5, 10), 119],
+    ['a cleared path cached again', 'b { c = 1 }\nq = ${p1} ${p2}\np1 { a = ${b} }\np2 { a { c = 5 } }', 11],
+  ])('%s: loads at exactly its paths, fails one below with the typed error', (_name, src, paths) => {
+    expect(cachedPaths(src)).toBe(paths)
+    expect(outcome(paths, src)).toBe('loads')
+    expect(outcome(paths - 1, src)).toBe(`ResolveError: ${message(paths - 1)}`)
+  })
+
+  it('counts the paths above a cached one', () => {
+    // Caching a.b.c makes a, a.b and a.b.c.
+    expect(cachedPaths('a.b.c = 1\nx = ${a.b.c}')).toBe(cachedPaths('a.b.c = 1\nx = ${a.b.c}\ny = ${a.b.c}') - 1)
+    expect(cachedPaths('a.b.c = 1\nx = ${a.b.c}')).toBe(4)
+  })
+
+  it('keeps a path and its [] form in one node', () => {
+    const env = { L: 's', L_0: 'p', L_1: 'q' }
+    expect(cachedPaths('a = ${?L}\nb = ${?L[]}', env)).toBe(cachedPaths('a = ${?L}\nb = ${?L}', env))
+  })
+
+  it('prefixes the origin description', () => {
+    expect(outcome(10, copies(9, 10), { originDescription: 'app.conf' })).toBe(`ResolveError: app.conf: ${message(10)}`)
+  })
+
+  it('applies to parseAsync and to a deferred resolve() too', async () => {
+    const src = copies(9, 10)
+    const asyncOutcome = await withLimitsForTesting({ cacheNodes: 109 }, async () => {
+      try {
+        await parseAsync(src, { env: {} })
+        return 'loads'
+      } catch (e) {
+        return (e as Error).message
+      }
+    })
+    expect(asyncOutcome).toBe(message(109))
+    const deferred = parse(src, { env: {}, resolveSubstitutions: false })
+    expect(() => withLimitsForTesting({ cacheNodes: 109 }, () => deferred.resolve())).toThrow(message(109))
+    expect(() => withLimitsForTesting({ cacheNodes: 110 }, () => deferred.resolve())).not.toThrow()
+  })
+
+  it('restores the default limit after the hook, even when it throws', () => {
+    expect(() => withLimitsForTesting({ cacheNodes: 1 }, () => parse(copies(9, 10), { env: {} }))).toThrow(ResolveError)
+    expect(() => parse(copies(9, 10), { env: {} })).not.toThrow()
+  })
+
+  it('is not reachable through the package exports', async () => {
+    const entries = ['../src/index.js', '../src/zod.js', '../src/adapters/properties.js', '../src/adapters/env.js', '../src/adapters/jsonc.js', '../src/adapters/json5.js', '../src/adapters/toml.js', '../src/adapters/yaml.js']
+    for (const entry of entries) {
+      const mod = (await import(entry)) as Record<string, unknown>
+      for (const name of ['withLimitsForTesting', 'MAX_CACHE_NODES', 'MAX_VALUE_CONTAINERS', 'valueContainerLimit', 'cacheNodeLimit']) {
+        expect(Object.keys(mod)).not.toContain(name)
+      }
+    }
   })
 })

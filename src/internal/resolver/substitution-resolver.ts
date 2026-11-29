@@ -13,7 +13,7 @@ import {
   separatorValues,
 } from './types.js'
 import { containsSubstByPath, stringSegmentsToKey } from './fold-self-ref.js'
-import { MAX_CACHE_NODES, PathCache, type PathCacheNode } from './path-cache.js'
+import { PathCache, type PathCacheNode } from './path-cache.js'
 import {
   deepMergeHoconValues,
   lookupPath,
@@ -23,10 +23,10 @@ import {
 
 export class SubstitutionResolver {
   private resolving = new Set<string>()
-  private cache = new PathCache(() => {
+  private cache = new PathCache(limit => {
     throw new ResolveError(
       this.originPrefix() +
-        `resolver working set too large: more than ${MAX_CACHE_NODES} cached paths`,
+        `resolver working set too large: more than ${limit} cached paths`,
       '',
       0,
       0,

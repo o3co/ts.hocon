@@ -655,15 +655,20 @@ When parsing untrusted HOCON input, be aware of:
   `ResolveError` "resolved value too large: more than 5000000 objects and
   lists". A small document can expand far past its size, because a key that
   copies another holds its own copy. In 1.14.x the resolver also limits its own
-  working set to 8,000,000 cached paths (`ResolveError` "resolver working set
-  too large"); that limit is specific to 1.14.x. It applies while resolving,
-  so an input past both limits can stop on it first, where later versions
-  report "resolved value too large" — the same `ResolveError` class with a
-  different message. Reaching either limit takes
-  up to about 2 GB of heap. Node's default heap is a quarter of the machine's
-  (or container's) memory, up to about 4 GB, so a process with less, or with
-  a smaller `--max-old-space-size`, can still run out of memory below the
-  limits: limit the size of untrusted input.
+  working set to 2^24 (16,777,216) cached paths (`ResolveError` "resolver
+  working set too large"); that limit is specific to 1.14.x. 2^24 is a
+  theoretical value, not tested at that size: it is V8's limit on the entries
+  of one `Map`, which 1.14.4's cache already hit (with an untyped
+  `RangeError`). On the shapes measured — 16,759 copies of a 1,000-key
+  object, 81,441 services built from a 200-key template — it stops at the
+  same size as 1.14.4; that is evidence, not a guarantee. The limit applies
+  while resolving, so an input past both limits can stop on it first, where
+  later versions report "resolved value too large" — the same `ResolveError`
+  class with a different message. The worst input measured takes about
+  2.5 GB of heap to reach either limit. Node's default heap is a quarter of
+  the machine's (or container's) memory, up to about 4 GB, so a process with
+  less, or with a smaller `--max-old-space-size`, can still run out of memory
+  below the limits: limit the size of untrusted input.
 - **Prototype pollution:** keys named `__proto__`, `constructor` or `prototype`
   are **kept as ordinary keys** — a `.properties` file or environment variable
   may legitimately use them, and dropping them would be silent data loss.

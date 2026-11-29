@@ -1,24 +1,18 @@
 import { ResolveError } from '../../errors.js'
 import type { HoconValue } from '../../value.js'
-
-/**
- * Objects and lists a resolved value may hold, counted once per place they
- * appear (as toObject() builds them; the resolver shares subtrees), the root
- * included (ts.hocon#250). The same limit, with the same message, as later
- * versions, counted on what each API returns (resolveWith after dropping the
- * source-only keys, allowUnresolved after stripping).
- */
-export const MAX_VALUE_CONTAINERS = 5_000_000
+import { valueContainerLimit } from './limits.js'
 
 /**
  * Fails when value, a resolved value as it is returned to the caller, holds
- * more than MAX_VALUE_CONTAINERS objects and lists.
+ * more objects and lists than the limit (MAX_VALUE_CONTAINERS, see
+ * limits.ts), counted once per place they appear.
  */
 export function checkValueSize(value: HoconValue, originDescription?: string): void {
-  if (containerCount(value, MAX_VALUE_CONTAINERS) > MAX_VALUE_CONTAINERS) {
+  const limit = valueContainerLimit()
+  if (containerCount(value, limit) > limit) {
     throw new ResolveError(
       (originDescription ? `${originDescription}: ` : '') +
-        `resolved value too large: more than ${MAX_VALUE_CONTAINERS} objects and lists`,
+        `resolved value too large: more than ${limit} objects and lists`,
       '',
       0,
       0,
