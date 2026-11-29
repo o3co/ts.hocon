@@ -152,8 +152,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so a chain of aliases or overrides thousands of levels deep
   (`t_i = ${t_(i-1)}`, `b_i = ${b_(i-1)} {}`, written in any order) resolves
   instead of failing with "input is nested too deeply". The resolved value
-  itself may nest at most 3,000 levels of objects and lists (a chain
-  `c_i = { v = ${c_(i-1)} {} }` nests one level per line): past that the
+  itself may nest at most 3,000 levels of objects and lists, the root object
+  included (a chain `c_i = { v = ${c_(i-1)} {} }` nests one level per line):
+  past that the
   resolve fails with a `ResolveError` ("resolved value nested too deeply"),
   the same on every host, where before the cut-off was wherever the caller's
   stack ran out. The few
