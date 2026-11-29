@@ -237,6 +237,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   1.14.x line, which throws a plain `ResolveError` with the same message, is
   matched).
 
+- **Resolution-model C2 consolidation (xx.hocon#167).** Each point below
+  moves an outcome onto Lightbend's.
+  - A restricted leaf reached through a look-back keeps the view's stacks
+    for the slots below it, so it resolves later as the look-back saw it.
+  - In a restricted result, a key the view maps to EMPTY is absent.
+  - Under `allowUnresolved`, a substitution whose target is a kept stack
+    that carries ignored fallbacks stays the reference. One whose target
+    does not carry them, with an object on top next to a list in a
+    concatenation, is a `NotResolvedError`. An object after it merges into
+    it, and the whitespace after it is dropped.
+  - The shadow skip also applies over a kept stack.
+  - **J1:** a key whose collected stack holds a non-object entry that does
+    not ignore fallbacks is not found (Lightbend's peek), and that is
+    remembered per path and view. Two documents that resolved before are
+    now Lightbend's error (rv117 / rv118).
+  - **J5:** under `allowUnresolved`, a lookup through EMPTY that finds
+    nothing stays unresolved instead of failing as a cycle. Strict mode is
+    unchanged.
+
 ### Fixed
 
 - **BREAKING (extra-spec E8, xx.hocon#140): an unquoted run that starts with
