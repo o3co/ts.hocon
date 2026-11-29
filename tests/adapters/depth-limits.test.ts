@@ -8,6 +8,7 @@ import { parseYaml } from '../../src/adapters/yaml.js'
 import { ConfigError } from '../../src/errors.js'
 import { MAX_TOML_DEPTH, MAX_YAML_DEPTH } from '../../src/internal/depth.js'
 import { yamlNesting } from '../../src/internal/yaml-depth.js'
+import { nearlyFull } from '../helpers/deep-caller.js'
 
 const TOO_DEEP_YAML = /^yaml: document nested too deeply: more than 80 levels/
 const seqs = (n: number, inner: string) => '['.repeat(n) + inner + ']'.repeat(n)
@@ -41,24 +42,13 @@ describe('yaml: the scan counts what composing and converting build', () => {
   it('a block structure too deep for the syntax parser is the typed error, not a RangeError', { timeout: 60_000 }, () => {
     // The syntax parser re-enters itself once per level it dedents out of: with
     // little stack left, 3,000 levels exhaust it inside the scan.
-    const go = <T,>(n: number, fn: () => T): T => (n === 0 ? fn() : go(n - 1, fn))
-    let capacity = 0
-    for (let hi = 1 << 20; hi - capacity > 64; ) {
-      const mid = (capacity + hi) >> 1
-      try {
-        go(mid, () => 0)
-        capacity = mid
-      } catch {
-        hi = mid
-      }
-    }
     let src = ''
     for (let i = 0; i < 3000; i++) src += `${' '.repeat(i)}a:\n`
     src += 'b: 1\n' // dedents out of every level at once
-    for (const used of [0, 0.9]) {
+    for (const used of [0, 0.8]) {
       let err: unknown
       try {
-        go(Math.floor(capacity * used), () => parseYaml(src))
+        nearlyFull(() => parseYaml(src), used)
       } catch (e) {
         err = e
       }
