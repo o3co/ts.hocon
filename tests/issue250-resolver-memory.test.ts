@@ -27,9 +27,12 @@ import { PathCache } from '../src/internal/resolver/path-cache.js'
 
 const refs = (ref: string, n: number) => Array(n).fill(ref).join(', ')
 
-describe('ts.hocon#250: the resolved value is capped at 5,000,000 objects and lists', () => {
+// Sequential: the hook lowers the limit for the whole module while it runs.
+describe.sequential('ts.hocon#250: the resolved value is capped at 5,000,000 objects and lists', () => {
   // The limit is a definition; its counting and its error are tested at small
-  // limits, through an internal hook the package does not export.
+  // limits, through an internal hook the package does not export. Every parse
+  // here passes env: {}, so a variable in the runner's environment cannot
+  // resolve a substitution these documents leave to the config.
   const message = (limit: number) => `resolved value too large: more than ${limit} objects and lists`
   const under = <T>(limit: number, fn: () => T): T => withLimitsForTesting({ valueContainers: limit }, fn)
   const outcome = (limit: number, fn: () => unknown): string =>
@@ -75,7 +78,7 @@ describe('ts.hocon#250: the resolved value is capped at 5,000,000 objects and li
   })
 
   it('prefixes the origin description', () => {
-    expect(outcome(123, () => parse(sharedLists, { originDescription: 'app.conf' }))).toBe(
+    expect(outcome(123, () => parse(sharedLists, { env: {}, originDescription: 'app.conf' }))).toBe(
       `ResolveError: app.conf: ${message(123)}`,
     )
   })
@@ -83,34 +86,34 @@ describe('ts.hocon#250: the resolved value is capped at 5,000,000 objects and li
   it('applies to parseAsync and to a deferred resolve() too', async () => {
     const asyncOutcome = await under(123, async () => {
       try {
-        await parseAsync(sharedLists)
+        await parseAsync(sharedLists, { env: {} })
         return 'loads'
       } catch (e) {
         return (e as Error).message
       }
     })
     expect(asyncOutcome).toBe(message(123))
-    const deferred = parse(sharedLists, { resolveSubstitutions: false })
+    const deferred = parse(sharedLists, { env: {}, resolveSubstitutions: false })
     expect(outcome(123, () => deferred.resolve())).toBe(`ResolveError: ${message(123)}`)
     expect(outcome(124, () => deferred.resolve())).toBe('loads')
   })
 
   it('counts what resolveWith returns, after dropping the source-only keys', () => {
-    const source = parse(sharedLists)
-    const small = parse('x = ${e}\ny = []\n', { resolveSubstitutions: false })
+    const source = parse(sharedLists, { env: {} })
+    const small = parse('x = ${e}\ny = []\n', { env: {}, resolveSubstitutions: false })
     // Root, x and y: the source's 124 are not returned.
     expect(containers(() => small.resolveWith(source))).toBe(3)
-    const big = parse('x = ${out}\n', { resolveSubstitutions: false })
+    const big = parse('x = ${out}\n', { env: {}, resolveSubstitutions: false })
     // Root, and x holding out's 111.
     expect(containers(() => big.resolveWith(source))).toBe(112)
   })
 
   it('counts allowUnresolved results after stripping the unresolved fields', () => {
     const src = `k = [{}]\nw = [${refs('{}', 50)}, \${nope}]\n`
-    const cfg = parse(src, { resolveSubstitutions: false })
+    const cfg = parse(src, { env: {}, resolveSubstitutions: false })
     // Root and k: w, with its 51 lists and objects, is stripped.
     expect(containers(() => cfg.resolve({ allowUnresolved: true }))).toBe(3)
-    expect(containers(() => cfg.resolveWith(parse('q = 1'), { allowUnresolved: true }))).toBe(3)
+    expect(containers(() => cfg.resolveWith(parse('q = 1', { env: {} }), { allowUnresolved: true }))).toBe(3)
   })
 
   it('restores the default limit after the hook, even when it throws', () => {
@@ -131,8 +134,8 @@ describe('ts.hocon#250: the resolved value is capped at 5,000,000 objects and li
       `pad = [${refs('${l1}', 993)}]`,
       `pad2 = [${refs('${e}', 998)}]`,
     ].join('\n')
-    expect(() => parse(src)).toThrow(ResolveError)
-    expect(() => parse(src)).toThrow(message(5_000_000))
+    expect(() => parse(src, { env: {} })).toThrow(ResolveError)
+    expect(() => parse(src, { env: {} })).toThrow(message(5_000_000))
   })
 
   it('counts each shared value once, however often it is shared', () => {
@@ -157,7 +160,7 @@ describe('ts.hocon#250: the resolved value is capped at 5,000,000 objects and li
     const cfg = parse(s, { resolveSubstitutions: false })
     const t0 = performance.now()
     expect(() => cfg.resolve({ allowUnresolved: true })).toThrow(ResolveError)
-    expect(() => cfg.resolveWith(parse('q = 1'), { allowUnresolved: true })).toThrow(ResolveError)
+    expect(() => cfg.resolveWith(parse('q = 1', { env: {} }), { allowUnresolved: true })).toThrow(ResolveError)
     expect(performance.now() - t0).toBeLessThan(1000)
   })
 
@@ -382,7 +385,8 @@ describe('ts.hocon#250: the resolver cache is keyed by path segments', () => {
   })
 })
 
-describe('ts.hocon#250: the resolver working set is capped at 2^24 cached paths', () => {
+// Sequential: the hook lowers the limit for the whole module while it runs.
+describe.sequential('ts.hocon#250: the resolver working set is capped at 2^24 cached paths', () => {
   // 2^24 is V8's limit on one Map's entries, which 1.14.4's cache hit; it is
   // not tested at that size. The counting and the error are tested at small
   // limits, through an internal hook the package does not export.
