@@ -61,19 +61,45 @@ export function yamlNesting(text: string): number {
     else top.max = Math.max(top.max, h)
   }
   const leaf = (h: number): void => finish(declare(), h)
-  // %TAG handles: a document's directives apply to that document only.
-  const DEFAULT_HANDLES: ReadonlyArray<readonly [string, string]> = [['!', '!'], ['!!', 'tag:yaml.org,2002:']]
-  let handles = new Map(DEFAULT_HANDLES)
+  // Directives, as the library keeps them (doc/directives.js): `%TAG`
+  // handles hold for the next document; under YAML 1.2 they reset after it,
+  // under 1.1 they carry on until the next directive.
+  const DEFAULT_TAGS: Readonly<Record<string, string>> = { '!': '!', '!!': 'tag:yaml.org,2002:' }
+  let version = '1.2'
+  let tags: Record<string, string> = { ...DEFAULT_TAGS }
+  let atNextDocument = false
+  const directive = (line: string): void => {
+    if (atNextDocument) {
+      version = '1.1'
+      tags = { ...DEFAULT_TAGS }
+      atNextDocument = false
+    }
+    const [name, ...parts] = line.trim().split(/[ \t]+/)
+    if (name === '%TAG' && parts.length >= 2) tags[parts[0]!] = parts[1]!
+    else if (name === '%YAML' && (parts[0] === '1.1' || parts[0] === '1.2')) version = parts[0]
+  }
+  const atDocument = (): void => {
+    if (version === '1.1') {
+      atNextDocument = true
+    } else {
+      version = '1.2'
+      tags = { ...DEFAULT_TAGS }
+    }
+  }
   const PAIRS = new Set(['tag:yaml.org,2002:pairs', 'tag:yaml.org,2002:omap'])
-  /** Whether a tag names a !!pairs / !!omap (or cannot be resolved, so might). */
+  /**
+   * Whether a tag names a !!pairs / !!omap, resolved as the library resolves
+   * it (Directives.tagName); a tag the library would refuse to resolve counts
+   * as one, since it might be.
+   */
   const pairsTagged = (source: string): boolean => {
+    if (source === '!' || source[0] !== '!') return false // non-specific, or not a tag
+    if (source[1] === '<') return PAIRS.has(source.slice(2, -1)) // verbatim, as the library slices it
+    const [, handle, suffix] = /^(.*!)([^!]*)$/s.exec(source)!
+    const prefix = tags[handle!]
+    if (prefix === undefined) return handle !== '!' // a local tag is not; an undeclared handle might be
     try {
-      const verbatim = /^!<(.*)>$/.exec(source)
-      if (verbatim) return PAIRS.has(decodeURIComponent(verbatim[1]!))
-      const m = /^(![\w-]*!|!)(.*)$/.exec(source)
-      const prefix = m === null ? undefined : handles.get(m[1]!)
-      if (m === null || prefix === undefined) return true
-      return PAIRS.has(prefix + decodeURIComponent(m[2]!))
+      return PAIRS.has(prefix + decodeURIComponent(suffix!))
     } catch {
       return true // a malformed escape
     }
@@ -82,8 +108,7 @@ export function yamlNesting(text: string): number {
   const todo: Todo[] = []
   for (const top of new YAML.Parser().parse(text)) {
     if (top.type === 'directive') {
-      const tag = /^%TAG\s+(\S+)\s+(\S+)/.exec(top.source)
-      if (tag) handles.set(tag[1]!, tag[2]!)
+      directive(top.source)
       continue
     }
     todo.push({ tok: top })
@@ -162,7 +187,7 @@ export function yamlNesting(text: string): number {
       }
       for (let i = later.length - 1; i >= 0; i--) todo.push(later[i]!)
     }
-    if (top.type === 'document') handles = new Map(DEFAULT_HANDLES)
+    if (top.type === 'document') atDocument()
   }
   return result
 }

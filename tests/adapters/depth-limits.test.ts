@@ -18,8 +18,10 @@ describe('yaml: the scan counts what composing and converting build', () => {
     expect(() => parseYaml(`a: ${seqs(MAX_YAML_DEPTH - 1, '1')}`)).not.toThrow()
     expect(() => parseYaml(`a: ${seqs(MAX_YAML_DEPTH, '1')}`)).toThrow(TOO_DEEP_YAML)
   })
-  it('an anchor on a block scalar names it', () => {
-    expect(yamlNesting('x: &s |\n  text\ny: [*s]\n')).toBe(2)
+  it('an anchor on a block scalar names it (not the deepest node so far)', () => {
+    // were the anchor lost, `*s` would count as deep as `d` (3), giving 5
+    expect(yamlNesting('d: [[[1]]]\nx: &s |\n  t\ny: [*s]\n')).toBe(4)
+    expect(yamlNesting('x: &s [[[1]]]\nz: &s |\n  t\ny: [*s]\n')).toBe(4)
   })
   it('a pair in a flow sequence is a single-pair mapping (one more level)', () => {
     expect(yamlNesting('a: [k: [k: [k: 1]]]')).toBe(7)
@@ -36,15 +38,26 @@ describe('yaml: the scan counts what composing and converting build', () => {
     expect(yamlNesting('!<tag:yaml.org,2002:omap> [b]')).toBe(2)
     expect(yamlNesting('!!%70airs [b]')).toBe(2) // an escaped suffix
     expect(yamlNesting('!q!x [b]')).toBe(2) // an undeclared handle might name anything
+    // handles as the library reads them: everything up to the last `!`
+    expect(yamlNesting('%TAG !a.b! tag:yaml.org,2002:\n--- !a.b!pairs [b]\n')).toBe(2)
+    expect(yamlNesting('%TAG !a! x:\n%TAG !a!b! tag:yaml.org,2002:\n--- !a!b!pairs [b]\n')).toBe(2)
+    expect(yamlNesting('%TAG ! tag:yaml.org,2002:\n--- !pairs [b]\n')).toBe(2) // the primary handle redefined
+    // a verbatim tag is sliced as the library slices it, `>` or not
+    expect(yamlNesting('!<tag:yaml.org,2002:pairsX [b]')).toBe(2)
     expect(yamlNesting('!local [b]')).toBe(1)
     expect(yamlNesting('!!seq [b]')).toBe(1)
     // a %TAG directive holds for its own document only
     expect(yamlNesting('%TAG !p! tag:yaml.org,2002:\n--- !p!seq [b]\n...\n--- !p!pairs [b]\n')).toBe(2)
     expect(yamlNesting('%TAG !p! x:\n--- [1]\n...\n%TAG !p! tag:yaml.org,2002:\n--- !p!omap [b]\n')).toBe(2)
+    // under %YAML 1.1 the handles carry on into the next document, until a directive
+    expect(yamlNesting('%YAML 1.1\n%TAG ! tag:yaml.org,2002:\n--- [1]\n...\n--- !pairs [b]\n')).toBe(2)
+    expect(yamlNesting('%YAML 1.1\n%TAG ! tag:yaml.org,2002:\n--- [1]\n--- [2]\n--- !pairs [b]\n')).toBe(2)
+    expect(yamlNesting('%TAG ! tag:yaml.org,2002:\n--- [1]\n...\n--- !pairs [b]\n')).toBe(1) // 1.2 resets
   })
-  it('at the limit, a %TAG-spelled !!pairs counts its extra level (the boundary)', () => {
-    const doc = (outer: number) => `%TAG !p! tag:yaml.org,2002:\n---\na: ${seqs(outer, '!p!pairs [b]')}\n`
+  it.each(['!p!', '!a.b!'])('at the limit, a %TAG-spelled (%s) !!pairs counts its extra level (the boundary)', (handle) => {
+    const doc = (outer: number) => `%TAG ${handle} tag:yaml.org,2002:\n---\na: ${seqs(outer, `${handle}pairs [b]`)}\n`
     expect(yamlNesting(doc(MAX_YAML_DEPTH - 3))).toBe(MAX_YAML_DEPTH)
+    expect(() => parseYaml(doc(MAX_YAML_DEPTH - 3))).not.toThrow()
     expect(() => parseYaml(doc(MAX_YAML_DEPTH - 2))).toThrow(TOO_DEEP_YAML)
   })
   it('an alias counts as deep as its anchor, or as nothing inside its own anchor (a cycle)', () => {
@@ -85,7 +98,9 @@ describe('toml: the count holds every table and array, root included', () => {
   it('inline nesting is stopped by the library at the same limit', () => {
     const arrays = (levels: number) => `a = ${'['.repeat(levels - 1)}1${']'.repeat(levels - 1)}`
     expect(() => parseTomlConfig(arrays(MAX_TOML_DEPTH))).not.toThrow()
-    expect(() => parseTomlConfig(arrays(MAX_TOML_DEPTH + 2))).toThrow(/^toml: document nested too deeply: more than 200 levels/)
+    expect(() => parseTomlConfig(arrays(MAX_TOML_DEPTH + 1))).toThrow(ConfigError)
+    expect(() => parseTomlConfig(arrays(MAX_TOML_DEPTH + 1))).toThrow(/^toml: document nested too deeply: more than 200 levels of objects and lists$/)
+    expect(() => parseTomlConfig(arrays(MAX_TOML_DEPTH + 2))).toThrow(/^toml: document nested too deeply: more than 200 levels of objects and lists$/) // the library's own stop
   })
   it('table headers count too', () => {
     const header = (levels: number) => `[${Array(levels - 1).fill('a').join('.')}]\nx = 1\n`
