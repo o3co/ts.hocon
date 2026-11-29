@@ -1,8 +1,8 @@
 // tests/unquoted-parens.test.ts
 //
 // Paren-in-unquoted-string conformance (xx.hocon#34/#35) — up01-up06 fixtures.
-// Fixture inputs:  tests/lightbend/testdata/hocon/unquoted-parens/*.conf
-// Expected outputs: tests/lightbend/testdata/expected/unquoted-parens/
+// Every fixture in testdata/hocon/unquoted-parens/ (tests/_helpers/fixture-group.ts):
+// `.error` → parse throws; `-expected.json` → toObject() matches the JSON.
 //
 // HOCON.md L274 lists the forbidden set for unquoted strings.  Parentheses
 // `(` and `)` are NOT in that set, so they must be accepted verbatim in
@@ -17,33 +17,15 @@
 // Background: external report xx.hocon#34 from @cgordon; go.hocon is the
 // only outlier and gets a separate impl PR (o3co/go.hocon#100).
 
-import { describe, it, expect } from 'vitest'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { describe } from 'vitest'
 import { parse } from '../src/index.js'
+import { listFixtures, runFixtureGroup, sidecarFailures } from './_helpers/fixture-group.js'
 
-const confDir = fileURLToPath(new URL('./lightbend/testdata/hocon/unquoted-parens', import.meta.url))
-const expectedDir = fileURLToPath(new URL('./lightbend/testdata/expected/unquoted-parens', import.meta.url))
-
-// All 6 fixtures are success fixtures (no .error sidecars).
-const SUCCESS_FIXTURES = [
-  'up01-paren-mid-token',      // a = hello (world)          → "hello (world)"
-  'up02-paren-leading',        // a = (internal)              → "(internal)"
-  'up03-paren-real-world',     // description = Build API … (internal) → prose string
-  'up04-paren-nested',         // a = ((nested))              → "((nested))"
-  'up05-paren-unbalanced-open', // a = (foo                   → "(foo"
-  'up06-paren-unbalanced-close', // a = foo)                  → "foo)"
-]
-
-describe('unquoted-parens — up01-up06 fixture conformance (xx.hocon#34)', () => {
-  for (const name of SUCCESS_FIXTURES) {
-    it(`${name}: parses and resolves to expected JSON`, () => {
-      const conf = readFileSync(join(confDir, `${name}.conf`), 'utf-8')
-      const expected = JSON.parse(
-        readFileSync(join(expectedDir, `${name}-expected.json`), 'utf-8'),
-      )
-      expect(parse(conf).toObject()).toEqual(expected)
-    })
-  }
+describe('unquoted-parens — fixture conformance (xx.hocon#34)', () => {
+  runFixtureGroup({
+    group: 'unquoted-parens',
+    minFixtures: 6,
+    fixtures: listFixtures('unquoted-parens'),
+    check: f => sidecarFailures(f, () => parse(f.text()).toObject(), () => true),
+  })
 })

@@ -11,9 +11,9 @@
  * optional-cycle-repeat/ (oc01–oc06) runs in issue199-optional-cycle-reentry
  * and deferred-resolution/ in deferred-resolution-fixtures.
  *
- * The .conf files are tracked under tests/lightbend/testdata/hocon/<group>/;
- * the expected files are fetched by `make testdata` (the block skips when they
- * are absent). All groups are hermetic: no environment (fixture-conventions.md
+ * The .conf and expected files are fetched by `make testdata` into
+ * tests/lightbend/testdata/{hocon,expected}/<group>/ (a group whose directory is
+ * missing or empty fails). All groups are hermetic: no environment (fixture-conventions.md
  * HERMETIC_NO_ENV_GROUPS; resolution-model "Runner contract").
  *
  * Runner contract (fixture-conventions.md "resolution-model/"):
@@ -33,6 +33,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { NotResolvedError, ParseError, ResolutionLimitError, ResolveError } from '../src/errors.js'
 import { parseFile } from '../src/index.js'
+import { guardFixtureDir } from './_helpers/fixture-group.js'
 
 const root = fileURLToPath(new URL('./lightbend/testdata/', import.meta.url))
 
@@ -97,10 +98,9 @@ for (const group of GROUPS) {
   const dir = join(root, 'hocon', group)
   const expDir = join(root, 'expected', group)
   describe(`${group}/ fixtures`, () => {
-    if (!existsSync(expDir)) {
-      it.skip('expected files not found — run `make testdata` first', () => {})
-      return
-    }
+    guardFixtureDir(group, dir, f => f.endsWith('.conf'))
+    guardFixtureDir(`expected/${group}`, expDir)
+    if (!existsSync(dir) || !existsSync(expDir)) return
     const cases = readdirSync(dir)
       .filter((f) => f.endsWith('.conf') && !f.endsWith('-inner.conf'))
       .sort()

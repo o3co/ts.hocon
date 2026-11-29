@@ -19,108 +19,34 @@
 // composition, not value-position unquoted strings, and remain out of E8
 // scope.
 import { describe, it, expect } from 'vitest'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { parse } from '../src/index.js'
 import { ParseError } from '../src/errors.js'
+import { listFixtures, runFixtureGroup, sidecarFailures } from './_helpers/fixture-group.js'
 
-const confDir = fileURLToPath(new URL('./lightbend/testdata/unquoted-starts', import.meta.url))
-const expectedDir = fileURLToPath(new URL('./lightbend/testdata/expected/unquoted-starts', import.meta.url))
-
-// Success fixtures: parse, resolve, and compare to xx.hocon expected JSON.
-// us02/us03/us13 joined this list as part of the E8 amendment (previously in
-// ERROR_FIXTURES / KNOWN_GAP_FIXTURES under the strict reading).
-// us17-us30 are new concat-continuation fixtures from probe groups A/B/D/E.
-const SUCCESS_FIXTURES = [
-  'us01-digit-prefix-with-tail',
-  'us02-hyphen-no-digit',
-  'us03-hyphen-alone',
-  'us04-hyphen-with-digit',
-  'us05-number-then-comment',
-  'us06-embedded-digits',
-  'us07-embedded-hyphen',
-  'us08-numeric-key-positive',
-  'us09-dotted-number-key',
-  'us10-greedy-backtrack-exp',
-  'us11-greedy-backtrack-frac',
-  'us12-hex-prefix',
-  'us13-leading-zero',
-  'us14-multi-dot-version',
-  'us16-negative-with-tail',
-  'us17-concat-subst-dash-text',
-  'us18-concat-subst-dash-only',
-  'us19-concat-subst-double-dash',
-  'us20-concat-subst-dash-digit',
-  'us21-concat-subst-digit-text',
-  'us22-concat-subst-dot-text',
-  'us23-concat-subst-underscore',
-  'us24-concat-quoted-dash-text',
-  'us25-concat-quoted-dot-text',
-  'us26-concat-quoted-digit-text',
-  'us27-concat-subst-dash-subst',
-  'us28-concat-subst-dash-subst-other',
-  'us29-concat-unquoted-dash-subst',
-  'us30-concat-quoted-dash-subst',
-]
-
-// Error fixtures: us15 (`a = 1e+x`) carries an `.error` sidecar from Lightbend
-// (Reserved character `+` outside quotes). E8 step 4: a number-lex run that
-// contains `+` and does not parse as a number is a reserved-character error,
-// with no fallback to an unquoted string.
-const ERROR_FIXTURES = [
-  'us15-incomplete-exp',
-]
-
-// Every unquoted-starts fixture from xx.hocon, by its sidecar: an `.error`
-// file means Lightbend 1.4.6 rejects it, otherwise `-expected.json` is its
-// value. This covers us31-us67 (xx.hocon#110: the `+` rule and the number-lex
-// edges) and any fixture added later, alongside the named lists above.
-describe('unquoted-starts fixtures, discovered (xx.hocon#110)', () => {
-  const names = readdirSync(confDir)
-    .filter((f) => f.endsWith('.conf'))
-    .map((f) => f.slice(0, -'.conf'.length))
-    .sort()
-
-  it('found the fixtures (run `make testdata`)', () => {
-    expect(names.length).toBeGreaterThanOrEqual(67)
+// Every unquoted-starts fixture from xx.hocon, by its sidecar
+// (tests/_helpers/fixture-group.ts): an `.error` file means Lightbend 1.4.6
+// rejects it, with a ParseError here; otherwise `-expected.json` is its value.
+// This covers us01-us30 (the E8 amendment and the concat-continuation probe
+// groups), us31-us67 (xx.hocon#110: the `+` rule and the number-lex edges) and
+// any fixture added later.
+describe('unquoted-starts fixtures (xx.hocon#110)', () => {
+  runFixtureGroup({
+    group: 'unquoted-starts',
+    minFixtures: 67,
+    fixtures: listFixtures('unquoted-starts'),
+    check: f => sidecarFailures(f, () => parse(f.text()).toObject(), e => e instanceof ParseError),
+    overrides: {
+      // us15 (`a = 1e+x`), E8 step 4: a number-lex run that contains `+` and
+      // does not parse as a number is a reserved-character error, with no
+      // fallback to an unquoted string.
+      'us15-incomplete-exp': f => {
+        expect(() => parse(f.text())).toThrow(/reserved character '\+'/)
+      },
+    },
   })
-
-  for (const name of names) {
-    const errorSidecar = join(expectedDir, `${name}.error`)
-    const expectedJson = join(expectedDir, `${name}-expected.json`)
-    if (existsSync(errorSidecar)) {
-      it(`${name}: rejected (Lightbend .error)`, () => {
-        expect(() => parse(readFileSync(join(confDir, `${name}.conf`), 'utf-8'))).toThrow(ParseError)
-      })
-    } else {
-      it(`${name}: matches the Lightbend expected JSON`, () => {
-        const expected = JSON.parse(readFileSync(expectedJson, 'utf-8'))
-        expect(parse(readFileSync(join(confDir, `${name}.conf`), 'utf-8')).toObject()).toEqual(expected)
-      })
-    }
-  }
 })
 
 describe('S8.6 — unquoted-starts conformance (post-E8 amendment)', () => {
-  for (const name of SUCCESS_FIXTURES) {
-    it(`${name}: parses and resolves to expected JSON`, () => {
-      const content = readFileSync(join(confDir, `${name}.conf`), 'utf-8')
-      const expectedContent = readFileSync(join(expectedDir, `${name}-expected.json`), 'utf-8')
-      const expected = JSON.parse(expectedContent)
-      const config = parse(content)
-      expect(config.toObject()).toEqual(expected)
-    })
-  }
-
-  for (const name of ERROR_FIXTURES) {
-    it(`${name}: rejected — '+' is reserved (E8 step 4)`, () => {
-      const content = readFileSync(join(confDir, `${name}.conf`), 'utf-8')
-      expect(() => parse(content)).toThrow(ParseError)
-      expect(() => parse(content)).toThrow(/reserved character '\+'/)
-    })
-  }
-
   // S8.1 + E8 step 4: outside quotes, `+` is allowed only as the exponent
   // sign inside a number run; anywhere else it is a reserved-character error.
   // Every row of the table measured on Lightbend 1.4.6 (2026-10-16), the

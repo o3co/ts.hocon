@@ -10,29 +10,22 @@
 // The `{}` -expected.json sidecars in xx.hocon are normative as-is; no
 // per-impl override applies.
 //
-// Fixtures from: tests/lightbend/testdata/hocon/empty-file/ef01-ef06.conf
-// (copied from xx.hocon via local fixture sync)
+// Fixtures from: tests/lightbend/testdata/hocon/empty-file/ (fetched by
+// `make testdata`)
 
 import { describe, expect, it } from 'vitest'
-import { readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { listFixtures, runFixtureGroup, sidecarFailures } from '../_helpers/fixture-group.js'
 import { parse } from '../../src/index.js'
 
-const fixtureDir = fileURLToPath(
-  new URL('../lightbend/testdata/hocon/empty-file', import.meta.url)
-)
-
-describe('S3.1 conformance — empty-file fixtures (ef01-ef06) parse to {}', () => {
-  const entries = readdirSync(fixtureDir).sort().filter(f => f.endsWith('.conf'))
-
-  for (const entry of entries) {
-    it(`${entry} — empty/whitespace/comment-only document parses to {}`, () => {
-      const content = readFileSync(join(fixtureDir, entry))
-      // Read as Buffer to handle binary content (BOM-only ef05)
-      const text = content.toString('utf-8')
-      const cfg = parse(text)
-      expect(cfg.keys()).toEqual([])
-    })
-  }
+describe('S3.1 conformance — empty-file fixtures parse to {}', () => {
+  // Every fixture in testdata/hocon/empty-file/ (tests/_helpers/fixture-group.ts):
+  // an empty / whitespace / comment / BOM-only document parses to its
+  // -expected.json, {}.
+  runFixtureGroup({
+    group: 'empty-file',
+    minFixtures: 6,
+    fixtures: listFixtures('empty-file'),
+    check: f => sidecarFailures(f, () => parse(f.text()).toObject(), () => true),
+    title: f => `${f.file} — empty/whitespace/comment-only document parses to {}`,
+  })
 })

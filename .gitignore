@@ -29,15 +29,8 @@ docs/*
 !docs/proposals/
 !docs/proposals/*.md
 
-# Fetched testdata (from xx.hocon)
-tests/lightbend/testdata/expected/
-.xx-hocon-version
-
-# Deferred-resolution fixtures fetched from xx.hocon via `make testdata`
-tests/lightbend/testdata/hocon/deferred-resolution/
-
-# E11 include-package fixtures (ipk01-ipk14, _packages/) fetched from xx.hocon via `make testdata`
-tests/lightbend/testdata/hocon/include-package/
-
-# E18 emitter round-trip corpus fetched from xx.hocon via `make testdata`
+# xx.hocon fixtures, fetched by `make testdata`. xx.hocon is the single source:
+# nothing under these paths is tracked here (see the Makefile).
+tests/lightbend/testdata/
 tests/testdata/emitter-roundtrip/
+.xx-hocon-version

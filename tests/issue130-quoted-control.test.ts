@@ -7,22 +7,15 @@
  *
  * The emitter half (E18 decision 5) is in render-hocon.test.ts.
  *
- * Fixtures (xx.hocon; the .conf files are tracked, the expected sidecars are
- * fetched by `make testdata`):
- *   tests/lightbend/testdata/hocon/quoted-control/qc01-qc12
+ * Fixtures (xx.hocon, fetched by `make testdata`): every fixture in
+ *   tests/lightbend/testdata/hocon/quoted-control/
  */
 import { describe, expect, it } from 'vitest'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { ParseError } from '../src/errors.js'
 import { parse } from '../src/index.js'
+import { listFixtures, runFixtureGroup, sidecarFailures } from './_helpers/fixture-group.js'
 
-const qcDir = fileURLToPath(new URL('./lightbend/testdata/hocon/quoted-control', import.meta.url))
-const qcExpectedDir = fileURLToPath(new URL('./lightbend/testdata/expected/quoted-control', import.meta.url))
 
-const readConf = (name: string) => readFileSync(join(qcDir, `${name}.conf`), 'utf-8')
-const readExpected = (name: string) => JSON.parse(readFileSync(join(qcExpectedDir, `${name}-expected.json`), 'utf-8'))
 
 const hex4 = (code: number) => code.toString(16).padStart(4, '0')
 
@@ -93,29 +86,22 @@ describe('S1.2.4 — raw C0 control inside a quoted string (xx.hocon#130)', () =
   }
 })
 
-describe('xx.hocon#130 fixture conformance (qc01-qc12)', () => {
-  // Auto-discovered from the fetched corpus, as in issue68-path-empty-segment.
-  const names = existsSync(qcDir)
-    ? readdirSync(qcDir).filter(f => f.endsWith('.conf')).map(f => f.slice(0, -'.conf'.length)).sort()
-    : []
-  const errorNames = names.filter(n => existsSync(join(qcExpectedDir, `${n}.error`)))
-  const successNames = names.filter(n => existsSync(join(qcExpectedDir, `${n}-expected.json`)))
-
-  it('discovered the fixtures (testdata present)', () => {
-    expect(errorNames.length).toBeGreaterThanOrEqual(8)
-    expect(successNames.length).toBeGreaterThanOrEqual(4)
-    expect(errorNames.length + successNames.length).toBe(names.length)
+describe('xx.hocon#130 fixture conformance (quoted-control)', () => {
+  // Every fixture in testdata/hocon/quoted-control/ (tests/_helpers/fixture-group.ts):
+  // a `.error` sidecar means parse rejects the unescaped control character.
+  const fixtures = listFixtures('quoted-control')
+  it('discovered the error fixtures and the success guards', () => {
+    expect(fixtures.filter(f => f.sidecar === 'error').length).toBeGreaterThanOrEqual(8)
+    expect(fixtures.filter(f => f.sidecar === 'json').length).toBeGreaterThanOrEqual(4)
   })
-
-  for (const name of errorNames) {
-    it(`${name}: rejected (.error sidecar)`, () => {
-      expect(() => parse(readConf(name))).toThrow(/unescaped control character/)
-    })
-  }
-
-  for (const name of successNames) {
-    it(`${name}: parses to expected JSON`, () => {
-      expect(parse(readConf(name)).toObject()).toEqual(readExpected(name))
-    })
-  }
+  runFixtureGroup({
+    group: 'quoted-control',
+    fixtures,
+    check: f =>
+      sidecarFailures(
+        f,
+        () => parse(f.text()).toObject(),
+        e => e instanceof Error && /unescaped control character/.test(e.message),
+      ),
+  })
 })

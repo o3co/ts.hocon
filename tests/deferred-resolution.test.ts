@@ -231,7 +231,7 @@ describe('Config._renderJSONForTest', () => {
   // Every unquoted-starts fixture Lightbend reads renders to JSON equal to its
   // expected JSON (the differential harness compares this render).
   it('renders the unquoted-starts fixtures as Lightbend does', () => {
-    const confDir = fileURLToPath(new URL('./lightbend/testdata/unquoted-starts', import.meta.url))
+    const confDir = fileURLToPath(new URL('./lightbend/testdata/hocon/unquoted-starts', import.meta.url))
     const expectedDir = fileURLToPath(new URL('./lightbend/testdata/expected/unquoted-starts', import.meta.url))
     const names = readdirSync(confDir).filter((f) => f.endsWith('.conf')).map((f) => f.slice(0, -5))
     let checked = 0

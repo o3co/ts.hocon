@@ -11,21 +11,16 @@
  * region of an optional cycle break. Values are Lightbend 1.4.10's, or the
  * reference model's where Lightbend's answer depends on key names (noted).
  *
- * Fixtures (o3co/xx.hocon#136; the .conf files are tracked, the expected
- * sidecars are fetched by `make testdata` — the fixture block skips when they
- * are absent):
+ * Fixtures (o3co/xx.hocon#136; fetched by `make testdata` — the fixture block
+ * fails when they are absent):
  *   tests/lightbend/testdata/hocon/optional-cycle-repeat/oc01-oc06
  * The §10.3 fixtures (rv139–rv149) run in resolution-window-fixtures.
  */
 import { describe, expect, it } from 'vitest'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { ResolutionLimitError, ResolveError } from '../src/errors.js'
 import { parse, parseFile, parseStringWithOptions } from '../src/index.js'
+import { listFixtures, runFixtureGroup, sidecarFailures } from './_helpers/fixture-group.js'
 
-const ocDir = fileURLToPath(new URL('./lightbend/testdata/hocon/optional-cycle-repeat', import.meta.url))
-const ocExpectedDir = fileURLToPath(new URL('./lightbend/testdata/expected/optional-cycle-repeat', import.meta.url))
 
 const load = (src: string): unknown => parse(src, { env: {} }).toObject()
 const twice = (lines: string[]): string => `${lines.join('\n')}\n${lines.join('\n')}\n`
@@ -193,30 +188,14 @@ describe('allowUnresolved after a cycle break', () => {
   })
 })
 
-describe('o3co/xx.hocon#136 fixture conformance (oc01-oc06)', () => {
-  // `-inner.conf` files are include targets, not fixtures.
-  const names = existsSync(ocDir)
-    ? readdirSync(ocDir)
-        .filter((f) => f.endsWith('.conf') && !f.endsWith('-inner.conf'))
-        .map((f) => f.slice(0, -'.conf'.length))
-        .sort()
-    : []
-  const errorNames = names.filter((n) => existsSync(join(ocExpectedDir, `${n}.error`)))
-  const successNames = names.filter((n) => existsSync(join(ocExpectedDir, `${n}-expected.json`)))
-  const present = errorNames.length + successNames.length > 0
-  it.skipIf(!present)('discovered the fixtures (testdata present)', () => {
-    expect(errorNames.length + successNames.length).toBe(names.length)
-    expect(names.length).toBeGreaterThanOrEqual(6)
+describe('o3co/xx.hocon#136 fixture conformance (optional-cycle-repeat)', () => {
+  // Every fixture in testdata/hocon/optional-cycle-repeat/ (tests/_helpers/fixture-group.ts):
+  // a `.error` sidecar means a ResolveError. `-inner.conf` files are include
+  // targets, not fixtures.
+  runFixtureGroup({
+    group: 'optional-cycle-repeat',
+    minFixtures: 6,
+    fixtures: listFixtures('optional-cycle-repeat', { skipFile: file => file.endsWith('-inner.conf') }),
+    check: f => sidecarFailures(f, () => parseFile(f.path, { env: {} }).toObject(), e => e instanceof ResolveError),
   })
-  for (const name of errorNames) {
-    it(`${name}: rejected with a ResolveError (.error sidecar)`, () => {
-      expect(() => parseFile(join(ocDir, `${name}.conf`), { env: {} })).toThrow(ResolveError)
-    })
-  }
-  for (const name of successNames) {
-    it(`${name}: parses to expected JSON`, () => {
-      const want = JSON.parse(readFileSync(join(ocExpectedDir, `${name}-expected.json`), 'utf-8'))
-      expect(parseFile(join(ocDir, `${name}.conf`), { env: {} }).toObject()).toEqual(want)
-    })
-  }
 })

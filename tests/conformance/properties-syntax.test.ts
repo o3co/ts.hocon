@@ -16,37 +16,16 @@
 // compared straight against the sidecar.
 
 import { describe, it, expect } from 'vitest'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { listFixtures, runFixtureGroup, sidecarFailures } from '../_helpers/fixture-group.js'
 import { parseProperties } from '../../src/internal/properties/properties.js'
 
-const fixtureDir = fileURLToPath(
-  new URL('../lightbend/testdata/hocon/properties-syntax', import.meta.url),
-)
-const expectedDir = fileURLToPath(
-  new URL('../lightbend/testdata/expected/properties-syntax', import.meta.url),
-)
-
-describe('S23.5/S23.6 conformance — properties-syntax fixtures (ps01-ps05)', () => {
-  // expected/ is fetched, not vendored; skip in a fresh checkout rather than
-  // surfacing fs errors. Same guard as properties-conflict.test.ts.
-  if (!existsSync(fixtureDir) || !existsSync(expectedDir)) {
-    it.skip('fixtures unavailable — run `make testdata`', () => {})
-    return
-  }
-
-  const entries = readdirSync(fixtureDir)
-    .sort()
-    .filter(f => f.endsWith('.properties'))
-
-  for (const entry of entries) {
-    const base = entry.replace('.properties', '')
-
-    it(`${entry} — matches the Lightbend oracle`, () => {
-      const result = parseProperties(readFileSync(join(fixtureDir, entry), 'utf-8'))
-      const expected = JSON.parse(readFileSync(join(expectedDir, `${base}-expected.json`), 'utf-8'))
-      expect(result).toEqual(expected)
-    })
-  }
+describe('S23.5/S23.6 conformance — properties-syntax fixtures', () => {
+  // Every fixture in testdata/hocon/properties-syntax/ (tests/_helpers/fixture-group.ts)
+  // parses to its -expected.json.
+  runFixtureGroup({
+    group: 'properties-syntax',
+    fixtures: listFixtures('properties-syntax', { ext: ['.properties'] }),
+    check: f => sidecarFailures(f, () => parseProperties(f.text()), () => true),
+    title: f => `${f.file} — matches the Lightbend oracle`,
+  })
 })
