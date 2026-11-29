@@ -51,7 +51,6 @@ const numberReaders = (key: 'expectInt' | 'expectDouble', getter: FailureKind, s
 const XX171_PADDING: KnownGap = {
   reason: 'pending o3co/xx.hocon#171: padding of code points <= U+0020 around a number string (Lightbend trims it)',
   failures: [...numberReaders('expectInt', 'threw', 'threw'), ...numberReaders('expectDouble', 'threw', 'threw')],
-  fixtureFrom: 'o3co/xx.hocon#172',
 }
 
 // "1.5" through the integer getter: Lightbend truncates it to 1; ts has no
@@ -59,7 +58,6 @@ const XX171_PADDING: KnownGap = {
 const XX171_FRACTION: KnownGap = {
   reason: 'pending o3co/xx.hocon#171: the integer getter on "1.5" (Lightbend truncates it to 1)',
   failures: numberReaders('expectInt', 'wrong-value', 'threw'),
-  fixtureFrom: 'o3co/xx.hocon#172',
 }
 
 const KNOWN_GAPS: ReadonlyMap<string, KnownGap> = new Map([
