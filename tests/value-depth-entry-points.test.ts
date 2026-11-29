@@ -16,28 +16,10 @@ import { buildTree, resolve } from '../src/internal/resolver/resolver.js'
 import { relativize } from '../src/internal/resolver/structure-builder.js'
 import { MAX_VALUE_DEPTH } from '../src/internal/depth.js'
 import { validate } from '../src/zod.js'
+import { nearlyFull } from './helpers/deep-caller.js'
 
 const D = '$'
 
-// A call that uses most of the stack before running `fn`: `go` recurses `n`
-// times, its capacity measured with `go` itself (frame sizes differ by engine
-// and platform), and 80% of it is used.
-const go = <T,>(n: number, fn: () => T): T => (n === 0 ? fn() : go(n - 1, fn))
-const capacity = (() => {
-  let lo = 0
-  let hi = 1 << 20
-  while (hi - lo > 64) {
-    const mid = (lo + hi) >> 1
-    try {
-      go(mid, () => 0)
-      lo = mid
-    } catch {
-      hi = mid // the engine's stack ran out
-    }
-  }
-  return lo
-})()
-const nearlyFull = <T,>(fn: () => T): T => go(Math.floor(capacity * 0.8), fn)
 
 // The outcome as text, taken on the shallow side: a deep value is compared by
 // its JSON (the engine's own serializer), never by a recursive deep-equal.
