@@ -23,6 +23,7 @@ import { listFixtures, runFixtureGroup, sidecarFailures } from './_helpers/fixtu
 describe('S13a.13 — self-ref look-back conformance (self-ref-lookback)', () => {
   runFixtureGroup({
     group: 'self-ref-lookback',
+    minFixtures: 16,
     fixtures: listFixtures('self-ref-lookback'),
     check: f => sidecarFailures(f, () => parse(f.text()).toObject(), e => e instanceof ResolveError),
   })

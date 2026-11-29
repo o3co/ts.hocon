@@ -34,6 +34,10 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Resolve the xx.hocon commit
+        id: xx
+        run: echo "sha=$(git ls-remote https://github.com/o3co/xx.hocon.git refs/heads/main | cut -f1)" >> "$GITHUB_OUTPUT"
+
       - name: Cache xx.hocon test data
         uses: actions/cache@v5
         with:
@@ -41,9 +45,10 @@ jobs:
             tests/lightbend/testdata
             tests/testdata/emitter-roundtrip
             .xx-hocon-version
-          # v3: every fixture is fetched (none is tracked); `make testdata`
-          # refetches unless the cached copy is at the current xx.hocon commit.
-          key: xx-hocon-testdata-v3-${{ hashFiles('.xx-hocon-version') }}
+          # v3: every fixture is fetched (none is tracked). Keyed by the xx.hocon
+          # commit, so a new commit saves a new cache; `make testdata` refetches
+          # unless the restored copy is at that commit.
+          key: xx-hocon-testdata-v3-${{ steps.xx.outputs.sha }}
           restore-keys: xx-hocon-testdata-v3-
 
       - name: Fetch xx.hocon test data

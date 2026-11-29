@@ -163,6 +163,7 @@ describe('runFixtureGroup', () => {
       {
         group: 'g2',
         dir: join(roots.hocon, 'g2'),
+        expectedDir: join(roots.expected, 'g2'),
         fixtures,
         check: f => sidecarFailures(f, read(f), e => (e as Error).message === 'boom'),
         overrides: { b4: f => expect(read(f)()).toEqual({ a: 4 }) },
@@ -178,6 +179,8 @@ describe('runFixtureGroup', () => {
   it('runs each fixture by its sidecar, a gap, an override, and a not-run entry', () => {
     const r = run()
     expect(r.outcome('g2: fixture directory fetched and not empty (make testdata)')).toBe('pass')
+    expect(r.outcome('expected/g2: fixture directory fetched and not empty (make testdata)')).toBe('pass')
+    expect(r.outcome('g2: found at least 1 fixture')).toBe('pass')
     expect(r.outcome('g2: every override and not-run entry names a fixture')).toBe('pass')
     expect(r.outcome('b1.conf: matches -expected.json')).toBe('pass')
     expect(r.outcome('b2.conf: matches -expected.json (known gap: see KNOWN_GAPS)')).toBe('pass')
@@ -226,9 +229,27 @@ describe('runFixtureGroup', () => {
     }
   })
 
-  it('a group with no fixtures registers only its guard', () => {
+  it('a group whose filters leave no fixture fails, its entries still checked', () => {
     const r = recorder()
-    runFixtureGroup({ group: 'empty', label: 'E', fixtures: [], check: () => [] }, r.reg)
-    expect([...r.tests.keys()]).toEqual(['E: fixture directory fetched and not empty (make testdata)'])
+    runFixtureGroup(
+      {
+        group: 'empty',
+        label: 'E',
+        dir: join(roots.hocon, 'g2'),
+        sidecars: false,
+        minFixtures: 3,
+        fixtures: [],
+        check: () => [],
+        overrides: { b1: () => {} },
+      },
+      r.reg,
+    )
+    expect([...r.tests.keys()]).toEqual([
+      'E: fixture directory fetched and not empty (make testdata)',
+      'E: found at least 3 fixtures',
+      'E: every override and not-run entry names a fixture',
+    ])
+    expect(r.outcome('E: found at least 3 fixtures')).toMatch(/expected 0 to be greater than or equal to 3/)
+    expect(r.outcome('E: every override and not-run entry names a fixture')).toMatch(/b1/)
   })
 })

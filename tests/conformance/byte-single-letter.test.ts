@@ -31,6 +31,7 @@ const bytes = (want: number) => (f: Fixture): void => {
 describe('S21.4 conformance — byte-single-letter fixtures', () => {
   runFixtureGroup({
     group: 'byte-single-letter',
+    minFixtures: 9,
     fixtures: listFixtures('byte-single-letter'),
     check: f => sidecarFailures(f, () => parse(f.text()).toObject(), () => true),
     overrides: {

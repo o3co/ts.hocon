@@ -10,8 +10,8 @@
 // ar03-inner.conf is a sibling include-target, not a standalone fixture
 // (see xx.hocon fixture-conventions §Sibling include-target files).
 //
-// Fixtures from: tests/lightbend/testdata/hocon/array-root/ (synced via
-// `make testdata`; the suite skips when the group is not yet synced).
+// Fixtures from: tests/lightbend/testdata/hocon/array-root/ (fetched by
+// `make testdata`; the suite fails when the group is missing or empty).
 
 import { describe } from 'vitest'
 import { parseFile } from '../../src/index.js'
@@ -23,6 +23,7 @@ describe('S3.5 conformance — array-root fixtures must error', () => {
   // type error (not a syntax error). `*-inner.conf` files are include targets.
   runFixtureGroup({
     group: 'array-root',
+    minFixtures: 3,
     fixtures: listFixtures('array-root', { skipFile: file => file.endsWith('-inner.conf') }),
     check: f =>
       sidecarFailures(

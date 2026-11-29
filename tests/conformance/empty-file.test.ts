@@ -10,8 +10,8 @@
 // The `{}` -expected.json sidecars in xx.hocon are normative as-is; no
 // per-impl override applies.
 //
-// Fixtures from: tests/lightbend/testdata/hocon/empty-file/ef01-ef06.conf
-// (copied from xx.hocon via local fixture sync)
+// Fixtures from: tests/lightbend/testdata/hocon/empty-file/ (fetched by
+// `make testdata`)
 
 import { describe, expect, it } from 'vitest'
 import { listFixtures, runFixtureGroup, sidecarFailures } from '../_helpers/fixture-group.js'
@@ -23,6 +23,7 @@ describe('S3.1 conformance — empty-file fixtures parse to {}', () => {
   // -expected.json, {}.
   runFixtureGroup({
     group: 'empty-file',
+    minFixtures: 6,
     fixtures: listFixtures('empty-file'),
     check: f => sidecarFailures(f, () => parse(f.text()).toObject(), () => true),
     title: f => `${f.file} — empty/whitespace/comment-only document parses to {}`,

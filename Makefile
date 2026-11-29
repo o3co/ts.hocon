@@ -17,7 +17,7 @@ FETCHED := testdata/hocon:tests/lightbend/testdata/hocon \
 
 testdata:
 	@set -e; \
-	remote_sha=$$(curl -sf "https://api.github.com/repos/$(TESTDATA_REPO)/commits/$(TESTDATA_REF)" | grep '"sha"' | head -1 | cut -d'"' -f4); \
+	remote_sha=$$(git ls-remote "https://github.com/$(TESTDATA_REPO).git" "refs/heads/$(TESTDATA_REF)" | cut -f1); \
 	[ -n "$$remote_sha" ] || { echo "cannot read the $(TESTDATA_REPO) $(TESTDATA_REF) commit" >&2; exit 1; }; \
 	present=1; \
 	for pair in $(FETCHED); do [ -d "$${pair#*:}" ] || present=0; done; \
@@ -28,6 +28,8 @@ testdata:
 	trap 'rm -rf "$$tmpdir"' EXIT INT TERM; \
 	curl -sfL "https://github.com/$(TESTDATA_REPO)/archive/$$remote_sha.tar.gz" -o "$$tmpdir/archive.tar.gz"; \
 	tar xzf "$$tmpdir/archive.tar.gz" -C "$$tmpdir" --strip-components=1; \
+	: "The version file goes first, so a fetch stopped halfway refetches next time."; \
+	rm -f .xx-hocon-version; \
 	for pair in $(FETCHED); do \
 	  src="$${pair%%:*}"; dst="$${pair#*:}"; \
 	  case "$$dst" in tests/?*) ;; *) echo "refusing to replace $$dst" >&2; exit 1 ;; esac; \

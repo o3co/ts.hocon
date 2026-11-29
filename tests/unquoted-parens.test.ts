@@ -24,6 +24,7 @@ import { listFixtures, runFixtureGroup, sidecarFailures } from './_helpers/fixtu
 describe('unquoted-parens — fixture conformance (xx.hocon#34)', () => {
   runFixtureGroup({
     group: 'unquoted-parens',
+    minFixtures: 6,
     fixtures: listFixtures('unquoted-parens'),
     check: f => sidecarFailures(f, () => parse(f.text()).toObject(), () => true),
   })

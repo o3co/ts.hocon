@@ -32,6 +32,7 @@ import { listFixtures, runFixtureGroup, sidecarFailures } from './_helpers/fixtu
 describe('unquoted-starts fixtures (xx.hocon#110)', () => {
   runFixtureGroup({
     group: 'unquoted-starts',
+    minFixtures: 67,
     fixtures: listFixtures('unquoted-starts'),
     check: f => sidecarFailures(f, () => parse(f.text()).toObject(), e => e instanceof ParseError),
     overrides: {

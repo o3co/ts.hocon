@@ -161,8 +161,16 @@ export interface GroupRun {
   readonly group: string
   /** The name tests use for the group (default: `group`). */
   readonly label?: string
-  /** The directory the guard checks (default: the group's fetched one). */
+  /** The directories the guards check (default: the group's fetched ones). */
   readonly dir?: string
+  readonly expectedDir?: string
+  /**
+   * Whether the group has sidecars: then its expected/ directory is guarded
+   * too (default true; false for a group whose assertions are all overrides).
+   */
+  readonly sidecars?: boolean
+  /** The fewest fixtures the group may have (default 1). */
+  readonly minFixtures?: number
   readonly fixtures: readonly Fixture[]
   /** The sidecar check of one fixture (not called for `sidecar: 'none'`). */
   readonly check: (fixture: Fixture) => Failure[]
@@ -186,14 +194,18 @@ export function runFixtureGroup(run: GroupRun, reg: Registrar = vitestRegistrar)
   const notRun = run.notRun ?? {}
   const gaps = run.gaps ?? new Map<string, KnownGap>()
   guardFixtureDir(label, run.dir ?? join(HOCON_DIR, group), undefined, reg)
+  if (run.sidecars ?? true) guardFixtureDir(`expected/${label}`, run.expectedDir ?? join(EXPECTED_DIR, group), undefined, reg)
+  const min = run.minFixtures ?? 1
+  // The directory holding files is not enough: the filters may leave none.
+  reg.test(`${label}: found at least ${min} fixture${min === 1 ? '' : 's'}`, () => {
+    expect(fixtures.length).toBeGreaterThanOrEqual(min)
+  })
 
   const ids = new Set(fixtures.map(f => f.id))
   const unknown = [...Object.keys(overrides), ...Object.keys(notRun)].filter(id => !ids.has(id))
-  if (fixtures.length > 0) {
-    reg.test(`${label}: every override and not-run entry names a fixture`, () => {
-      expect(unknown, 'entries for fixtures the group does not have').toEqual([])
-    })
-  }
+  reg.test(`${label}: every override and not-run entry names a fixture`, () => {
+    expect(unknown, 'entries for fixtures the group does not have').toEqual([])
+  })
 
   const { run: cases, unpublished, missing } = planGapCases(
     fixtures.map(f => f.id),

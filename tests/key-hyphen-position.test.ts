@@ -19,6 +19,7 @@ import { listFixtures, runFixtureGroup, sidecarFailures } from './_helpers/fixtu
 describe('key-hyphen-position — fixture conformance (xx.hocon#42, E13)', () => {
   runFixtureGroup({
     group: 'key-hyphen-position',
+    minFixtures: 8,
     fixtures: listFixtures('key-hyphen-position'),
     check: f => sidecarFailures(f, () => parse(f.text()).toObject(), () => true),
   })

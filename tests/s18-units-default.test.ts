@@ -103,6 +103,8 @@ const ASSERTIONS: Record<string, (f: Fixture) => void> = {
 describe('S18.1 + S18.4 — units-default fixtures', () => {
   runFixtureGroup({
     group: 'units-default',
+    sidecars: false,
+    minFixtures: 41,
     fixtures: listFixtures('units-default'),
     check: () => [],
     overrides: ASSERTIONS,

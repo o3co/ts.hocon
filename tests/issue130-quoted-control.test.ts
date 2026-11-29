@@ -7,9 +7,8 @@
  *
  * The emitter half (E18 decision 5) is in render-hocon.test.ts.
  *
- * Fixtures (xx.hocon; the .conf files are tracked, the expected sidecars are
- * fetched by `make testdata`):
- *   tests/lightbend/testdata/hocon/quoted-control/qc01-qc12
+ * Fixtures (xx.hocon, fetched by `make testdata`): every fixture in
+ *   tests/lightbend/testdata/hocon/quoted-control/
  */
 import { describe, expect, it } from 'vitest'
 import { ParseError } from '../src/errors.js'

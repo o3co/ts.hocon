@@ -54,6 +54,7 @@ describe('Lightbend HOCON suite tests (root mirror)', () => {
   runFixtureGroup({
     group: '.',
     label: 'Lightbend root mirror',
+    minFixtures: 15,
     fixtures: listFixtures('.', { sidecarOnly: true }),
     check: f => sidecarFailures(f, () => parse(f.text(), { baseDir: f.dir }).toObject(), () => true),
     title: f => (f.sidecar === 'error' ? `${f.file} should error` : f.file),

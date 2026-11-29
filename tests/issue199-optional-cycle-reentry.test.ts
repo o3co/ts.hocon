@@ -11,9 +11,8 @@
  * region of an optional cycle break. Values are Lightbend 1.4.10's, or the
  * reference model's where Lightbend's answer depends on key names (noted).
  *
- * Fixtures (o3co/xx.hocon#136; the .conf files are tracked, the expected
- * sidecars are fetched by `make testdata` — the fixture block skips when they
- * are absent):
+ * Fixtures (o3co/xx.hocon#136; fetched by `make testdata` — the fixture block
+ * fails when they are absent):
  *   tests/lightbend/testdata/hocon/optional-cycle-repeat/oc01-oc06
  * The §10.3 fixtures (rv139–rv149) run in resolution-window-fixtures.
  */
@@ -195,6 +194,7 @@ describe('o3co/xx.hocon#136 fixture conformance (optional-cycle-repeat)', () => 
   // targets, not fixtures.
   runFixtureGroup({
     group: 'optional-cycle-repeat',
+    minFixtures: 6,
     fixtures: listFixtures('optional-cycle-repeat', { skipFile: file => file.endsWith('-inner.conf') }),
     check: f => sidecarFailures(f, () => parseFile(f.path, { env: {} }).toObject(), e => e instanceof ResolveError),
   })

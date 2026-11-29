@@ -206,6 +206,8 @@ const ASSERTIONS: Record<string, readonly [title: string, check: () => void]> = 
 describe('E11 conformance — include-package fixtures', () => {
   runFixtureGroup({
     group: 'include-package',
+    sidecars: false,
+    minFixtures: 14,
     fixtures: listFixtures('include-package'),
     check: () => [],
     title: f => `${f.id}: ${ASSERTIONS[f.id]?.[0] ?? 'ts assertion'}`,

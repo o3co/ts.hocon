@@ -34,6 +34,7 @@ function loadFixture(name: string): ReturnType<typeof parse> {
 describe('S15 — numeric-obj-array parse-tree conformance', () => {
   runFixtureGroup({
     group: 'numeric-obj-array',
+    minFixtures: 17,
     fixtures: listFixtures('numeric-obj-array'),
     check: f => sidecarFailures(f, () => parse(f.text()).toObject(), e => e instanceof ResolveError),
   })

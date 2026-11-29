@@ -10,6 +10,7 @@ import { listFixtures, runFixtureGroup, sidecarFailures } from '../_helpers/fixt
 describe('subst-tokenize conformance', () => {
   runFixtureGroup({
     group: 'subst-tokenize',
+    minFixtures: 31,
     fixtures: listFixtures('subst-tokenize'),
     check: f => sidecarFailures(f, () => parse(f.text()).toObject(), () => true),
   })

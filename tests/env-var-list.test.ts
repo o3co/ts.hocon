@@ -20,6 +20,7 @@ import { listFixtures, runFixtureGroup, sidecarFailures } from './_helpers/fixtu
 describe('S13c — env-var list expansion conformance (env-var-list)', () => {
   runFixtureGroup({
     group: 'env-var-list',
+    minFixtures: 15,
     fixtures: listFixtures('env-var-list', { skipFile: file => file.endsWith('-inner.conf') }),
     check: f =>
       sidecarFailures(

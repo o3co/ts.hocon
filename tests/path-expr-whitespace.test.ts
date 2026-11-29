@@ -20,6 +20,7 @@ import { listFixtures, runFixtureGroup, sidecarFailures } from './_helpers/fixtu
 describe('path-expr-whitespace — fixture conformance (xx.hocon#42, E13)', () => {
   runFixtureGroup({
     group: 'path-expr-whitespace',
+    minFixtures: 7,
     fixtures: listFixtures('path-expr-whitespace'),
     check: f => sidecarFailures(f, () => parse(f.text()).toObject(), () => true),
   })

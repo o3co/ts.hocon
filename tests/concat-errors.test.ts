@@ -17,6 +17,7 @@ const confDir = join(HOCON_DIR, 'concat-errors')
 describe('S10 concat type-check — concat-errors fixture conformance', () => {
   runFixtureGroup({
     group: 'concat-errors',
+    minFixtures: 15,
     fixtures: listFixtures('concat-errors'),
     check: f => sidecarFailures(f, () => parse(f.text()).toObject(), e => e instanceof ResolveError),
   })
