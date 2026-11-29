@@ -86,7 +86,9 @@ describe('value size: at most MAX_VALUE_CONTAINERS objects and lists', () => {
   it('the cap is 5,000,000, and its error names the origin', () => {
     expect(MAX_VALUE_CONTAINERS).toBe(5_000_000)
     const e = new ValueSizeError().withOrigin('app.conf')
-    expect(e).toBeInstanceOf(ResolveError)
+    expect(e).toBeInstanceOf(ResolveError) // the contract with the 1.14.x line: instanceof ResolveError and the message
+    expect(e.name).toBe('ValueSizeError')
+    expect(String(e)).toBe('ValueSizeError: app.conf: resolved value too large: more than 5000000 objects and lists')
     expect(e.message).toBe('app.conf: resolved value too large: more than 5000000 objects and lists')
     const bare = new ValueSizeError()
     expect(bare.withOrigin(undefined)).toBe(bare)
@@ -138,7 +140,7 @@ describe('value size: what is counted is the returned value', { timeout: 180_000
 
   it('parse and resolve(): 5,000,000 returned load, 5,000,001 is the typed error', () => {
     expect(outcome(() => parse(shared(997), { env: {}, originDescription: 'big.conf' }))).toBe('loads, isResolved true')
-    expect(outcome(() => parse(shared(998), { env: {}, originDescription: 'big.conf' }))).toMatch(/^ResolveError: big\.conf: resolved value too large/)
+    expect(outcome(() => parse(shared(998), { env: {}, originDescription: 'big.conf' }))).toMatch(/^ValueSizeError: big\.conf: resolved value too large/)
     expect(outcome(() => unresolved(shared(997)).resolve())).toBe('loads, isResolved true')
     expect(() => unresolved(shared(998)).resolve()).toThrow(TOO_LARGE)
   })
@@ -157,6 +159,18 @@ describe('value size: what is counted is the returned value', { timeout: 180_000
     // 1 + 4 × 1,001,001 + 995 × 1,001 = 5,000,000
     expect(outcome(() => unresolved(receiver('')).resolveWith(source))).toBe('loads, isResolved true')
     expect(() => unresolved(receiver('z = {}')).resolveWith(source)).toThrow(TOO_LARGE)
+  })
+
+  it('allowUnresolved: a dropped value shared at many places is searched once, not per place', () => {
+    // z: 2^21 containers, counted once; x holds it next to a placeholder (dropped);
+    // p_K holds x at 2^K places. Searching it per place took hours at K = 19.
+    const lines = ['z = [1]', ...Array(21).fill('z = ${z} [${z}]'), 'x = [${m}, ${z}]', 'p0 = { a = ${x} }']
+    for (let k = 1; k <= 19; k++) lines.push(`p${k} = { l = \${p${k - 1}}, r = \${p${k - 1}} }`)
+    const t = Date.now()
+    const c = unresolved(lines.join('\n')).resolve({ allowUnresolved: true })
+    expect(c.isResolved()).toBe(false)
+    expect(c.has(`p19${'.l'.repeat(19)}.a`)).toBe(true) // dropped from the returned value, kept in the pending view
+    expect(Date.now() - t).toBeLessThan(60_000)
   })
 
   it('allowUnresolved: what stripping drops is not counted (probe 2)', () => {

@@ -222,8 +222,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shares between places is converted once and shared in the returned tree,
   so the cost is the distinct values (`w_i` at the cap takes about 8 MB, not
   1.1 GB); a value both too deep and too large is reported as too large.
-  **Workaround**: reference the shared value instead of copying it into
-  every field.
+  So the same `ReadonlyHoconValue` object can appear at several paths
+  (`getValue('a') === getValue('b')` after `b = ${a}`): values are read-only,
+  and casting one to mutable and editing it edits every place. Scalars are not
+  counted, so a value with many scalars at many places loads, and what copies
+  it per place (`toObject`, `renderHocon`, `withFallback` of the Config) pays
+  for every place. **Workaround**: reference the shared value instead of
+  copying it into every field.
+- The depth and size bounds are `ResolveError` subclasses with their own
+  `name`: `NestingError` ("resolved value nested too deeply" / "resolution
+  nested too deeply") and `ValueSizeError` ("resolved value too large"). Code
+  that checked `err.name === 'ResolveError'` should use
+  `err instanceof ResolveError` instead, which holds for both (and is how the
+  1.14.x line, which throws a plain `ResolveError` with the same message, is
+  matched).
 
 ### Fixed
 

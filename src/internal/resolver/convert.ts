@@ -273,16 +273,40 @@ export function pendingView(root: Obj): HoconObject {
 
 /** Whether a public value tree holds a {@link Placeholder} anywhere. */
 export function valContainsPlaceholders(v: unknown): boolean {
-  const todo: unknown[] = [v]
+  // Children first, each container's answer kept: a value shared between
+  // places (toHocon shares what the resolver shares) is searched once, not
+  // once per place. Public values never change, so the answer holds.
+  const todo: Array<{ readonly x: unknown; done?: true }> = [{ x: v }]
   while (todo.length > 0) {
-    const x = todo.pop()
+    const top = todo[todo.length - 1]!
+    const x = top.x
     if (x instanceof Placeholder) return true
     const hv = x as HoconValue
-    if (hv.kind === 'object') for (const c of hv.fields.values()) todo.push(c)
-    else if (hv.kind === 'array') for (const c of hv.items) todo.push(c)
+    if ((hv.kind !== 'object' && hv.kind !== 'array') || HOLDS_PLACEHOLDER.has(hv)) {
+      todo.pop()
+      if (HOLDS_PLACEHOLDER.get(hv) === true) return true
+      continue
+    }
+    const kids = hv.kind === 'object' ? [...hv.fields.values()] : hv.items
+    if (top.done) {
+      todo.pop()
+      HOLDS_PLACEHOLDER.set(hv, false) // a child holding one has returned true already
+      continue
+    }
+    top.done = true
+    for (const c of kids) {
+      if (c instanceof Placeholder || HOLDS_PLACEHOLDER.get(c as HoconValue) === true) {
+        HOLDS_PLACEHOLDER.set(hv, true)
+        return true
+      }
+      todo.push({ x: c })
+    }
   }
   return false
 }
+
+/** Whether a public container holds a placeholder, once asked (see valContainsPlaceholders). */
+const HOLDS_PLACEHOLDER = new WeakMap<HoconValue, boolean>()
 
 /** What a getter probe sees at a path (see {@link probe}). */
 export type Probe =
