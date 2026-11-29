@@ -221,6 +221,11 @@ describe('allowUnresolved (§8.2)', () => {
     expect(cfg.has('b.extra')).toBe(false)
     expect(cfg.getValue('b.extra')).toBeUndefined()
     expect(() => cfg.getValue('b')).toThrow(NotResolvedError)
+    // A key an earlier receiver assignment writes stays unresolved, not missing.
+    const earlier = deferred('b = {y = ${missingY}}\nb = ${missingObj}\nb = {x = 1}').resolveWith(parse('', { env: {} }), PARTIAL)
+    expect(probeOf(earlier, 'b.y')).toBe('NotResolved')
+    expect(() => earlier.getValue('b.y')).toThrow(NotResolvedError)
+    expect(probeOf(earlier, 'b.x')).toBe('1')
   })
   it('an idempotent resolve keeps how the getters read', () => {
     const cfg = deferred('a = ${n}\nn = 1').resolve(PARTIAL)

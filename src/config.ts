@@ -17,6 +17,7 @@ import {
   stripPlaceholders,
   treeFromValue,
   treeKeyShape,
+  treeKeyUnion,
   valContainsPlaceholders,
   withFallbackTree,
 } from './internal/resolver/resolver.js'
@@ -51,7 +52,7 @@ export class Config {
    * kept stack's top object only where the key's stack ignores fallbacks).
    */
   private readonly _kept: boolean
-  /** @internal resolveWith: the receiver's key shape, which a path read through a kept stack keeps to. */
+  /** @internal resolveWith: the keys the receiver writes in any assignment (treeKeyUnion), which a path read through a kept stack keeps to. */
   private readonly _shape: (HoconValue & { kind: 'object' }) | undefined
 
   constructor(
@@ -496,8 +497,7 @@ export class Config {
     // decision 9), built from the receiver's tree: this.root omits
     // placeholder keys, which would wrongly filter them out even after the
     // source resolved them.
-    const shape = treeKeyShape(receiverTree)
-    const filtered = filterByReceiverShape(resolved, shape)
+    const filtered = filterByReceiverShape(resolved, treeKeyShape(receiverTree))
 
     // Under allowUnresolved, strip what is still unresolved (as resolve() does).
     if (opts.allowUnresolved) {
@@ -510,7 +510,7 @@ export class Config {
         pending: hadPlaceholders ? filtered : undefined,
         resolveOpts: hadPlaceholders ? resolveOpts : undefined,
         kept: true,
-        shape,
+        shape: treeKeyUnion(receiverTree),
       })
     }
 

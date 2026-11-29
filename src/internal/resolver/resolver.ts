@@ -147,6 +147,37 @@ export function treeKeyShape(tree: Tree): HoconObject {
 }
 
 /**
+ * The keys a receiver writes at each path in any of its assignments: every
+ * object entry of a key's stack is merged in, not only the top one. A key
+ * none of whose entries is an object is a leaf: anything below it comes from
+ * the receiver's own value (a substitution it wrote). Paths read through a
+ * kept stack after resolveWith keep to it.
+ */
+export function treeKeyUnion(tree: Tree): HoconObject {
+  const fields = new Map<string, HoconValue>()
+  for (const [k, s] of tree.fields) {
+    let shape: HoconValue = LEAF
+    for (const e of s.stack) if (e instanceof Obj) shape = unionShape(shape, treeKeyUnion(e))
+    fields.set(k, shape)
+  }
+  return { kind: 'object', fields }
+}
+
+const LEAF: HoconValue = { kind: 'scalar', raw: '', valueType: 'null' }
+
+/** Both shapes' keys; an object's keys win over a leaf (only object entries say which keys a receiver writes). */
+function unionShape(a: HoconValue, b: HoconValue): HoconValue {
+  if (a.kind !== 'object') return b
+  if (b.kind !== 'object') return a
+  const fields = new Map(a.fields)
+  for (const [k, v] of b.fields) {
+    const had = fields.get(k)
+    fields.set(k, had === undefined ? v : unionShape(had, v))
+  }
+  return { kind: 'object', fields }
+}
+
+/**
  * `v` without its unresolved values, and whether it had any. An object keeps
  * its resolved fields; any other value holding a placeholder anywhere is
  * dropped whole.
