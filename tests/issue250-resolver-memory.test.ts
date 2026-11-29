@@ -143,7 +143,7 @@ describe('ts.hocon#250: toObject converts values of any depth', () => {
       })
 
       it('makes own data properties, whatever Array.prototype defines', () => {
-        const intercepted: unknown[] = []
+        let intercepted = 0 // a counter: pushing onto an array would reach the accessor itself
         const cfg = wrap(valueOf('a = [1, [2]]\nb { c = 3 }'), n)
         let out: unknown
         // Only the conversion runs while Array.prototype has the accessors;
@@ -153,7 +153,7 @@ describe('ts.hocon#250: toObject converts values of any depth', () => {
           Object.defineProperty(Array.prototype, i, {
             configurable: true,
             get() { return 'inherited' },
-            set(v) { intercepted.push(v) },
+            set() { intercepted++ },
           })
         }
         try {
@@ -170,7 +170,7 @@ describe('ts.hocon#250: toObject converts values of any depth', () => {
         expect(Object.getOwnPropertyDescriptor(v.a, '0')?.value).toBe(1)
         expect(Object.getOwnPropertyDescriptor(v.a[1] as unknown[], '0')?.value).toBe(2)
         expect(v.b.c).toBe(3)
-        expect(intercepted).toEqual([])
+        expect(intercepted).toBe(0)
       })
 
       it('keeps the holes of a sparse array', () => {
@@ -278,7 +278,7 @@ describe('ts.hocon#250: the resolver cache is keyed by path segments', () => {
       return original.call(this, n, seg)
     })
     try {
-      parse(src)
+      parse(src, { env: {} })
     } finally {
       reserve.mockRestore()
     }
@@ -294,7 +294,7 @@ describe('ts.hocon#250: the resolver cache is keyed by path segments', () => {
     // An object before the cycle: the path goes back to each field's parent.
     ['r3c after a nested object', 'o.a = { m = { n = 1 } }\no.x = 2\no.x = ${?o}\no.y = { z = ${?o.y.z} }\no.y.z = ${?o}\no.x = ${?o.x}\no.y = { x = ${?o.y} }\no.y = { q = ${?o.y.z} }\n', 'o.x.x.x.x.y.z.y.z.x.y.z.x.y.x'],
   ])('%s: the value budget names the same key as 1.14.4', (_name, src, key) => {
-    expect(() => parse(src)).toThrow(`resolved value too large: ${key} keeps growing (a cycle through nested objects?)`)
+    expect(() => parse(src, { env: {} })).toThrow(`resolved value too large: ${key} keeps growing (a cycle through nested objects?)`)
   })
 
   it('PathCache: an entry, its list form and the entries below it are separate', () => {
