@@ -126,7 +126,6 @@ describe('S8.1 — backtick is forbidden in unquoted strings (xx.hocon#68)', () 
 const XX170_COLON_EQUALS: KnownGap = {
   reason: 'ts.hocon#261: pending fix (xx.hocon#170)',
   failures: [{ check: 'parse', kind: 'no-error' }],
-  fixtureFrom: 'o3co/xx.hocon#170',
 }
 
 const KNOWN_GAPS: ReadonlyMap<string, KnownGap> = new Map([
