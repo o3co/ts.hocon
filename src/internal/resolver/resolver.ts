@@ -147,43 +147,6 @@ export function treeKeyShape(tree: Tree): HoconObject {
 }
 
 /**
- * The keys a receiver writes at each path, for paths read through a kept
- * stack after resolveWith. As {@link treeKeyShape}, a key whose top entry is
- * not an object is a leaf: anything below it comes from the receiver's own
- * value (a substitution it wrote). A key whose top entry is an object has the
- * keys of every object entry of its stack, earlier assignments included (they
- * show through a kept stack). Where two assignments disagree, a leaf wins.
- * Built with a worklist and maps of its own, so a deep or wide receiver costs
- * O(its size).
- */
-export function treeKeyUnion(tree: Tree): HoconObject {
-  const root = new Map<string, HoconValue>()
-  const todo: Array<readonly [Obj, Map<string, HoconValue>]> = [[tree, root]]
-  while (todo.length > 0) {
-    const [o, into] = todo.pop()!
-    for (const [k, s] of o.fields) {
-      const had = into.get(k)
-      if (had === LEAF) continue // a leaf wins
-      if (!(s.stack[0] instanceof Obj)) {
-        into.set(k, LEAF)
-        continue
-      }
-      let fields: Map<string, HoconValue>
-      if (had === undefined) {
-        fields = new Map()
-        into.set(k, { kind: 'object', fields })
-      } else {
-        fields = (had as HoconObject).fields
-      }
-      for (const e of s.stack) if (e instanceof Obj) todo.push([e, fields])
-    }
-  }
-  return { kind: 'object', fields: root }
-}
-
-const LEAF: HoconValue = { kind: 'scalar', raw: '', valueType: 'null' }
-
-/**
  * `v` without its unresolved values, and whether it had any. An object keeps
  * its resolved fields; any other value holding a placeholder anywhere is
  * dropped whole.

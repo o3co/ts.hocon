@@ -221,11 +221,14 @@ describe('allowUnresolved (§8.2)', () => {
     expect(cfg.has('b.extra')).toBe(false)
     expect(cfg.getValue('b.extra')).toBeUndefined()
     expect(() => cfg.getValue('b')).toThrow(NotResolvedError)
-    // A key an earlier receiver assignment writes stays unresolved, not missing.
+    // The shape is E12 decision 9's (the receiver's top assignments), the one
+    // the rest of the result is filtered by: a key only an earlier assignment
+    // writes is outside it.
     const earlier = deferred('b = {y = ${missingY}}\nb = ${missingObj}\nb = {x = 1}').resolveWith(parse('', { env: {} }), PARTIAL)
-    expect(probeOf(earlier, 'b.y')).toBe('NotResolved')
-    expect(() => earlier.getValue('b.y')).toThrow(NotResolvedError)
     expect(probeOf(earlier, 'b.x')).toBe('1')
+    expect(probeOf(earlier, 'b.y')).toBe('missing')
+    const nested = deferred('b = {a = 2}\nb = ${missing}\nb = {a = {x = 1}}').resolveWith(parse('', { env: {} }), PARTIAL)
+    expect(nested.getValue('b.a.y')).toBeUndefined()
     // A substitution on top: anything below it is the receiver's own value.
     const subst = deferred('b = {y = 2}\nb = ${obj}').resolveWith(parse('obj = {x = 1}\n', { env: {} }), PARTIAL)
     expect(subst.getNumber('b.x')).toBe(1)
