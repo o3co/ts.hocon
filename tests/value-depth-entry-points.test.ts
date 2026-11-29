@@ -78,23 +78,23 @@ const source = (levels: number) => fromMap({ d: nest(levels - 2) })
 
 describe('value depth: every entry point that walks a value tree, at 2,999 / 3,000 / 3,001 levels', { timeout: 120_000 }, () => {
   it('parse (the resolver and the conversion of its result) and toObject', () => {
-    sameOutcome((n) => parse(deepDoc(n), { env: {} }).toObject(), /^ResolveError: resolved value nested too deeply/)
+    sameOutcome((n) => parse(deepDoc(n), { env: {} }).toObject(), /^NestingError: resolved value nested too deeply/)
   })
 
   it('parse without resolving (the pending view), then resolve()', () => {
-    sameOutcome((n) => unresolved(deepDoc(n)).resolve().toObject(), /^ResolveError: resolved value nested too deeply/)
-    sameOutcome((n) => unresolved(`${deepDoc(n)}t = ${D}{k}\n`).isResolved(), /^ResolveError: resolved value nested too deeply/)
+    sameOutcome((n) => unresolved(deepDoc(n)).resolve().toObject(), /^NestingError: resolved value nested too deeply/)
+    sameOutcome((n) => unresolved(`${deepDoc(n)}t = ${D}{k}\n`).isResolved(), /^NestingError: resolved value nested too deeply/)
   })
 
   it('resolve({ allowUnresolved }) keeps a placeholder next to a deep value (pending view, strip, getters)', () => {
     sameOutcome((n) => {
       const c = unresolved(`${deepDoc(n)}u = ${D}{missing}\n`).resolve({ allowUnresolved: true })
       return [c.isResolved(), c.has('u'), c.toObject()]
-    }, /^ResolveError: resolved value nested too deeply/)
+    }, /^NestingError: resolved value nested too deeply/)
   })
 
   it('withFallback: a deep source under an unresolved receiver, then resolve()', () => {
-    sameOutcome((n) => receiver().withFallback(source(n)).resolve().toObject(), /^ResolveError: resolved value nested too deeply/)
+    sameOutcome((n) => receiver().withFallback(source(n)).resolve().toObject(), /^NestingError: resolved value nested too deeply/)
   })
 
   it('withFallback: two deep resolved trees merged level by level', () => {
@@ -107,7 +107,7 @@ describe('value depth: every entry point that walks a value tree, at 2,999 / 3,0
   })
 
   it('resolveWith: a deep source (merge, key shape, shape filter)', () => {
-    sameOutcome((n) => receiver().resolveWith(source(n)).toObject(), /^ResolveError: resolved value nested too deeply/)
+    sameOutcome((n) => receiver().resolveWith(source(n)).toObject(), /^NestingError: resolved value nested too deeply/)
   })
 
   // `k.k.….k = ${d}` with d = {x: 1}: the receiver's own keys go `levels` - 2
@@ -118,18 +118,18 @@ describe('value depth: every entry point that walks a value tree, at 2,999 / 3,0
     sameOutcome((n) => {
       const c = deepReceiver(n).resolveWith(fromMap({ d: { x: 1 }, e: 2 }))
       return [c.has('e'), c.getNumber(deepPath(n)), c.toObject()]
-    }, /^ResolveError: resolved value nested too deeply/)
+    }, /^NestingError: resolved value nested too deeply/)
     sameOutcome((n) => {
       const c = deepReceiver(n, `u = ${D}{missing}\n`).resolveWith(fromMap({ d: { x: 1 } }), { allowUnresolved: true })
       return [c.isResolved(), c.has('u'), c.has(deepPath(n)), c.toObject()]
-    }, /^ResolveError: resolved value nested too deeply/)
+    }, /^NestingError: resolved value nested too deeply/)
   })
 
   it('resolveWith({ allowUnresolved }): a deep source next to a placeholder', () => {
     sameOutcome((n) => {
       const c = unresolved(`w { v = ${D}{d} }\nu = ${D}{missing}\n`).resolveWith(source(n), { allowUnresolved: true })
       return [c.isResolved(), c.has('w.v'), c.toObject()]
-    }, /^ResolveError: resolved value nested too deeply/)
+    }, /^NestingError: resolved value nested too deeply/)
   })
 
   it('fromMap, objects and lists (a cyclic input meets the same bound)', () => {
@@ -183,8 +183,8 @@ describe('value depth: the structure builder, at 2,999 / 3,000 / 3,001 levels', 
   const load = (ast: AstNode) => Config._fromResolvedValue(resolve(ast, opts)).toObject()
 
   it('objects and lists built from the AST, then resolved', () => {
-    sameOutcome((n) => load(objects(n)), /^ResolveError: resolved value nested too deeply/)
-    sameOutcome((n) => load(lists(n)), /^ResolveError: resolved value nested too deeply/)
+    sameOutcome((n) => load(objects(n)), /^NestingError: resolved value nested too deeply/)
+    sameOutcome((n) => load(lists(n)), /^NestingError: resolved value nested too deeply/)
   })
 
   it('an included tree relativized under a prefix (no value bound here: every size builds)', () => {

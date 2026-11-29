@@ -505,12 +505,12 @@ describe('stack depth: the outcome does not depend on the caller\'s stack', () =
   // nestedChain(n): the root, w, then c_n … c_0 down `v`: n + 2 objects.
   it(`exactly ${MAX_VALUE_DEPTH} levels of objects resolve; one more is the typed error`, { timeout: 120_000 }, () => {
     expect(typeof outcome(nestedChain(MAX_VALUE_DEPTH - 2))).toBe('object')
-    expect(outcome(nestedChain(MAX_VALUE_DEPTH - 1))).toMatch(/^ResolveError: resolved value nested too deeply: more than 3000 levels/)
+    expect(outcome(nestedChain(MAX_VALUE_DEPTH - 1))).toMatch(/^NestingError: resolved value nested too deeply: more than 3000 levels/)
   })
   it(`past MAX_VALUE_DEPTH (${MAX_VALUE_DEPTH}) it is the same typed error with almost no stack left`, { timeout: 120_000 }, () => {
     const src = nestedChain(MAX_VALUE_DEPTH + 50)
     const shallow = outcome(src)
-    expect(shallow).toMatch(/^ResolveError: resolved value nested too deeply: more than 3000 levels/)
+    expect(shallow).toMatch(/^NestingError: resolved value nested too deeply: more than 3000 levels/)
     expect(nearlyFull(() => outcome(src))).toEqual(shallow)
   })
 })
@@ -538,6 +538,7 @@ describe('stack depth: nested reads through lazy objects are bounded', () => {
   it('the bound error names the origin description, as every resolve error does', () => {
     const e = new NestingError().withOrigin('app.conf')
     expect(e).toBeInstanceOf(ResolveError)
+    expect(e.name).toBe('NestingError')
     expect(e.message).toMatch(/^app\.conf: resolution nested too deeply/)
     const bare = new NestingError()
     expect(bare.withOrigin(undefined)).toBe(bare)

@@ -398,10 +398,10 @@ describe('the deferred API around resolved trees', () => {
     expect(deferred(`x = ${D}{a}`).resolveWith(fromMap({ a: [1, [2]] })).toObject()).toEqual({ x: [1, [2]] })
   })
   it('a resolved value nested past MAX_VALUE_DEPTH is a ResolveError naming the origin', () => {
-    const n = 20_000
-    const lines = [`c0 = ${D}{?c${n}}`]
-    for (let i = 1; i <= n; i++) lines.push(`c${i} = { v = ${D}{?c${i - 1}} }`)
-    const src = lines.join('\n')
+    // x is 2,990 objects deep; y wraps a copy of it in 20 lists: past 3,000
+    // levels, though far below the size bound (a value both too deep and too
+    // large is reported as too large, tests/value-size-cap.test.ts).
+    const src = `x${'.k'.repeat(2988)} = {}\ny = ${'['.repeat(20)}${D}{x}${']'.repeat(20)}\n`
     const cfg = parseStringWithOptions(src, { resolveSubstitutions: false, originDescription: 'deep.conf' })
     let err: unknown
     try {

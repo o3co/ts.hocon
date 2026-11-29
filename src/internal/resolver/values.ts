@@ -105,6 +105,7 @@ export class NestingError extends ResolveError {
       0,
       0,
     )
+    this.name = 'NestingError'
   }
 
   /** The same error naming `origin`, if there is one. */
@@ -129,6 +130,7 @@ export class ValueSizeError extends ResolveError {
       0,
       0,
     )
+    this.name = 'ValueSizeError'
   }
 
   /** The same error naming `origin`, if there is one. */
