@@ -72,11 +72,14 @@ export function fallback(
 }
 
 /**
- * `slot.stack := fallback(top, slot.stack)` at parse time (§2.2), without
- * copying the slot's stack when the rule puts `top` above it (F3, F4, F6 with
- * an unresolved object, F7): a key assigned N times builds in O(N) (§10.2).
- * The rules are {@link fallback}'s; they read only the existing top entry and
- * the number of entries.
+ * `slot.stack := fallback(top, slot.stack)` at parse time (§2.2), copying
+ * nothing (§10.2 item 8): the builder owns every object and stack it builds.
+ * When the rule puts `top` above the stack (F3, F4, F6 with an unresolved
+ * object, F7) the entries go on top in place, and F5 merges the new object
+ * into the existing one ({@link mergeInto}). So N writes to one key, or N keys
+ * added to one object (a dotted path, a nested key reached through F5, an
+ * include), build in O(N). The rules are {@link fallback}'s; they read only
+ * the existing top entry and the number of entries.
  */
 export function fallbackInto(slot: Slot, top: Stack): void {
   if (stackIgnoresFallbacks(top)) {
@@ -90,7 +93,7 @@ export function fallbackInto(slot: Slot, top: Stack): void {
   const t = top[0]!
   const e = slot.top
   if (t instanceof Obj && e instanceof Obj) {
-    slot.stack = [mergeObj(t, e, false)] // F5
+    mergeInto(e, t) // F5
     return
   }
   if (t instanceof Obj && isResolved(t)) {
@@ -98,6 +101,21 @@ export function fallbackInto(slot: Slot, top: Stack): void {
     return
   }
   slot.pushTops(top) // F6 (unresolved object) / F7
+}
+
+/**
+ * F5 at parse time, in place: `t` merged into `e`, the result `merge(t, e)`
+ * gives. A key in both gets `fallback(t.k, e.k)` on e's slot; a key only in
+ * `t` is appended with t's slot, so existing keys keep their position. The
+ * flag is e's. Both are objects the builder owns and drops `t` afterwards.
+ */
+function mergeInto(e: Obj, t: Obj): void {
+  const fields = e.fields
+  for (const [k, ts] of t.fields) {
+    const es = fields.get(k)
+    if (es === undefined) fields.set(k, ts)
+    else fallbackInto(es, ts.stack)
+  }
 }
 
 /** `t` with the flag set (F6). */

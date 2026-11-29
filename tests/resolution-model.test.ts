@@ -21,6 +21,7 @@ import { tokenize } from '../src/internal/lexer/lexer.js'
 import { parseTokens } from '../src/internal/parser/parser.js'
 import { buildTree } from '../src/internal/resolver/resolver.js'
 import { SubstitutionResolver } from '../src/internal/resolver/substitution-resolver.js'
+import { Obj } from '../src/internal/resolver/values.js'
 
 const ERR = 'ERR'
 
@@ -335,6 +336,64 @@ describe('§10.2 item 10: a deep path is looked up once per level', () => {
       proto.resolveObj = original
     }
     expect(calls).toBeLessThan(4 * n)
+  })
+})
+
+// §10.2 item 8: parse-time writes copy nothing. F3 / F4 put the new entries on
+// top of the existing stack, F5 merges the new object into the existing one,
+// for a key, a dotted path, a nested key reached through F5 and an include.
+// Copying is O(N²) for N writes to one key or N keys added to one object, so
+// the work of building N writes is counted (Map writes and array copies).
+describe('§10.2 item 8: parse-time writes copy nothing', () => {
+  const build = (src: string) => {
+    const opts = { env: {}, baseDir: undefined, readFileSync: (): string => { throw new Error('no files') } }
+    return buildTree(parseTokens(tokenize(src)), opts)
+  }
+  const work = (src: string) => {
+    const set = Map.prototype.set
+    const iter = Array.prototype[Symbol.iterator]
+    let n = 0
+    Map.prototype.set = function (this: Map<unknown, unknown>, k: unknown, v: unknown) {
+      n++
+      return set.call(this, k, v)
+    }
+    Array.prototype[Symbol.iterator] = function (this: unknown[]) {
+      const it = iter.call(this)
+      return Object.assign(Object.create(Object.getPrototypeOf(it)), {
+        next: () => {
+          n++
+          return it.next()
+        },
+      })
+    }
+    try {
+      build(src)
+    } finally {
+      Map.prototype.set = set
+      Array.prototype[Symbol.iterator] = iter
+    }
+    return n
+  }
+  const N = 2000
+  it('path_widen: N keys added to one object through dotted paths', () => {
+    const src = Array.from({ length: N }, (_, i) => `a.k${i} = ${i}\n`).join('')
+    expect(work(src)).toBeLessThan(50 * N) // copying: ~1,000 × N
+  })
+  it('nested_writes: a nested key written N times through F5', () => {
+    const tree = build('a.k = [${?u}]\n'.repeat(N))
+    expect(tree.getField('a')!.stack.length).toBe(1)
+    expect(tree.getField('a')!.stack[0]).toBeInstanceOf(Obj)
+    expect((tree.getField('a')!.stack[0] as Obj).getField('k')!.stack.length).toBe(N)
+    expect(work('a.k = [${?u}]\n'.repeat(N))).toBeLessThan(50 * N) // copying: ~1,000 × N
+  })
+  it('F5 merges into the existing object at every level', () => {
+    const tree = build('a { b { x = 1 } }\na.b.y = 2\na { b { z = 3 }, c = 4 }\n')
+    const a = tree.getField('a')!.stack
+    expect(a.length).toBe(1)
+    const b = (a[0] as Obj).getField('b')!.stack
+    expect(b.length).toBe(1)
+    expect([...(b[0] as Obj).fields.keys()]).toEqual(['x', 'y', 'z'])
+    expect([...(a[0] as Obj).fields.keys()]).toEqual(['b', 'c'])
   })
 })
 
