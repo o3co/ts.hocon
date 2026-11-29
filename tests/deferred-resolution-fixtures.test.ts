@@ -10,11 +10,10 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync, readdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { load as loadYaml } from 'js-yaml'
-import type { Scenario, Source, BuildOp, GetterAssert } from './_helpers/yaml-scenario.js'
-import { empty, fromMap } from '../src/value-factory.js'
-import { parse, parseStringWithOptions } from '../src/parse.js'
-import { NotResolvedError, ParseError, ResolutionLimitError, ResolveError, ConfigError } from '../src/errors.js'
-import type { Config } from '../src/config.js'
+import type { Scenario } from './_helpers/yaml-scenario.js'
+import { executeOps, matchesCategory, scenarioKeyProblems, successFailures } from './_helpers/deferred-resolution-runner.js'
+import { gapVerdict, missingMessage, planGapCases, unpublishedTitle } from './_helpers/known-gaps.js'
+import type { FailureKind, KnownGap } from './_helpers/known-gaps.js'
 
 // ── Paths ─────────────────────────────────────────────────────────────────────
 
@@ -34,170 +33,42 @@ const SKIP: Set<string> = new Set([
 ])
 
 // ── Per-impl known gaps ───────────────────────────────────────────────────────
-// Scenarios whose expected tree ts.hocon does not produce yet. Each is a strict
-// expected failure limited to the JSON comparison: every other check (a step
-// error, isResolved, getters) runs as usual, and the resolved tree must differ
-// from expect.json — a match fails the run, so the entry is removed when the
-// gap closes. An entry whose scenario is not on disk has no effect.
+// Typed known gaps (tests/_helpers/known-gaps.ts): a listed scenario must fail
+// with exactly the checks its entry lists, each with its kind. Every other
+// check (a step error, isResolved, the runner's key check) runs as usual. A
+// gap whose scenario is not in the corpus yet is reported as a skipped test.
 
-// None open: the resolution layer (o3co/xx.hocon#67 window) closed xx.hocon#139
-// (dr31 / dr32).
-const KNOWN_GAPS: Map<string, string> = new Map()
+// The typed number getters on a number string (o3co/xx.hocon#172, dr62–dr72).
+// ts reads expectInt and expectDouble with getNumber, and the decode path with
+// z.number().int() / z.number().
+const numberReaders = (key: 'expectInt' | 'expectDouble', getter: FailureKind, schema: FailureKind) => [
+  { check: `a ${key} via getNumber`, kind: getter },
+  { check: `a ${key} via zod z.number()${key === 'expectInt' ? '.int()' : ''}`, kind: schema },
+]
 
-// ── Source builder ────────────────────────────────────────────────────────────
-
-function buildSource(src: Source): Config {
-  if ('parseString' in src) {
-    const opts = src.parseOptions ?? {}
-    if (opts.resolveSubstitutions === false) {
-      return parseStringWithOptions(src.parseString, {
-        resolveSubstitutions: false,
-        originDescription: opts.originDescription,
-      })
-    }
-    return parse(src.parseString)
-  }
-  // fromMap
-  return fromMap(src.fromMap)
+// ≤ U+0020 padding around the number: Lightbend trims it; ts's getNumber and
+// the zod coercion do not read the string as a number.
+const XX171_PADDING: KnownGap = {
+  reason: 'pending o3co/xx.hocon#171: padding of code points <= U+0020 around a number string (Lightbend trims it)',
+  failures: [...numberReaders('expectInt', 'threw', 'threw'), ...numberReaders('expectDouble', 'threw', 'threw')],
+  fixtureFrom: 'o3co/xx.hocon#172',
 }
 
-// ── Op executor ───────────────────────────────────────────────────────────────
-
-function executeOps(
-  build: BuildOp[],
-  sources: Record<string, Source>,
-): { result: Config; errorAt: number | null; error: unknown } {
-  const env: Map<string, Config> = new Map()
-
-  // Pre-build sources (step -1: parseString / fromMap).
-  // errorAt for source build failures uses -1 (not in build ops range).
-  for (const [alias, src] of Object.entries(sources)) {
-    try {
-      env.set(alias, buildSource(src))
-    } catch (e) {
-      return { result: empty(), errorAt: -1, error: e }
-    }
-  }
-
-  for (let i = 0; i < build.length; i++) {
-    const op = build[i]
-    try {
-      if (op.op === 'take') {
-        const s = env.get(op.source)
-        if (s === undefined) throw new Error(`Unknown source alias: ${op.source}`)
-        env.set(op.as, s)
-      } else if (op.op === 'withFallback') {
-        const receiver = env.get(op.this)
-        const fallback = env.get(op.other)
-        if (receiver === undefined) throw new Error(`Unknown alias: ${op.this}`)
-        if (fallback === undefined) throw new Error(`Unknown alias: ${op.other}`)
-        env.set(op.as, receiver.withFallback(fallback))
-      } else if (op.op === 'resolve') {
-        const target = env.get(op.this)
-        if (target === undefined) throw new Error(`Unknown alias: ${op.this}`)
-        const resolved = target.resolve({
-          allowUnresolved: op.allowUnresolved ?? false,
-          useSystemEnvironment: op.useSystemEnvironment ?? true,
-        })
-        env.set(op.as, resolved)
-      } else if (op.op === 'resolveWith') {
-        const receiver = env.get(op.this)
-        const srcConfig = env.get(op.source)
-        if (receiver === undefined) throw new Error(`Unknown alias: ${op.this}`)
-        if (srcConfig === undefined) throw new Error(`Unknown alias: ${op.source}`)
-        const resolved = receiver.resolveWith(srcConfig, {
-          allowUnresolved: op.allowUnresolved ?? false,
-          useSystemEnvironment: op.useSystemEnvironment ?? true,
-        })
-        env.set(op.as, resolved)
-      } else if (op.op === 'extract') {
-        const target = env.get(op.this)
-        if (target === undefined) throw new Error(`Unknown alias: ${op.this}`)
-        const extracted = target.getConfig(op.path)
-        env.set(op.as, extracted)
-      }
-    } catch (e) {
-      return { result: empty(), errorAt: i, error: e }
-    }
-  }
-
-  const result = env.get('result')
-  if (result === undefined) throw new Error('Build ops did not produce a "result" alias')
-  return { result, errorAt: null, error: null }
+// "1.5" through the integer getter: Lightbend truncates it to 1; ts has no
+// integer getter (getNumber gives 1.5) and z.number().int() rejects it.
+const XX171_FRACTION: KnownGap = {
+  reason: 'pending o3co/xx.hocon#171: the integer getter on "1.5" (Lightbend truncates it to 1)',
+  failures: numberReaders('expectInt', 'wrong-value', 'threw'),
+  fixtureFrom: 'o3co/xx.hocon#172',
 }
 
-// ── Getter assertion runner ───────────────────────────────────────────────────
-
-function runGetterAssert(config: Config, ga: GetterAssert): void {
-  if (ga.expectError !== undefined) {
-    if (ga.expectError === 'NotResolved') {
-      expect(() => config.getString(ga.path)).toThrow(NotResolvedError)
-    } else if (ga.expectError === 'Missing') {
-      expect(config.has(ga.path)).toBe(false)
-    } else if (ga.expectError === 'TypeError' || ga.expectError === 'WrongType') {
-      // Lightbend's WrongType (the fixtures spell it TypeError): the string
-      // getter rejects the type, neither NotResolved nor a missing path.
-      let err: unknown
-      try {
-        config.getString(ga.path)
-      } catch (e) {
-        err = e
-      }
-      expect(err).toBeInstanceOf(ConfigError)
-      expect(err).not.toBeInstanceOf(NotResolvedError)
-      expect((err as Error).message).not.toMatch(/path not found/)
-    } else {
-      expect.fail(`unknown expectError ${String(ga.expectError)}`)
-    }
-    return
-  }
-
-  if (ga.expectString !== undefined) {
-    expect(config.getString(ga.path)).toBe(ga.expectString)
-  }
-  if (ga.expectInt !== undefined) {
-    expect(config.getNumber(ga.path)).toBe(ga.expectInt)
-  }
-  if (ga.expectFloat !== undefined) {
-    expect(config.getNumber(ga.path)).toBeCloseTo(ga.expectFloat)
-  }
-  if (ga.expectBoolean !== undefined) {
-    expect(config.getBoolean(ga.path)).toBe(ga.expectBoolean)
-  }
-  if (ga.expectNull !== undefined) {
-    const obj = config.toObject()
-    const val = ga.path.split('.').reduce((o: unknown, k) => {
-      if (o !== null && typeof o === 'object') return (o as Record<string, unknown>)[k]
-      return undefined
-    }, obj as unknown)
-    expect(val).toBeNull()
-  }
-  if (ga.expectArray !== undefined) {
-    expect(config.getList(ga.path)).toEqual(ga.expectArray)
-  }
-}
-
-// ── Error category matcher ────────────────────────────────────────────────────
-
-function matchesCategory(err: unknown, category: string): boolean {
-  // Each category is told apart from the others and from an internal error:
-  // a fixture that pins one kind of error fails on any other.
-  const msg = err instanceof Error ? err.message : ''
-  const plainResolve = err instanceof ResolveError && !(err instanceof ResolutionLimitError) && !/internal:/.test(msg)
-  // Lightbend UnresolvedSubstitution: an undefined required substitution.
-  if (category === 'ResolveError') return plainResolve && /could not resolve substitution/.test(msg)
-  // ts.hocon raises a cycle as a ResolveError (no separate CycleError class).
-  if (category === 'CycleError') return plainResolve && /circular substitution|part of a cycle/.test(msg)
-  if (category === 'NotResolved') return err instanceof NotResolvedError
-  // A WrongType (Lightbend ConfigException.WrongType): ts raises a value
-  // concatenation of mismatched kinds (S10) as a ResolveError or ParseError
-  // saying "cannot concatenate".
-  if (category === 'TypeError') {
-    return (err instanceof ResolveError || err instanceof ParseError) && /cannot concatenate/.test(msg)
-  }
-  if (category === 'ParseError') return err instanceof ParseError
-  return false // an unknown category never matches
-}
+const KNOWN_GAPS: ReadonlyMap<string, KnownGap> = new Map([
+  ['dr63-number-string-trailing-space.yaml', XX171_PADDING],
+  ['dr64-number-string-trailing-tab.yaml', XX171_PADDING],
+  ['dr65-number-string-leading-space.yaml', XX171_PADDING],
+  ['dr66-number-string-trailing-space-int.yaml', XX171_PADDING],
+  ['dr72-number-string-fraction.yaml', XX171_FRACTION],
+])
 
 // ── Main fixture runner ───────────────────────────────────────────────────────
 
@@ -207,30 +78,40 @@ if (!existsSync(FIXTURE_DIR)) {
   })
 } else {
   const entries = readdirSync(FIXTURE_DIR).sort().filter(f => f.endsWith('.yaml'))
+  const { run, unpublished, missing } = planGapCases(entries, KNOWN_GAPS)
 
   describe('deferred-resolution YAML fixtures', () => {
-    for (const filename of entries) {
+    for (const { name, gap } of unpublished) it.skip(unpublishedTitle(name, gap), () => {})
+    for (const { name, gap } of missing) it(name, () => expect.fail(missingMessage(name, gap)))
+
+    for (const { name: filename, gap } of run) {
       const filePath = join(FIXTURE_DIR, filename)
       const raw = readFileSync(filePath, 'utf-8')
       const scenario = loadYaml(raw) as Scenario | null
 
-      if (scenario === null) continue
+      if (scenario === null) {
+        // An empty file has nothing to run; a gap on it would go unreported.
+        if (gap !== undefined) it(filename, () => expect.fail(`${filename}: a KNOWN_GAPS entry on an empty file`))
+        continue
+      }
 
       const testName = `${filename}: ${scenario.description}`
 
       if (SKIP.has(filename)) {
+        if (gap !== undefined) it(filename, () => expect.fail(`${filename}: in both SKIP and KNOWN_GAPS`))
         it.skip(`${testName} (YAML runner has no package resolver; dr17 runs in deferred-resolution.test.ts)`, () => {})
+        // Its keys are still checked: a skipped scenario does not hide one this runner does not know.
+        it(`${filename}: keys known (scenario skipped)`, () => {
+          expect(scenarioKeyProblems(scenario), 'keys this runner does not know').toEqual([])
+        })
         continue
       }
 
-      const gap = KNOWN_GAPS.get(filename)
-
       it(gap === undefined ? testName : `${testName} (known gap: see KNOWN_GAPS)`, () => {
+        // A key the runner does not know fails the scenario, not skips it.
+        expect(scenarioKeyProblems(scenario), 'keys this runner does not know').toEqual([])
         if (gap !== undefined) {
-          expect(
-            scenario.expect.outcome === 'success' && scenario.expect.json !== undefined,
-            'a KNOWN_GAPS entry must be a success scenario with expect.json',
-          ).toBe(true)
+          expect(scenario.expect.outcome, 'a KNOWN_GAPS entry must be a success scenario').toBe('success')
         }
         const { result, errorAt, error } = executeOps(scenario.build, scenario.sources)
 
@@ -257,32 +138,15 @@ if (!existsSync(FIXTURE_DIR)) {
         }
 
         // outcome === 'success'
+        expect(scenario.expect.outcome, 'outcome must be success or error').toBe('success')
         expect(error, `Unexpected error: ${String(error)}`).toBeNull()
 
         if (scenario.expect.isResolved !== undefined) {
           expect(result.isResolved()).toBe(scenario.expect.isResolved)
         }
 
-        // Getters run before the JSON comparison, so a known gap's getters are
-        // still checked.
-        if (scenario.expect.getter !== undefined) {
-          for (const ga of scenario.expect.getter) {
-            runGetterAssert(result, ga)
-          }
-        }
-
-        if (scenario.expect.json !== undefined) {
-          const expectedObj = JSON.parse(scenario.expect.json)
-          const gotStr = result._renderJSONForTest()
-          const gotObj = JSON.parse(gotStr)
-          if (gap === undefined) {
-            expect(gotObj).toEqual(expectedObj)
-          } else {
-            expect(gotObj, `listed in KNOWN_GAPS but matches — remove the entry (${gap})`).not.toEqual(
-              expectedObj,
-            )
-          }
-        }
+        const verdict = gapVerdict(gap, successFailures(result, scenario))
+        if (verdict !== undefined) expect.fail(verdict)
       })
     }
   })
