@@ -168,3 +168,19 @@ reads the environment. Cases that need an environment variable set (own-path env
 | `rv147-limit-budget-61-values-edge-cases` | o3co-limit (`.error`) | §10.3: rv146 with 61 values, B = 610,000; fails with the weight limit |
 | `rv148-limit-budget-escaped-surrogates-loads` | lightbend (json) | §10.3: text is weighed after escape decoding (`\uD83D\uDE00` is one 4-byte character); 48 values, 475,163 built, loads |
 | `rv149-limit-budget-escaped-surrogates-fails` | o3co-limit (`.error`) | §10.3: rv148 with 47 values; fails with the weight limit |
+| `rv150-created-subst-marker-reader-first` | lightbend (json) | §6.1 / §10.1: a reference §5.5 creates is one marker (origin, path) however often it is created; ts.hocon#249 / fuzz fzA/013446 (the model, py and ts recursed without bound) |
+| `rv151-created-subst-marker-reader-last` | lightbend (json) | rv150 with the reader written last: an order guard (it never recursed) |
+| `rv152-created-subst-marker-other-field` | lightbend (json) | the rv150 shape across two fields (sibling search) |
+| `rv153-created-subst-marker-pluseq` | lightbend (json) | the rv150 shape with `+=` in the concatenated object (sibling search) |
+| `rv154-j8-created-reentry-required` | o3co-J8 (`.error`) | J8's cost: a cycle error where Lightbend gives `{d: {k: [1]}, p: [1]}` (#149) |
+| `rv155-j8-created-reentry-optional` | o3co-J8 (json) | rv154 with optional self-references: `p` absent where Lightbend gives `[1]` (#149) |
+| `rv156-parse-concat-multi-entry-stacks` | lightbend (json) | §1.4 / §10.2 item 8: an object concatenation joined while parsing, keys with several entries |
+| `rv157-parse-concat-multi-entry-stacks-both` | lightbend (json) | rv156 with several entries on both sides |
+| `rv158-parse-concat-multi-entry-stacks-list` | lightbend (json) | rv157 with list values |
+| `rv159-fold-object-holding-look-back` | lightbend (json) | §10.2 item 9: an object whose field holds a look-back is folded under itself; skipping the copy gave a cycle error (ts#249) |
+| `rv160-fold-alias-object-holding-look-back` | lightbend (json) | rv159's class through an alias (sibling search) |
+| `rv161-multi-entry-restricted-result-walked-again` | lightbend (`.error`) | §10.2 item 10: a multi-entry restricted result is walked again; recording it gave a value (ts#249). It pins *that* it errors: the model's category is CycleError where Lightbend's is ResolveError (`UnresolvedSubstitution`), so in lbStatus terms it is `agrees-except-category:#153`. Its category is pinned once #153 settles which one the contract keeps |
+| `rv162-in-place-write-after-resolved-check` | lightbend (json) | §10.2 item 8: a parse-time "resolved" answer is not kept past a later in-place write (ts#249, a model-only bug) |
+| `rv163-document-list-copy-count-reader-path` | o3co-J10 (json) | §11 J10: a document list met twice is folded once, `c.y.x = [{y: 1}]` where Lightbend gives `[]` |
+| `rv164-document-list-copy-count-reader-whole` | lightbend (json) | rv163 with `d = ${a}`: `[]`, as Lightbend (the round-2 model gave `[{y: 1}]`) |
+| `rv165-document-list-copy-count-error-category` | lightbend (`.error`) | J10's shape where the error is Lightbend's unresolved `${m}` (folding both copies gave a cycle error). The category is what it pins; `.error` runners check only that it errors, so the sibling gate's `j10-document-list` seeds check the category until #153 |
