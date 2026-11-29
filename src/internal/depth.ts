@@ -50,6 +50,22 @@ export const MAX_PATH_SEGMENTS = 64
  */
 export const MAX_VALUE_DEPTH = 3000
 
+/**
+ * The most objects and lists a resolved value may hold, counted once per
+ * place while the resolver converts it to public values; past it the resolve
+ * fails with a `ResolveError` ("resolved value too large"). Memory follows
+ * containers (a public object costs about 225–450 B, a scalar far less), and
+ * substitutions can build a value whose size is quadratic in the document's
+ * (`w_i = ${s_i} ${s_i}` / `s_i = {x = ${w_(i-1)}}` holds (N+1)(N+2)
+ * containers), so the depth bound alone does not bound memory: this one stops
+ * such a value at about 1–2 GB, below Node's default heap, instead of an
+ * out-of-memory crash. Every pinned §10.3 "loads" row stays under it (the
+ * largest, `ring_obj16_pad1000`, holds 2.23 M). The same value and message as
+ * the 1.14.x patch (ts#250); xx.hocon#156 decides the cross-implementation
+ * budget.
+ */
+export const MAX_VALUE_CONTAINERS = 5_000_000
+
 /** Whether a mapped path is over {@link MAX_PATH_SEGMENTS}. */
 export function tooDeep(segments: number): boolean {
   return segments > MAX_PATH_SEGMENTS

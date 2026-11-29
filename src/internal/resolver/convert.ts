@@ -20,7 +20,7 @@
  */
 
 import type { HoconValue } from '../../value.js'
-import { Lst, MAX_VALUE_DEPTH, NestingError, Obj, type Path, type PathSource, Scalar, Slot, type Val, isResolved, pathOf, stackIgnoresFallbacks } from './values.js'
+import { Lst, MAX_VALUE_DEPTH, NestingError, Obj, ValueSizeError, type Path, type PathSource, Scalar, Slot, type Val, isResolved, pathOf, stackIgnoresFallbacks } from './values.js'
 
 type HoconObject = HoconValue & { kind: 'object' }
 
@@ -120,14 +120,24 @@ export function postOrder<T, R>(
  * `HoconValue`: callers strip or detect them with
  * {@link valContainsPlaceholders}).
  *
- * `above` is how deep `root` sits (its levels count against MAX_VALUE_DEPTH).
+ * `above` is how deep `root` sits (its levels count against MAX_VALUE_DEPTH);
+ * `maxContainers`, when given, bounds the objects and lists made, each place
+ * counted once (a {@link ValueSizeError} past it).
  */
-export function toHocon(root: Val, above = 0): HoconValue {
+export function toHocon(root: Val, above = 0, maxContainers = Infinity): HoconValue {
+  let containers = 0
+  const count = (): void => {
+    if (++containers > maxContainers) throw new ValueSizeError()
+  }
   return postOrder<Val, HoconValue>(
     root,
     (v) => {
-      if (v instanceof Lst) return v.items
+      if (v instanceof Lst) {
+        count()
+        return v.items
+      }
       if (!(v instanceof Obj)) return undefined
+      count()
       const kids: Val[] = []
       for (const s of v.fields.values()) if (s.stack.length === 1) kids.push(s.stack[0]!)
       return kids

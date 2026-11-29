@@ -180,6 +180,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   recurses (`z.lazy`) still recurses per level, as zod's own `parse` does.
   `withFallback` and `resolveWith` on a resolved Config no longer copy a path
   for every field: a deep chain cost memory quadratic in its depth there.
+- **The resolved value holds at most 5,000,000 objects and lists** (ts#250),
+  counted once per place as the result is converted to public values. Past
+  that the resolve fails with a `ResolveError` ("resolved value too large:
+  more than 5000000 objects and lists", after the origin description)
+  instead of running out of memory: substitutions can build a value whose
+  size is quadratic in the document (`w_i = ${s_i} ${s_i}` /
+  `s_i = {x = ${w_(i-1)}}` holds (N+1)(N+2) of them, about 1.1 GB at the
+  cap). The same cap and message as the 1.14.x patch; every pinned
+  resolution-model limit probe stays under it (the largest holds 2.23 M).
+  **Workaround**: reference the shared value instead of copying it into
+  every field.
 
 ### Fixed
 
