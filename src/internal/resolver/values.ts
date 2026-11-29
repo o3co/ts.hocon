@@ -474,7 +474,7 @@ export function carriesStack(st: Stack): boolean {
 }
 
 /** §5.3 presence: whether a resolved value has the whole `path`. */
-export function hasPath(v: Val, path: Path): boolean {
+export function hasPath(v: Val, path: Iterable<string>): boolean {
   let cur: Val = v
   for (const k of path) {
     const s = cur instanceof Obj ? cur.getField(k) : undefined

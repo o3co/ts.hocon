@@ -16,6 +16,7 @@
 import { NotResolvedError, ResolveError } from '../../errors.js'
 import { Limits } from './limits.js'
 import { Memo } from './memo.js'
+import { type Restriction, Restrictions } from './restriction.js'
 import { Overlay, consolidate, fallback, foldEntries } from './merge.js'
 import { Substituted } from './substituted.js'
 import type { ResolveOptions } from './types.js'
@@ -73,6 +74,7 @@ function stackId(st: Stack): number {
 
 export class SubstitutionResolver {
   private readonly memo = new Memo()
+  private readonly restrictions = new Restrictions()
   private readonly substitutes = new Substitutes(foldEntries)
   // §3.5: a merged leaf rebuilt by another lookup is the same stack, interned
   // by its entry instances.
@@ -118,7 +120,7 @@ export class SubstitutionResolver {
    * §3.2 `valueOf(slot, view, restrict)`, with the stack memo of §5.3. The
    * caller has checked that the slot is not EMPTY in the view.
    */
-  private valueOf(slot: Slot, view: View, restrict: Path | undefined): Result {
+  private valueOf(slot: Slot, view: View, restrict: Restriction | undefined): Result {
     let st = this.stackOf(slot, view) as Stack
     const below = view.below(slot.path)
     const base = `${slot.id}|${stackId(st)}|${below}|`
@@ -129,9 +131,9 @@ export class SubstitutionResolver {
       // path the full result lacks (at any depth) is decided by the restricted
       // walk, on the raw value (J2). And never during a second descent through
       // a kept stack (J7), so a leaf stays as the restriction leaves it.
-      if (this.raw === 0 && hasPath(full, restrict)) return full
+      if (this.raw === 0 && hasPath(full, restrict.segments())) return full
     }
-    const key = restrict === undefined ? `${base}-` : `${base}${pathKey(restrict)}`
+    const key = restrict === undefined ? `${base}-` : `${base}${restrict.key}`
     // Restricted results: the memo, or during a second descent (J7) that
     // descent's own memo only.
     const rawMemo = this.raw > 0 && restrict !== undefined
@@ -230,7 +232,7 @@ export class SubstitutionResolver {
 
   // ---------------------------------------------------------- §3.4 / §3.6 values
 
-  private resolveValue(v: Val, view: View, restrict: Path | undefined): Result {
+  private resolveValue(v: Val, view: View, restrict: Restriction | undefined): Result {
     if (v instanceof Scalar) return v
     if (v instanceof Lst) {
       if (restrict !== undefined) return v // §3.4: a list is returned unchanged
@@ -250,7 +252,7 @@ export class SubstitutionResolver {
     throw new ResolveError(`internal: cannot resolve ${v.constructor.name}`, '', 0, 0)
   }
 
-  private resolveObj(o: Obj, view: View, restrict: Path | undefined): Obj {
+  private resolveObj(o: Obj, view: View, restrict: Restriction | undefined): Obj {
     if (restrict === undefined) {
       // §3.6: every key in order; an EMPTY slot is absent (§4.3), a missing
       // value is omitted.
@@ -264,13 +266,13 @@ export class SubstitutionResolver {
     }
     // §3.4: only key k changes, as a patch of the original (§10.2). An EMPTY
     // slot stays, so that find reaches it.
-    const k = restrict[0]!
-    const rest = restrict.slice(1)
+    const k = restrict.head
+    const rest = restrict.rest()
     const child = o.getField(k)
     if (child === undefined) return o
     const st = this.stackOf(child, view)
     if (st instanceof Empty) return o
-    if (rest.length === 0) {
+    if (rest === undefined) {
       // The leaf stays raw. If the view maps it, it carries the mapped stack
       // but is still the same slot (its origin; a merged leaf stays a merged
       // leaf, §10.1), so a merge sees the look-back and a further look-back
@@ -280,7 +282,15 @@ export class SubstitutionResolver {
     }
     const r = this.valueOf(child, view, rest)
     if (r instanceof Missing) return new Patch(o, k, undefined)
-    return new Patch(o, k, new Slot(k, entries(r), child.path, true))
+    const slot = new Slot(k, entries(r), child.path, true)
+    // §10.2 item 10: this slot already holds the value restricted to `rest`,
+    // and find (§3.3) descends into it and asks exactly that next, so record
+    // it (in the memo valueOf reads, J7's own during a second descent).
+    // Otherwise each step of a deep path re-walks every level below it.
+    const key = `${slot.id}|${stackId(slot.stack)}|${view.below(slot.path)}|${rest.key}`
+    if (this.raw > 0) this.memo.putRawStack(key, r)
+    else this.memo.putStack(key, r)
+    return new Patch(o, k, slot)
   }
 
   /**
@@ -344,7 +354,7 @@ export class SubstitutionResolver {
    * [LB 1.4.10 ConfigDelayedMergeObject.attemptPeekWithPartialResolve]. A
    * stack whose top entry is not an object is not an object: not found.
    */
-  private static child(v: Val, key: string, path: Path, requested: Path): Slot | undefined {
+  private static child(v: Val, key: string, parent: Path, requested: Path): Slot | undefined {
     if (v instanceof Obj) return v.getField(key)
     if (v instanceof Partial) {
       let st: Stack | undefined
@@ -364,7 +374,7 @@ export class SubstitutionResolver {
         st = st === undefined ? f.stack : fallback(st, f.stack, true)
         if (stackIgnoresFallbacks(st)) break // cut (W1): nothing below can contribute
       }
-      return st === undefined ? undefined : new Slot(key, st, path, true)
+      return st === undefined ? undefined : new Slot(key, st, [...parent, key], true)
     }
     return undefined
   }
@@ -388,7 +398,7 @@ export class SubstitutionResolver {
       }
       if (j === path.length - 1) return { slot, reachedEmpty: false }
       // Only the ancestors are resolved, each restricted to the rest.
-      const v = this.valueOf(slot, view, path.slice(j + 1))
+      const v = this.valueOf(slot, view, this.restrictions.of(path, j + 1))
       if (this.raw === 0 && isKeptPartial(v)) {
         // J7 (§5.3): a kept stack is judged on the stacks as the restriction
         // leaves them. Descend again from the root with no full result
@@ -402,7 +412,7 @@ export class SubstitutionResolver {
         }
       }
       if (v instanceof Missing) return { slot: undefined, reachedEmpty: false }
-      const nxt = SubstitutionResolver.child(v, path[j + 1]!, [...slot.path, path[j + 1]!], path)
+      const nxt = SubstitutionResolver.child(v, path[j + 1]!, slot.path, path)
       if (nxt === undefined) return { slot: undefined, reachedEmpty: false }
       slot = nxt
     }
@@ -411,7 +421,7 @@ export class SubstitutionResolver {
   // ---------------------------------------------------------- §6 substitutions
 
   /** §6.1 (with the substitution memo of §5.1) around the lookup of §7.2. */
-  private resolveSubst(s: Subst, view: View, restrict: Path | undefined): Result {
+  private resolveSubst(s: Subst, view: View, restrict: Restriction | undefined): Result {
     const hit = this.memo.subst(s)
     if (hit !== undefined) {
       const result = hit.result
@@ -421,9 +431,8 @@ export class SubstitutionResolver {
       // still does.
       const again =
         restrict !== undefined &&
-        restrict.length > 0 &&
         ((this.raw > 0 && (result instanceof Obj || result instanceof Lst || isKeptStack(result))) ||
-          (result instanceof Obj && !hasPath(result, restrict)))
+          (result instanceof Obj && !hasPath(result, restrict.segments())))
       if (!again) return result
       // §5.3 presence: decided by a restricted resolution in the view that
       // produced the memoized result.
@@ -432,8 +441,7 @@ export class SubstitutionResolver {
     // J7: a restricted result computed within a second descent answers only
     // such descents.
     const rawKey =
-      this.raw > 0 && restrict !== undefined && restrict.length > 0
-        ? `${s.id}|${view.key}|${pathKey(restrict)}`
+      this.raw > 0 && restrict !== undefined ? `${s.id}|${view.key}|${restrict.key}`
         : undefined
     if (rawKey !== undefined) {
       const hit = this.memo.rawSubst(rawKey)

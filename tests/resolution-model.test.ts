@@ -315,6 +315,29 @@ describe('§10.2 item 9: no value is folded under itself', () => {
   })
 })
 
+// §10.2 item 10: a deep path is looked up once per level. §3.4's restricted
+// slot records its value for the rest of the path, which find asks next;
+// without it every step of `${a.k.….k}` re-walks every level below it.
+describe('§10.2 item 10: a deep path is looked up once per level', () => {
+  it('one reader of an n-level path walks O(n) objects', () => {
+    const n = 200
+    const src = `z = \${a${'.k'.repeat(n)}}\na = ${'{k = '.repeat(n)}1${'}'.repeat(n)}\n`
+    const proto = SubstitutionResolver.prototype as unknown as { resolveObj: (...a: unknown[]) => unknown }
+    const original = proto.resolveObj
+    let calls = 0
+    proto.resolveObj = function (this: unknown, ...a: unknown[]) {
+      calls++
+      return original.apply(this, a)
+    }
+    try {
+      expect((parse(src, { env: {} }).toObject() as Record<string, unknown>).z).toBe(1)
+    } finally {
+      proto.resolveObj = original
+    }
+    expect(calls).toBeLessThan(4 * n)
+  })
+})
+
 describe('§10.2 shapes that must not nest the call stack', () => {
   it('a long object concatenation is one overlay', () => {
     const src = `base = {x: 1}\na = ${Array(1200).fill('${base}').join(' ')}\n`
