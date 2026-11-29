@@ -725,8 +725,10 @@ const RECURSIVE_TO_JS_DEPTH = 64
 
 /**
  * A container deepHoconToJs is converting: its children, the converted ones
- * (a hole in a sparse array stays a hole), the next index, and where the
- * result goes in its parent.
+ * (a hole in a sparse array stays a hole), the next index, where the result
+ * goes in its parent, and the parent's frame. The frames link to their
+ * parents instead of sitting in an array, whose push would reach a setter
+ * inherited from Array.prototype.
  */
 type ToJsFrame = {
   v: HoconValue
@@ -735,6 +737,7 @@ type ToJsFrame = {
   out: unknown[]
   i: number
   at: number
+  up: ToJsFrame | undefined
 }
 
 /** hoconToJs for a list or object, with an explicit stack instead of recursion. */
@@ -746,15 +749,14 @@ function deepHoconToJs(root: HoconValue & { kind: 'array' | 'object' }, nullProt
   // property at every index the source has (so assigning into one never
   // reaches a setter inherited from Array.prototype) and a hole where it
   // has one.
-  const open = (v: HoconValue, at: number): ToJsFrame => {
-    if (v.kind === 'array') return { v, kids: v.items, keys: undefined, out: v.items.map(() => undefined), i: 0, at }
+  const open = (v: HoconValue, at: number, up: ToJsFrame | undefined): ToJsFrame => {
+    if (v.kind === 'array') return { v, kids: v.items, keys: undefined, out: v.items.map(() => undefined), i: 0, at, up }
     const fields = (v as HoconValue & { kind: 'object' }).fields
     const keys = Array.from(fields.keys())
-    return { v, kids: Array.from(fields.values()), keys, out: keys.map(() => undefined), i: 0, at }
+    return { v, kids: Array.from(fields.values()), keys, out: keys.map(() => undefined), i: 0, at, up }
   }
-  const stack: ToJsFrame[] = [open(root, -1)]
+  let f = open(root, -1, undefined)
   for (;;) {
-    const f = stack[stack.length - 1]!
     if (f.i < f.kids.length) {
       const at = f.i++
       if (!(at in f.kids)) continue // a hole in a sparse array
@@ -763,17 +765,17 @@ function deepHoconToJs(root: HoconValue & { kind: 'array' | 'object' }, nullProt
       else if (child.kind === 'array' || child.kind === 'object') {
         if (onPath.has(child)) throw new ConfigError('toObject: the value contains a cycle', '')
         onPath.add(child)
-        stack.push(open(child, at))
+        f = open(child, at, f)
       } else f.out[at] = undefined // not a value, as in hoconToJs
       continue
     }
     const value = f.keys === undefined
       ? f.out
       : entriesToJs(f.keys.map((k, i) => [k, f.out[i]] as const), nullPrototype)
-    stack.pop()
     onPath.delete(f.v)
-    if (stack.length === 0) return value
-    stack[stack.length - 1]!.out[f.at] = value
+    if (f.up === undefined) return value
+    f.up.out[f.at] = value
+    f = f.up
   }
 }
 

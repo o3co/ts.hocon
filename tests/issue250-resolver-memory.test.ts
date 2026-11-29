@@ -12,11 +12,12 @@
  *
  * 1.14.5 keys the cache by path segments (same entries, same lookups), caps
  * it at 8,000,000 cached paths, caps the resolved value at 5,000,000 objects
- * and lists counted once per place, and converts iteratively. The caps at
+ * and lists counted once per place, and converts with recursion for the
+ * first 64 levels and an explicit stack below them. The caps at
  * their limits, and the former out-of-memory input, need a raised heap; they
  * are in issue250-heavy.test.ts (HOCON_HEAVY_TESTS=1, run in their own CI job).
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Config, ConfigError, fromMap, parse, ResolveError } from '../src/index.js'
 import type { HoconValue } from '../src/value.js'
 import { PathCache } from '../src/internal/resolver/path-cache.js'
@@ -96,7 +97,7 @@ describe('ts.hocon#250: the resolved value is capped at 5,000,000 objects and li
   })
 })
 
-describe('ts.hocon#250: toObject converts deep values iteratively', () => {
+describe('ts.hocon#250: toObject converts values of any depth', () => {
   it('converts a value 20,000 levels deep (a RangeError before)', () => {
     // Built directly: every way to build one through the API stops at the
     // engine's stack first.
@@ -145,17 +146,20 @@ describe('ts.hocon#250: toObject converts deep values iteratively', () => {
         const intercepted: unknown[] = []
         const cfg = wrap(valueOf('a = [1, [2]]\nb { c = 3 }'), n)
         let out: unknown
-        // Only the conversion runs while Array.prototype has the accessor; the
-        // assertions run after it is removed.
-        Object.defineProperty(Array.prototype, '0', {
-          configurable: true,
-          get() { return 'inherited' },
-          set(v) { intercepted.push(v) },
-        })
+        // Only the conversion runs while Array.prototype has the accessors;
+        // the assertions run after they are removed.
+        const indices = ['0', '1', '2']
+        for (const i of indices) {
+          Object.defineProperty(Array.prototype, i, {
+            configurable: true,
+            get() { return 'inherited' },
+            set(v) { intercepted.push(v) },
+          })
+        }
         try {
           out = cfg.toObject()
         } finally {
-          delete (Array.prototype as unknown as Record<string, unknown>)['0']
+          for (const i of indices) delete (Array.prototype as unknown as Record<string, unknown>)[i]
         }
         let x = (out as { w: unknown }).w
         for (let i = 0; i < n; i++) {
@@ -241,6 +245,56 @@ describe('ts.hocon#250: the resolver cache is keyed by path segments', () => {
     cache.putLeaf(root, 'c', two)
     cache.delete(['c'])
     expect(cache.has(['c'], false)).toBe(false)
+  })
+
+  it('PathCache: a path cleared and cached again is counted once', () => {
+    const cache = new PathCache(() => {
+      throw new Error('limit')
+    })
+    const one = { kind: 'scalar', raw: '1', valueType: 'number' } as const
+    const nodes = () => (cache as unknown as { nodes: number }).nodes
+    const root = cache.node([])
+    cache.reserve(root, 'c')
+    cache.putLeaf(root, 'c', one)
+    cache.delete(['c'])
+    cache.reserve(root, 'c')
+    cache.putLeaf(root, 'c', one)
+    expect(nodes()).toBe(1)
+    cache.child(root, 'c')
+    expect(nodes()).toBe(1)
+  })
+
+  // The counts the recursive cache walk made (1.14.5 before review round 3),
+  // so the explicit-stack walk visits, charges and counts the same paths.
+  it.each([
+    ['a cleared path cached again', 'b { c = 1 }\nq = ${p1} ${p2}\np1 { a = ${b} }\np2 { a { c = 5 } }', 11],
+    ['copies of a template', 't = { k0 = 0, k1 = 1, k2 = { x = [1, 2], y = "s" } }\nc0 = ${t}\nc1 = ${t} { k1 = 9 }\nc2 = { in = ${t} }', 25],
+    ['copies of nested objects', 'a { b { c { d = 1, e = [1] } } }\nx = ${a}\ny { z = ${a.b} }', 15],
+  ])('counts the cached paths of %s as before', (_name, src, expected) => {
+    const made: PathCache[] = []
+    const original = PathCache.prototype.reserve
+    const reserve = vi.spyOn(PathCache.prototype, 'reserve').mockImplementation(function (this: PathCache, n, seg) {
+      made.push(this)
+      return original.call(this, n, seg)
+    })
+    try {
+      parse(src)
+    } finally {
+      reserve.mockRestore()
+    }
+    expect(new Set(made).size).toBe(1)
+    expect((made[0] as unknown as { nodes: number }).nodes).toBe(expected)
+  })
+
+  // The key the value budget names depends on the order the cache walk
+  // visits fields and on what it charges; these are 1.14.4's messages.
+  it.each([
+    ['r3c', 'o.x = 2\no.x = ${?o}\no.y = { z = ${?o.y.z} }\no.y.z = ${?o}\no.x = ${?o.x}\no.y = { x = ${?o.y} }\no.y = { q = ${?o.y.z} }\n', 'o.x.x.x.y.z.y.z.x'],
+    ['r3d', 'o.x = 2\no.x = ${?o}\no.y = { z = ${?o.y.z} }\no.y.z = ${?o}\no.x = ${?o.x}\no.y = { x = ${?o.y} }\no.y = ${?o.y.z}\no.y.q = ${?o.x}\no.y.q = ${?o.x}\n', 'o.x.x.x.x.x.x.x.x.x.x.x.y.z.x.y.z.x.x.x.x.x.x.y.z.y.z.x.x.x'],
+    // An object before the cycle: the path goes back to each field's parent.
+    ['r3c after a nested object', 'o.a = { m = { n = 1 } }\no.x = 2\no.x = ${?o}\no.y = { z = ${?o.y.z} }\no.y.z = ${?o}\no.x = ${?o.x}\no.y = { x = ${?o.y} }\no.y = { q = ${?o.y.z} }\n', 'o.x.x.x.x.y.z.y.z.x.y.z.x.y.x'],
+  ])('%s: the value budget names the same key as 1.14.4', (_name, src, key) => {
+    expect(() => parse(src)).toThrow(`resolved value too large: ${key} keeps growing (a cycle through nested objects?)`)
   })
 
   it('PathCache: an entry, its list form and the entries below it are separate', () => {
