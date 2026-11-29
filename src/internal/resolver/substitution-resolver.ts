@@ -294,34 +294,38 @@ export class SubstitutionResolver {
    * value budget charges and its error names.
    */
   private cacheValueAt(node: PathCacheNode, path: string[], keyLen: number, value: HoconValue): void {
-    // Iterative, in the order a recursion would take: a value, then each of
-    // its fields in turn; a field's node is made just before it is cached.
-    type Item = { parent: PathCacheNode; key: string; keyLen: number; value: HoconValue; depth: number }
+    // Iterative, in the order a recursion takes: a value, then each of its
+    // fields in turn, each field's node made just before it is cached. One
+    // field iterator per object being walked, so scratch space follows the
+    // depth, not the width. `path` is the current value's path throughout.
+    type Frame = { node: PathCacheNode; keyLen: number; depth: number; fields: Iterator<[string, HoconValue]> }
     const base = path.length
-    const visit = (n: PathCacheNode, len: number, v: HoconValue, pending: Item[]): void => {
+    const frames: Frame[] = []
+    const enter = (n: PathCacheNode, len: number, v: HoconValue): void => {
       this.chargeValueBudget(() => stringSegmentsToKey(path), v, Math.floor(len / 16))
       PathCache.put(n, false, v)
-      if (v.kind !== 'object') return
-      const fields = Array.from(v.fields)
-      for (let i = fields.length - 1; i >= 0; i--) {
-        const [k, child] = fields[i]!
-        pending.push({ parent: n, key: k, keyLen: len + 1 + stringSegmentsToKey([k]).length, value: child, depth: path.length })
-      }
+      if (v.kind === 'object') frames.push({ node: n, keyLen: len, depth: path.length, fields: v.fields.entries() })
     }
-    const pending: Item[] = []
     try {
-      visit(node, keyLen, value, pending)
-      while (pending.length > 0) {
-        const it = pending.pop()!
-        path.length = it.depth
-        path.push(it.key)
-        if (it.value.kind === 'object') {
-          visit(this.cache.child(it.parent, it.key), it.keyLen, it.value, pending)
+      enter(node, keyLen, value)
+      while (frames.length > 0) {
+        const f = frames[frames.length - 1]!
+        const next = f.fields.next()
+        if (next.done) {
+          frames.pop()
+          continue
+        }
+        const [k, child] = next.value
+        const len = f.keyLen + 1 + stringSegmentsToKey([k]).length
+        path.length = f.depth
+        path.push(k)
+        if (child.kind === 'object') {
+          enter(this.cache.child(f.node, k), len, child)
         } else {
           // Nothing below it: cached as a bare value, in the same order.
-          this.cache.reserve(it.parent, it.key)
-          this.chargeValueBudget(() => stringSegmentsToKey(path), it.value, Math.floor(it.keyLen / 16))
-          this.cache.putLeaf(it.parent, it.key, it.value)
+          this.cache.reserve(f.node, k)
+          this.chargeValueBudget(() => stringSegmentsToKey(path), child, Math.floor(len / 16))
+          this.cache.putLeaf(f.node, k, child)
         }
       }
     } finally {

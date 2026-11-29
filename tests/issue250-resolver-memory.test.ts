@@ -76,10 +76,12 @@ describe('ts.hocon#250: the resolved value is capped at 5,000,000 objects and li
   })
 
   it('checks shared lists for placeholders once under allowUnresolved', () => {
-    // x_i holds x_(i-1) twice: 2^40 places. Stripping the unresolved field
-    // checked each place for placeholders before the limit could reject it.
+    // x_i holds x_(i-1) twice: 2^26 places. Stripping the unresolved field
+    // checked each place for placeholders before the limit could reject it
+    // (seconds here, and 2^n: small enough that a regression fails the bound
+    // instead of hanging the run).
     let s = 'x0 = [1]\n'
-    for (let i = 1; i <= 40; i++) s += `x${i} = [\${x${i - 1}}, \${x${i - 1}}]\n`
+    for (let i = 1; i <= 26; i++) s += `x${i} = [\${x${i - 1}}, \${x${i - 1}}]\n`
     s += 'w = ${nope}\n'
     const cfg = parse(s, { resolveSubstitutions: false })
     const t0 = performance.now()
@@ -114,61 +116,86 @@ describe('ts.hocon#250: toObject converts deep values iteratively', () => {
     expect(x).toEqual({ leaf: 1 })
   })
 
-  it('throws ConfigError on a value that holds itself, and converts a shared one', () => {
-    const one: HoconValue = { kind: 'scalar', raw: '1', valueType: 'number' }
-    const shared: HoconValue = { kind: 'array', items: [one] }
-    const ok = new Config({ kind: 'object', fields: new Map([['a', shared], ['b', { kind: 'array', items: [shared, shared] }]]) }, { resolved: true })
-    expect(ok.toObject()).toEqual({ a: [1], b: [[1], [1]] })
-    const loop = { kind: 'object', fields: new Map<string, HoconValue>() } as HoconValue & { kind: 'object' }
-    loop.fields.set('self', loop)
-    expect(() => new Config({ kind: 'object', fields: new Map([['a', loop]]) }, { resolved: true }).toObject()).toThrow(ConfigError)
-  })
+  // The first 500 levels recurse as before and deeper ones use an explicit
+  // stack: each case below runs at the top and under 600 single-item lists.
+  const wrap = (v: HoconValue, n: number): Config => {
+    for (let i = 0; i < n; i++) v = { kind: 'array', items: [v] }
+    return new Config({ kind: 'object', fields: new Map([['w', v]]) }, { resolved: true })
+  }
+  const unwrap = (out: unknown, n: number): unknown => {
+    let x = (out as { w: unknown }).w
+    for (let i = 0; i < n; i++) x = (x as unknown[])[0]
+    return x
+  }
+  const valueOf = (src: string): HoconValue => (parse(src) as unknown as { root: HoconValue }).root
 
-  it('makes own data properties, whatever Array.prototype defines', () => {
-    const intercepted: unknown[] = []
-    const cfg = parse('a = [1, [2]]\nb { c = 3 }')
-    let out: { a: unknown[]; b: { c: number } }
-    // Only the conversion runs while Array.prototype has the accessor; the
-    // assertions run after it is removed.
-    Object.defineProperty(Array.prototype, '0', {
-      configurable: true,
-      get() { return 'inherited' },
-      set(v) { intercepted.push(v) },
+  for (const n of [0, 600]) {
+    describe(`under ${n} lists`, () => {
+      it('throws ConfigError on a value that holds itself, and converts a shared one', () => {
+        const one: HoconValue = { kind: 'scalar', raw: '1', valueType: 'number' }
+        const shared: HoconValue = { kind: 'array', items: [one] }
+        const ok: HoconValue = { kind: 'object', fields: new Map([['a', shared], ['b', { kind: 'array', items: [shared, shared] }]]) }
+        expect(unwrap(wrap(ok, n).toObject(), n)).toEqual({ a: [1], b: [[1], [1]] })
+        const loop = { kind: 'object', fields: new Map<string, HoconValue>() } as HoconValue & { kind: 'object' }
+        loop.fields.set('self', loop)
+        expect(() => wrap(loop, n).toObject()).toThrow(ConfigError)
+      })
+
+      it('makes own data properties, whatever Array.prototype defines', () => {
+        const intercepted: unknown[] = []
+        const cfg = wrap(valueOf('a = [1, [2]]\nb { c = 3 }'), n)
+        let out: unknown
+        // Only the conversion runs while Array.prototype has the accessor; the
+        // assertions run after it is removed.
+        Object.defineProperty(Array.prototype, '0', {
+          configurable: true,
+          get() { return 'inherited' },
+          set(v) { intercepted.push(v) },
+        })
+        try {
+          out = cfg.toObject()
+        } finally {
+          delete (Array.prototype as unknown as Record<string, unknown>)['0']
+        }
+        let x = (out as { w: unknown }).w
+        for (let i = 0; i < n; i++) {
+          expect(Object.hasOwn(x as unknown[], '0')).toBe(true)
+          x = (x as unknown[])[0]
+        }
+        const v = x as { a: unknown[]; b: { c: number } }
+        expect(Object.getOwnPropertyDescriptor(v.a, '0')?.value).toBe(1)
+        expect(Object.getOwnPropertyDescriptor(v.a[1] as unknown[], '0')?.value).toBe(2)
+        expect(v.b.c).toBe(3)
+        expect(intercepted).toEqual([])
+      })
+
+      it('keeps the holes of a sparse array', () => {
+        // eslint-disable-next-line no-sparse-arrays
+        const src = (fromMap({ a: [, 1, , { b: [, 2] }] }) as unknown as { root: HoconValue }).root
+        const out = unwrap(wrap(src, n).toObject(), n) as { a: unknown[] }
+        expect(out.a.length).toBe(4)
+        expect(0 in out.a).toBe(false)
+        expect(out.a[1]).toBe(1)
+        expect(2 in out.a).toBe(false)
+        const nested = (out.a[3] as { b: unknown[] }).b
+        expect(nested.length).toBe(2)
+        expect(0 in nested).toBe(false)
+        expect(nested[1]).toBe(2)
+      })
+
+      it('keeps a __proto__ key as data, with or without a prototype', () => {
+        const cfg = wrap(valueOf('a { "__proto__" { x = 1 }, b = [1, { c = 2 }] }'), n)
+        const plain = unwrap(cfg.toObject(), n) as { a: Record<string, unknown> }
+        expect(Object.getPrototypeOf(plain.a)).toBe(Object.prototype)
+        expect(Object.hasOwn(plain.a, '__proto__')).toBe(true)
+        expect(plain.a.b).toEqual([1, { c: 2 }])
+        const bare = unwrap(cfg.toObject({ nullPrototype: true }), n) as { a: Record<string, unknown> }
+        expect(Object.getPrototypeOf(bare.a)).toBe(null)
+        expect(Object.hasOwn(bare.a, '__proto__')).toBe(true)
+        expect(Object.getPrototypeOf((bare.a.b as unknown[])[1])).toBe(null)
+      })
     })
-    try {
-      out = cfg.toObject() as { a: unknown[]; b: { c: number } }
-    } finally {
-      delete (Array.prototype as unknown as Record<string, unknown>)['0']
-    }
-    expect(Object.getOwnPropertyDescriptor(out.a, '0')?.value).toBe(1)
-    expect(Object.getOwnPropertyDescriptor(out.a[1] as unknown[], '0')?.value).toBe(2)
-    expect(out.b.c).toBe(3)
-    expect(intercepted).toEqual([])
-  })
-
-  it('keeps the holes of a sparse array', () => {
-    // eslint-disable-next-line no-sparse-arrays
-    const out = fromMap({ a: [, 1, , { b: [, 2] }] }).toObject() as { a: unknown[] }
-    expect(out.a.length).toBe(4)
-    expect(0 in out.a).toBe(false)
-    expect(out.a[1]).toBe(1)
-    expect(2 in out.a).toBe(false)
-    const nested = (out.a[3] as { b: unknown[] }).b
-    expect(nested.length).toBe(2)
-    expect(0 in nested).toBe(false)
-    expect(nested[1]).toBe(2)
-  })
-
-  it('keeps a __proto__ key as data, with or without a prototype', () => {
-    const cfg = parse('a { "__proto__" { x = 1 }, b = [1, { c = 2 }] }')
-    const plain = cfg.toObject() as { a: Record<string, unknown> }
-    expect(Object.getPrototypeOf(plain.a)).toBe(Object.prototype)
-    expect(Object.hasOwn(plain.a, '__proto__')).toBe(true)
-    expect(plain.a.b).toEqual([1, { c: 2 }])
-    const bare = cfg.toObject({ nullPrototype: true }) as { a: Record<string, unknown> }
-    expect(Object.getPrototypeOf(bare.a)).toBe(null)
-    expect(Object.hasOwn(bare.a, '__proto__')).toBe(true)
-  })
+  }
 })
 
 describe('ts.hocon#250: the resolver cache is keyed by path segments', () => {

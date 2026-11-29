@@ -699,63 +699,93 @@ function scalarToJs(raw: string, valueType: ScalarValueType): unknown {
 }
 
 /**
- * A container hoconToJs is converting: its children, the converted ones (a
- * hole in a sparse array stays a hole), the next index, and where the result
- * goes in its parent.
+ * Converts a value to plain JS. The first levels recurse, as they always did;
+ * a value nested deeper than that is converted by an explicit stack, so it
+ * converts like any other instead of throwing a RangeError once the engine's
+ * stack runs out (about 2,000 levels; ts.hocon#250).
  */
-type ToJsFrame = { v: HoconValue; kids: ReadonlyArray<HoconValue | undefined>; keys: string[] | undefined; out: unknown[]; i: number; at: number }
+function hoconToJs(v: HoconValue, nullPrototype = false, depth = 0): unknown {
+  switch (v.kind) {
+    case 'scalar': return scalarToJs(v.raw, v.valueType)
+    case 'array':
+      if (depth >= RECURSIVE_TO_JS_DEPTH) return deepHoconToJs(v, nullPrototype)
+      return v.items.map(item => hoconToJs(item, nullPrototype, depth + 1))
+    case 'object':
+      if (depth >= RECURSIVE_TO_JS_DEPTH) return deepHoconToJs(v, nullPrototype)
+      return entriesToJs(Array.from(v.fields, ([k, val]) => [k, hoconToJs(val, nullPrototype, depth + 1)] as const), nullPrototype)
+  }
+}
+
+/** How deep hoconToJs recurses before it hands a subtree to deepHoconToJs. */
+const RECURSIVE_TO_JS_DEPTH = 500
 
 /**
- * Converts a value to plain JS. Iterative, so a value nested deeper than the
- * engine's stack converts like any other (ts.hocon#250; it used to throw a
- * RangeError from about 2,000 levels).
+ * A container deepHoconToJs is converting: its children, the converted ones
+ * (a hole in a sparse array is put back at the end), the next index, and
+ * where the result goes in its parent.
  */
-function hoconToJs(root: HoconValue, nullPrototype = false): unknown {
-  if (root.kind === 'scalar') return scalarToJs(root.raw, root.valueType)
+type ToJsFrame = {
+  v: HoconValue
+  kids: ReadonlyArray<HoconValue | undefined>
+  keys: string[] | undefined
+  out: unknown[]
+  holes: number[] | undefined
+  i: number
+  at: number
+}
+
+/** hoconToJs for a list or object, with an explicit stack instead of recursion. */
+function deepHoconToJs(root: HoconValue & { kind: 'array' | 'object' }, nullPrototype: boolean): unknown {
   // The containers being converted, root to top: a value that holds itself
   // (only a hand-built Config can) would otherwise never finish.
   const onPath = new Set<HoconValue>([root])
-  // An own data property, as map() and Array.from() made: assignment could
-  // reach a setter inherited from Array.prototype.
-  const put = (out: unknown[], at: number, value: unknown): void => {
-    Object.defineProperty(out, at, { value, writable: true, enumerable: true, configurable: true })
-  }
+  // The buffers are made with Array.from, which defines every index as an
+  // own data property (as map() did), so assigning into them never reaches a
+  // setter inherited from Array.prototype.
   const open = (v: HoconValue, at: number): ToJsFrame => {
-    if (v.kind === 'array') return { v, kids: v.items, keys: undefined, out: new Array(v.items.length), i: 0, at }
+    if (v.kind === 'array') {
+      return { v, kids: v.items, keys: undefined, out: Array.from({ length: v.items.length }), holes: undefined, i: 0, at }
+    }
     const fields = (v as HoconValue & { kind: 'object' }).fields
-    return { v, kids: Array.from(fields.values()), keys: Array.from(fields.keys()), out: [], i: 0, at }
+    const keys = Array.from(fields.keys())
+    return { v, kids: Array.from(fields.values()), keys, out: Array.from({ length: keys.length }), holes: undefined, i: 0, at }
   }
   const stack: ToJsFrame[] = [open(root, -1)]
   for (;;) {
     const f = stack[stack.length - 1]!
     if (f.i < f.kids.length) {
       const at = f.i++
-      if (!(at in f.kids)) continue // a hole in a sparse array
+      if (!(at in f.kids)) {
+        ;(f.holes ??= []).push(at) // a hole in a sparse array
+        continue
+      }
       const child = f.kids[at]!
-      if (child.kind === 'scalar') put(f.out, at, scalarToJs(child.raw, child.valueType))
+      if (child.kind === 'scalar') f.out[at] = scalarToJs(child.raw, child.valueType)
       else if (child.kind === 'array' || child.kind === 'object') {
         if (onPath.has(child)) throw new ConfigError('toObject: the value contains a cycle', '')
         onPath.add(child)
         stack.push(open(child, at))
-      } else put(f.out, at, undefined) // not a value, as before
+      } else f.out[at] = undefined // not a value, as in hoconToJs
       continue
     }
-    const value = f.keys === undefined ? f.out : objectToJs(f.keys, f.out, nullPrototype)
+    if (f.holes !== undefined) for (const h of f.holes) delete f.out[h]
+    const value = f.keys === undefined
+      ? f.out
+      : entriesToJs(f.keys.map((k, i) => [k, f.out[i]] as const), nullPrototype)
     stack.pop()
     onPath.delete(f.v)
     if (stack.length === 0) return value
-    put(stack[stack.length - 1]!.out, f.at, value)
+    stack[stack.length - 1]!.out[f.at] = value
   }
 }
 
-function objectToJs(keys: string[], values: unknown[], nullPrototype: boolean): unknown {
+function entriesToJs(entries: ReadonlyArray<readonly [string, unknown]>, nullPrototype: boolean): unknown {
   // Copy with CreateDataProperty semantics (Object.fromEntries), never
   // [[Set]]: Object.assign / plain assignment on a {} target would route a
   // key literally named "__proto__" through the Object.prototype.__proto__
   // setter — the key would vanish from the result and config data would
   // choose the result's prototype. fromEntries defines every key as an own
   // data property on a normal Object.prototype-backed object.
-  const entries = keys.map((k, i) => [k, values[i]] as const)
   if (nullPrototype) {
     // Opt-in hardening for handing the result to code that might copy it
     // with Object.assign or a naive deep merge: with no prototype there is

@@ -114,6 +114,7 @@ export class PathCache {
     const seg = path[path.length - 1]!
     const e = parent.children?.get(seg)
     if (e instanceof PathCacheNode) e.value = undefined
-    else if (e !== undefined) parent.children!.delete(seg)
+    // An empty node, not nothing: the path stays counted once, as it was.
+    else if (e !== undefined) parent.children!.set(seg, new PathCacheNode())
   }
 }
