@@ -28,7 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Before, such a value either built for minutes or ran out of memory.
 - **The resolver's working set is limited to 8,000,000 cached paths**, as a
   `ResolveError` "resolver working set too large: more than 8000000 cached
-  paths". This limit is specific to 1.14.x's resolver.
+  paths". This limit is specific to 1.14.x's resolver. It applies while
+  resolving, so an input past both limits can stop on it first; later
+  versions report the same `ResolveError` class as "resolved value too
+  large" there.
 - **`toObject()` converts iteratively.** It recursed, and threw an untyped
   `RangeError` from about 2,000 levels; a value of any depth now converts.
 

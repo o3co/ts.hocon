@@ -799,6 +799,7 @@ function resObjToKeyShape(tree: ResObj): HoconValue & { kind: 'object' } {
  */
 function stripPlaceholderFields(
   v: HoconValue & { kind: 'object' },
+  seen: Map<HoconValue, boolean> = new Map(),
 ): { stripped: HoconValue & { kind: 'object' }; hadPlaceholders: boolean } {
   const fields = new Map<string, HoconValue>()
   let hadPlaceholders = false
@@ -809,10 +810,10 @@ function stripPlaceholderFields(
       hadPlaceholders = true
       // Omit the field — getter will throw NotResolvedError.
     } else if (val.kind === 'object') {
-      const inner = stripPlaceholderFields(val)
+      const inner = stripPlaceholderFields(val, seen)
       if (inner.hadPlaceholders) hadPlaceholders = true
       fields.set(k, inner.stripped)
-    } else if (val.kind === 'array' && valContainsPlaceholders(val)) {
+    } else if (val.kind === 'array' && valContainsPlaceholders(val, seen)) {
       // A placeholder anywhere in an array (nested arrays and objects too):
       // omit the field, as a deferred parse does, so getList throws
       // NotResolvedError instead of reading the placeholder as null.

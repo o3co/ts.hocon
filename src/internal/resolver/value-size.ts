@@ -5,7 +5,8 @@ import type { HoconValue } from '../../value.js'
  * Objects and lists a resolved value may hold, counted once per place they
  * appear (as toObject() builds them; the resolver shares subtrees), the root
  * included (ts.hocon#250). The same limit, with the same message, as later
- * versions.
+ * versions, counted on what each API returns (resolveWith after dropping the
+ * source-only keys, allowUnresolved after stripping).
  */
 export const MAX_VALUE_CONTAINERS = 5_000_000
 
@@ -59,7 +60,8 @@ function containerCount(root: HoconValue, limit: number): number {
       else stack.push(frame(kid))
       continue
     }
-    const n = Math.min(f.n, limit + 1)
+    // Not over the limit: the check at the top of the loop ran last.
+    const n = f.n
     counted.set(f.v, n)
     stack.pop()
     if (stack.length === 0) return n

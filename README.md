@@ -656,7 +656,10 @@ When parsing untrusted HOCON input, be aware of:
   lists". A small document can expand far past its size, because a key that
   copies another holds its own copy. In 1.14.x the resolver also limits its own
   working set to 8,000,000 cached paths (`ResolveError` "resolver working set
-  too large"); that limit is specific to 1.14.x. Reaching either limit takes
+  too large"); that limit is specific to 1.14.x. It applies while resolving,
+  so an input past both limits can stop on it first, where later versions
+  report "resolved value too large" — the same `ResolveError` class with a
+  different message. Reaching either limit takes
   up to about 2 GB of heap. Node's default heap is a quarter of the machine's
   (or container's) memory, up to about 4 GB, so a process with less, or with
   a smaller `--max-old-space-size`, can still run out of memory below the

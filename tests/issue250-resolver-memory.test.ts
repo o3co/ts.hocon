@@ -65,10 +65,27 @@ describe('ts.hocon#250: the resolved value is capped at 5,000,000 objects and li
   })
 
   it('counts each shared value once, however often it is shared', () => {
-    // 4,005,008 places from four values; counting every place took seconds.
+    // A list of 2,000 scalars, doubled 16 times: 65,536 lists and 131 million
+    // scalars per place, from 18 lines. Walking every place took 1.5 s; each
+    // value is now walked once.
+    let s = `x0 = [${refs('1', 2000)}]\n`
+    for (let i = 1; i <= 16; i++) s += `x${i} = [\${x${i - 1}}, \${x${i - 1}}]\n`
     const t0 = performance.now()
-    parse(shared(997))
-    expect(performance.now() - t0).toBeLessThan(5000)
+    parse(s)
+    expect(performance.now() - t0).toBeLessThan(500)
+  })
+
+  it('checks shared lists for placeholders once under allowUnresolved', () => {
+    // x_i holds x_(i-1) twice: 2^40 places. Stripping the unresolved field
+    // checked each place for placeholders before the limit could reject it.
+    let s = 'x0 = [1]\n'
+    for (let i = 1; i <= 40; i++) s += `x${i} = [\${x${i - 1}}, \${x${i - 1}}]\n`
+    s += 'w = ${nope}\n'
+    const cfg = parse(s, { resolveSubstitutions: false })
+    const t0 = performance.now()
+    expect(() => cfg.resolve({ allowUnresolved: true })).toThrow(ResolveError)
+    expect(() => cfg.resolveWith(parse('q = 1'), { allowUnresolved: true })).toThrow(ResolveError)
+    expect(performance.now() - t0).toBeLessThan(1000)
   })
 
   it('is raised by resolve() too', () => {
@@ -136,7 +153,10 @@ describe('ts.hocon#250: toObject converts deep values iteratively', () => {
     expect(0 in out.a).toBe(false)
     expect(out.a[1]).toBe(1)
     expect(2 in out.a).toBe(false)
-    expect(out.a[3]).toEqual({ b: [, 2] })
+    const nested = (out.a[3] as { b: unknown[] }).b
+    expect(nested.length).toBe(2)
+    expect(0 in nested).toBe(false)
+    expect(nested[1]).toBe(2)
   })
 
   it('keeps a __proto__ key as data, with or without a prototype', () => {

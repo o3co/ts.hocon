@@ -57,5 +57,7 @@ describe.runIf(process.env.HOCON_HEAVY_TESTS === '1')('ts.hocon#250 at the limit
 
   it('the limits fire within a 2 GB heap, as the README says', () => {
     expect(run('c', 4500, { heapMB: 2048 })).toEqual({ outcome: 'ResolveError', message: workingSet })
+    // The tightest value under the output limit (4,997,460 objects).
+    expect(run('w', 2234, { heapMB: 2048 })).toEqual({ outcome: 'loads' })
   })
 })
