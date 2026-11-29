@@ -737,6 +737,18 @@ describe('§10.3 arming and region (counts)', () => {
       expect(auCounts(`p = \${?q}\nq = \${?p}\${a}\nb = ${b}\na = \${b}\na = \${b}\n`)).toEqual(want)
     })
   }
+  // The guard "a value kept unresolved met earlier", in a merge walk and in
+  // an overlay field's fold: once one is folded, entries met again are kept
+  // again (limit_probes rows kept_guard_after_kept_value and
+  // kept_guard_overlay_field, xx.hocon ad10f52; 24 and 31 if skipped).
+  it('item 9: after a kept value in a merge walk, entries folded before are kept again', () => {
+    expect(auCounts('p = ${?q}\nq = ${?p}${d}\nd = 1${b.y.k}\nd : ${?b} {}\nd = ${d}\n')).toEqual([4, 26])
+  })
+  it('item 9: after a kept value in an overlay field fold, the layer folded before is kept again', () => {
+    expect(
+      auCounts('p = ${?q}\nq = ${?p}${b}\nc {x {x = {} {}, y : 1}}\nb = ${?c}\nb : {y {}, k {}, x = ${c.k.x}}\nb : {}${?b}\n'),
+    ).toEqual([4, 37])
+  })
   it('the region ends with the outermost frame', () => {
     expect(counts('p = ${?q}\nq = ${?p}\nz = ${?c}\nc = 1\n')).toEqual([0, 0])
   })

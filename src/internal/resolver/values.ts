@@ -828,7 +828,7 @@ export class Folded {
 
   /** `entries` without those folding under themselves adds nothing to (a task: inertness may read lazy fields). */
   *fresh(entries: Stack): Task<Stack> {
-    if (this.kept || entries.some((x) => x instanceof Unresolved)) return entries
+    if (this.kept) return entries
     const out: Val[] = []
     for (const x of entries) {
       if (!(this.has(x) && ((yield* inertTask(x)) as boolean))) out.push(x)

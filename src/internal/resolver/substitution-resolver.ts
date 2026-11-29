@@ -183,8 +183,8 @@ export class SubstitutionResolver {
         // twice-written aliases of a list kept both copies at every level
         // (2^n). A value that is not inert is folded again: its copy can be
         // reached by a look-back (rv159, rv160). Once a value kept unresolved
-        // (§8.2) is met, nothing is skipped: the kept form keeps every entry,
-        // as Lightbend writes it.
+        // (§8.2) is met, nothing after it is skipped: the kept form keeps
+        // every entry, as Lightbend writes it.
         rs = (yield* folded.fresh(rs)) as Stack
         if (rs.length === 0) continue
       }
