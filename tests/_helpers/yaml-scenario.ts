@@ -38,10 +38,16 @@ export type BuildOp =
 
 // ── Getter assertions ─────────────────────────────────────────────────────────
 
+// A getter assertion sets exactly one `expect…` key (the runner rejects any
+// other key). `expectInt` reads with the integer getter and `expectDouble` with
+// the double getter (xx.hocon#171; ts reads both with getNumber); `probe` makes
+// an `expectError` probe with one of those instead of the string getter.
 export interface GetterAssert {
   path: string
+  probe?: 'int' | 'double'
   expectString?: string
   expectInt?: number
+  expectDouble?: number
   expectFloat?: number
   expectBoolean?: boolean
   expectNull?: boolean
