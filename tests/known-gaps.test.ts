@@ -14,7 +14,7 @@ import { join } from 'node:path'
 import { load as loadYaml } from 'js-yaml'
 import type { Scenario } from './_helpers/yaml-scenario.js'
 import { executeOps, scenarioKeyProblems, successFailures } from './_helpers/deferred-resolution-runner.js'
-import { gapVerdict, planGapCases, unpublishedTitle } from './_helpers/known-gaps.js'
+import { gapVerdict, missingMessage, planGapCases, unpublishedTitle } from './_helpers/known-gaps.js'
 import type { Failure, KnownGap } from './_helpers/known-gaps.js'
 
 // A number string read with the typed number getters, as dr62–dr72 do.
@@ -46,12 +46,14 @@ const PADDING_GAP: KnownGap = {
     { check: 'a expectDouble via getNumber', kind: 'threw' },
     { check: 'a expectDouble via zod z.number()', kind: 'threw' },
   ],
+  fixtureFrom: 'o3co/xx.hocon#999',
 }
 
 /** What the deferred-resolution runner decides for each scenario in `dir`. */
 function runDir(dir: string, gaps: ReadonlyMap<string, KnownGap>) {
   const names = readdirSync(dir).filter(f => f.endsWith('.yaml')).sort()
-  const { run, unpublished } = planGapCases(names, gaps)
+  const { run, unpublished, missing } = planGapCases(names, gaps)
+  expect(missing).toEqual([])
   const verdicts = run.map(({ name, gap }) => {
     const scenario = loadYaml(readFileSync(join(dir, name), 'utf-8')) as Scenario
     expect(scenarioKeyProblems(scenario)).toEqual([])
@@ -87,6 +89,13 @@ describe('gapVerdict', () => {
     expect(gapVerdict(gap, [f('parse', 'no-error'), f('json', 'wrong-value')])).toMatch(/not listed: json: wrong-value/)
   })
 
+  it('failures are counted: a listed failure accounts for one occurrence', () => {
+    expect(gapVerdict(gap, [f('parse', 'no-error'), f('parse', 'no-error')])).toMatch(/not listed: parse: no-error/)
+    const twice: KnownGap = { reason: 'r', failures: [{ check: 'parse', kind: 'no-error' }, { check: 'parse', kind: 'no-error' }] }
+    expect(gapVerdict(twice, [f('parse', 'no-error'), f('parse', 'no-error')])).toBeUndefined()
+    expect(gapVerdict(twice, [f('parse', 'no-error')])).toMatch(/no longer fails — remove it: parse: no-error/)
+  })
+
   it('a listed failure that closed fails', () => {
     const two: KnownGap = { reason: 'r', failures: [{ check: 'a', kind: 'threw' }, { check: 'b', kind: 'threw' }] }
     expect(gapVerdict(two, [f('a', 'threw')])).toMatch(/no longer fails — remove it: b: threw/)
@@ -106,7 +115,7 @@ describe('a known gap in two states (synthetic deferred-resolution dir)', () => 
   it('fixture absent: the gap is unpublished, not run, and the run is green', () => {
     const { verdicts, unpublished } = runDir(dir, gaps)
     expect(unpublished).toEqual([{ name: GAPPED, gap: PADDING_GAP }])
-    expect(unpublishedTitle(GAPPED, PADDING_GAP)).toMatch(/fixture not yet published/)
+    expect(unpublishedTitle(GAPPED, PADDING_GAP)).toMatch(/fixture not yet published \(o3co\/xx.hocon#999; /)
     // Only the other scenario runs, with no gap, and it passes: nothing reads
     // the absent gap as passing.
     expect(verdicts).toEqual([{ name: OTHER, verdict: undefined }])
@@ -139,13 +148,29 @@ describe('a known gap in two states (synthetic deferred-resolution dir)', () => 
   })
 
   it('an unpublished gap on a parse fixture (uf-style) is reported, not dropped', () => {
-    const uf: KnownGap = { reason: 'synthetic uf', failures: [{ check: 'parse', kind: 'no-error' }] }
-    const { run, unpublished } = planGapCases(['uf01-x', 'uf04-y'], new Map([['uf05-z', uf]]))
+    const uf: KnownGap = {
+      reason: 'synthetic uf',
+      failures: [{ check: 'parse', kind: 'no-error' }],
+      fixtureFrom: 'o3co/xx.hocon#999',
+    }
+    const { run, unpublished, missing } = planGapCases(['uf01-x', 'uf04-y'], new Map([['uf05-z', uf]]))
     expect(run.every(c => c.gap === undefined)).toBe(true)
     expect(unpublished).toEqual([{ name: 'uf05-z', gap: uf }])
+    expect(missing).toEqual([])
     const present = planGapCases(['uf01-x', 'uf05-z'], new Map([['uf05-z', uf]]))
     expect(present.unpublished).toEqual([])
     expect(present.run.find(c => c.name === 'uf05-z')?.gap).toBe(uf)
+  })
+})
+
+describe('an absent fixture whose gap names no PR', () => {
+  it('is missing, not unpublished: a misspelt or removed fixture fails the run', () => {
+    const gap: KnownGap = { reason: 'r', failures: [{ check: 'parse', kind: 'no-error' }] }
+    const { run, unpublished, missing } = planGapCases(['uf05-colon-in-value'], new Map([['uf05-colon-in-values', gap]]))
+    expect(run).toEqual([{ name: 'uf05-colon-in-value', gap: undefined }])
+    expect(unpublished).toEqual([])
+    expect(missing).toEqual([{ name: 'uf05-colon-in-values', gap }])
+    expect(missingMessage('uf05-colon-in-values', gap)).toMatch(/fixture is absent, and the entry names no PR/)
   })
 })
 
@@ -178,6 +203,20 @@ describe('the deferred-resolution runner rejects keys it does not know', () => {
     const s = base()
     ;(s.expect as unknown as Record<string, unknown>).warnings = []
     expect(scenarioKeyProblems(s)).toEqual(['unknown expect key "warnings"'])
+  })
+
+  it('an unknown scenario key, parseOptions key or op fails', () => {
+    const s = base()
+    ;(s as unknown as Record<string, unknown>).requires = ['x']
+    ;(s.sources.receiver as { parseOptions?: unknown }).parseOptions = { resolveSubstitutions: false, strict: true }
+    s.build.push({ op: 'merge' } as never)
+    expect(scenarioKeyProblems(s)).toEqual([
+      'unknown scenario key "requires"',
+      'sources.receiver: unknown parseOptions key "strict"',
+      'build[2]: unknown op "merge"',
+    ])
+    const { error } = executeOps(s.build, s.sources)
+    expect(String(error)).toMatch(/Unknown op: merge/)
   })
 
   it('more than one expect… key, or a bad probe, fails', () => {

@@ -25,7 +25,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { parse } from '../src/index.js'
-import { gapVerdict, planGapCases, unpublishedTitle } from './_helpers/known-gaps.js'
+import { gapVerdict, missingMessage, planGapCases, unpublishedTitle } from './_helpers/known-gaps.js'
 import type { Failure, KnownGap } from './_helpers/known-gaps.js'
 
 const peDir = fileURLToPath(new URL('./lightbend/testdata/hocon/path-empty-segment', import.meta.url))
@@ -126,6 +126,7 @@ describe('S8.1 — backtick is forbidden in unquoted strings (xx.hocon#68)', () 
 const XX170_COLON_EQUALS: KnownGap = {
   reason: 'ts.hocon#261: pending fix (xx.hocon#170)',
   failures: [{ check: 'parse', kind: 'no-error' }],
+  fixtureFrom: 'o3co/xx.hocon#170',
 }
 
 const KNOWN_GAPS: ReadonlyMap<string, KnownGap> = new Map([
@@ -172,7 +173,7 @@ describe('xx.hocon#68 fixture conformance (pe01-pe08, uf01-uf04)', () => {
       }),
   )
   const byName = new Map(FIXTURES.map(f => [f.name, f]))
-  const { run, unpublished } = planGapCases(FIXTURES.map(f => f.name), KNOWN_GAPS)
+  const { run, unpublished, missing } = planGapCases(FIXTURES.map(f => f.name), KNOWN_GAPS)
 
   // Lower bound, not an exact count: this fails loudly when `make testdata`
   // has not run (0 discovered) without needing an edit every time xx.hocon
@@ -188,6 +189,7 @@ describe('xx.hocon#68 fixture conformance (pe01-pe08, uf01-uf04)', () => {
   })
 
   for (const { name, gap } of unpublished) it.skip(unpublishedTitle(name, gap), () => {})
+  for (const { name, gap } of missing) it(name, () => expect.fail(missingMessage(name, gap)))
 
   for (const { name, gap } of run) {
     const { dir, expectedDir, error } = byName.get(name)!

@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { load as loadYaml } from 'js-yaml'
 import type { Scenario } from './_helpers/yaml-scenario.js'
 import { executeOps, matchesCategory, scenarioKeyProblems, successFailures } from './_helpers/deferred-resolution-runner.js'
-import { gapVerdict, planGapCases, unpublishedTitle } from './_helpers/known-gaps.js'
+import { gapVerdict, missingMessage, planGapCases, unpublishedTitle } from './_helpers/known-gaps.js'
 import type { FailureKind, KnownGap } from './_helpers/known-gaps.js'
 
 // ── Paths ─────────────────────────────────────────────────────────────────────
@@ -51,6 +51,7 @@ const numberReaders = (key: 'expectInt' | 'expectDouble', getter: FailureKind, s
 const XX171_PADDING: KnownGap = {
   reason: 'pending o3co/xx.hocon#171: padding of code points <= U+0020 around a number string (Lightbend trims it)',
   failures: [...numberReaders('expectInt', 'threw', 'threw'), ...numberReaders('expectDouble', 'threw', 'threw')],
+  fixtureFrom: 'o3co/xx.hocon#172',
 }
 
 // "1.5" through the integer getter: Lightbend truncates it to 1; ts has no
@@ -58,6 +59,7 @@ const XX171_PADDING: KnownGap = {
 const XX171_FRACTION: KnownGap = {
   reason: 'pending o3co/xx.hocon#171: the integer getter on "1.5" (Lightbend truncates it to 1)',
   failures: numberReaders('expectInt', 'wrong-value', 'threw'),
+  fixtureFrom: 'o3co/xx.hocon#172',
 }
 
 const KNOWN_GAPS: ReadonlyMap<string, KnownGap> = new Map([
@@ -76,21 +78,27 @@ if (!existsSync(FIXTURE_DIR)) {
   })
 } else {
   const entries = readdirSync(FIXTURE_DIR).sort().filter(f => f.endsWith('.yaml'))
-  const { run, unpublished } = planGapCases(entries, KNOWN_GAPS)
+  const { run, unpublished, missing } = planGapCases(entries, KNOWN_GAPS)
 
   describe('deferred-resolution YAML fixtures', () => {
     for (const { name, gap } of unpublished) it.skip(unpublishedTitle(name, gap), () => {})
+    for (const { name, gap } of missing) it(name, () => expect.fail(missingMessage(name, gap)))
 
     for (const { name: filename, gap } of run) {
       const filePath = join(FIXTURE_DIR, filename)
       const raw = readFileSync(filePath, 'utf-8')
       const scenario = loadYaml(raw) as Scenario | null
 
-      if (scenario === null) continue
+      if (scenario === null) {
+        // An empty file has nothing to run; a gap on it would go unreported.
+        if (gap !== undefined) it(filename, () => expect.fail(`${filename}: a KNOWN_GAPS entry on an empty file`))
+        continue
+      }
 
       const testName = `${filename}: ${scenario.description}`
 
       if (SKIP.has(filename)) {
+        if (gap !== undefined) it(filename, () => expect.fail(`${filename}: in both SKIP and KNOWN_GAPS`))
         it.skip(`${testName} (YAML runner has no package resolver; dr17 runs in deferred-resolution.test.ts)`, () => {})
         continue
       }

@@ -22,6 +22,12 @@ import type { Config } from '../../src/config.js'
 // A key outside these fails the scenario rather than being ignored: a fixture
 // that asserts something this runner does not check must not pass here.
 
+const SCENARIO_KEYS: ReadonlySet<string> = new Set(['description', 'xref', 'lightbendSkip', 'sources', 'build', 'expect'])
+
+const PARSE_OPTION_KEYS: ReadonlySet<string> = new Set(['resolveSubstitutions', 'originDescription'])
+
+const OPS: ReadonlySet<string> = new Set(['take', 'withFallback', 'resolve', 'resolveWith', 'extract'])
+
 const EXPECT_KEYS: ReadonlySet<string> = new Set([
   'outcome', 'isResolved', 'json', 'getter', 'errorAt', 'errorCategory', 'errorContains',
 ])
@@ -38,6 +44,20 @@ const EXPECT_ERRORS: ReadonlySet<string> = new Set(['NotResolved', 'Missing', 'T
 /** What is wrong with the scenario's keys: empty when the runner knows them all. */
 export function scenarioKeyProblems(scenario: Scenario): string[] {
   const problems: string[] = []
+  for (const k of Object.keys(scenario)) {
+    if (!SCENARIO_KEYS.has(k)) problems.push(`unknown scenario key ${JSON.stringify(k)}`)
+  }
+  for (const [alias, src] of Object.entries((scenario.sources ?? {}) as Record<string, unknown>)) {
+    const opts = (src as { parseOptions?: unknown } | null)?.parseOptions
+    if (opts !== null && typeof opts === 'object') {
+      for (const k of Object.keys(opts)) {
+        if (!PARSE_OPTION_KEYS.has(k)) problems.push(`sources.${alias}: unknown parseOptions key ${JSON.stringify(k)}`)
+      }
+    }
+  }
+  ;((scenario.build ?? []) as Array<{ op?: unknown }>).forEach((op, i) => {
+    if (!OPS.has(String(op?.op))) problems.push(`build[${i}]: unknown op ${JSON.stringify(op?.op)}`)
+  })
   const exp = scenario.expect as unknown
   if (exp === null || typeof exp !== 'object') return ['expect is not a mapping']
   for (const k of Object.keys(exp)) {
@@ -141,6 +161,8 @@ export function executeOps(
         if (target === undefined) throw new Error(`Unknown alias: ${op.this}`)
         const extracted = target.getConfig(op.path)
         env.set(op.as, extracted)
+      } else {
+        throw new Error(`Unknown op: ${String((op as { op: unknown }).op)}`)
       }
     } catch (e) {
       return { result: empty(), errorAt: i, error: e }
