@@ -80,6 +80,13 @@ function matchesCategory(err: unknown, want: Category): boolean {
   }
 }
 
+// A §10.3 limit fixture runs the resolver up to its lookup or weight limit:
+// about 0.2–0.7 s alone, but past the 5 s default when the suite shares the
+// machine (rv140-limit-dense5 took 5.7 s with four suites in parallel), so it
+// gets an explicit budget, as the limit tests in
+// issue199-optional-cycle-reentry.test.ts do.
+const LIMIT_TIMEOUT = 60_000
+
 function sidecarKind(dir: string, name: string): string | undefined {
   const p = join(dir, `${name}.expectation.md`)
   if (!existsSync(p)) return undefined
@@ -110,12 +117,13 @@ for (const group of GROUPS) {
       const jsonPath = join(expDir, `${name}-expected.json`)
       const errorPath = join(expDir, `${name}.error`)
       const load = () => parseFile(join(dir, f), { env: {} })
+      const budget = /-limit-/.test(name) ? { timeout: LIMIT_TIMEOUT } : {}
       if (existsSync(jsonPath)) {
-        it(name, () => {
+        it(name, budget, () => {
           expect(load().toObject()).toEqual(JSON.parse(readFileSync(jsonPath, 'utf8')))
         })
       } else if (existsSync(errorPath)) {
-        it(`${name} (error)`, () => {
+        it(`${name} (error)`, budget, () => {
           const want = errorCategory(readFileSync(errorPath, 'utf8'))
           if (sidecarKind(dir, name) === 'o3co-limit') expect(want).toBe('ResolutionLimit')
           let err: unknown
