@@ -15,7 +15,9 @@ import YAML from 'yaml'
  * - each block mapping, block sequence and flow collection is one collection;
  * - a pair inside a flow sequence (`[k: v]`, `[? k : v]`), and an item of a
  *   `!!pairs` / `!!omap` sequence that is not already a mapping, is one more
- *   (a single-pair mapping);
+ *   (a single-pair mapping), however the tag is spelled (a `%TAG` handle, a
+ *   verbatim `!<…>`, an escaped suffix); a tag it cannot resolve counts as
+ *   one of them;
  * - an alias counts as deep as its anchor's latest declaration, and as the
  *   deepest node so far when that is not known. An alias inside its own
  *   anchor's node (a cycle) adds nothing here: converting it shares the node
@@ -59,9 +61,31 @@ export function yamlNesting(text: string): number {
     else top.max = Math.max(top.max, h)
   }
   const leaf = (h: number): void => finish(declare(), h)
+  // %TAG handles: a document's directives apply to that document only.
+  const DEFAULT_HANDLES: ReadonlyArray<readonly [string, string]> = [['!', '!'], ['!!', 'tag:yaml.org,2002:']]
+  let handles = new Map(DEFAULT_HANDLES)
+  const PAIRS = new Set(['tag:yaml.org,2002:pairs', 'tag:yaml.org,2002:omap'])
+  /** Whether a tag names a !!pairs / !!omap (or cannot be resolved, so might). */
+  const pairsTagged = (source: string): boolean => {
+    try {
+      const verbatim = /^!<(.*)>$/.exec(source)
+      if (verbatim) return PAIRS.has(decodeURIComponent(verbatim[1]!))
+      const m = /^(![\w-]*!|!)(.*)$/.exec(source)
+      const prefix = m === null ? undefined : handles.get(m[1]!)
+      if (m === null || prefix === undefined) return true
+      return PAIRS.has(prefix + decodeURIComponent(m[2]!))
+    } catch {
+      return true // a malformed escape
+    }
+  }
 
   const todo: Todo[] = []
   for (const top of new YAML.Parser().parse(text)) {
+    if (top.type === 'directive') {
+      const tag = /^%TAG\s+(\S+)\s+(\S+)/.exec(top.source)
+      if (tag) handles.set(tag[1]!, tag[2]!)
+      continue
+    }
     todo.push({ tok: top })
     while (todo.length > 0) {
       const x = todo.pop()!
@@ -88,7 +112,7 @@ export function yamlNesting(text: string): number {
           props.push(t.source.slice(1))
           break
         case 'tag':
-          if (/^(?:!!|!<tag:yaml\.org,2002:)(?:pairs|omap)>?$/.test(t.source)) pairsTag = true
+          if (pairsTagged(t.source)) pairsTag = true
           break
         case 'alias': {
           const id = latest.get(t.source.slice(1))
@@ -138,6 +162,7 @@ export function yamlNesting(text: string): number {
       }
       for (let i = later.length - 1; i >= 0; i--) todo.push(later[i]!)
     }
+    if (top.type === 'document') handles = new Map(DEFAULT_HANDLES)
   }
   return result
 }

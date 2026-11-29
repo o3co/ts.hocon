@@ -31,6 +31,22 @@ describe('yaml: the scan counts what composing and converting build', () => {
     expect(yamlNesting('!!pairs [{v: 1}]')).toBe(2)
     expect(yamlNesting('!!pairs\n- b\n')).toBe(2)
   })
+  it('a !!pairs tag counts however it is spelled; an unresolvable tag counts as one', () => {
+    expect(yamlNesting('%TAG !p! tag:yaml.org,2002:\n--- !p!pairs [b]\n')).toBe(2)
+    expect(yamlNesting('!<tag:yaml.org,2002:omap> [b]')).toBe(2)
+    expect(yamlNesting('!!%70airs [b]')).toBe(2) // an escaped suffix
+    expect(yamlNesting('!q!x [b]')).toBe(2) // an undeclared handle might name anything
+    expect(yamlNesting('!local [b]')).toBe(1)
+    expect(yamlNesting('!!seq [b]')).toBe(1)
+    // a %TAG directive holds for its own document only
+    expect(yamlNesting('%TAG !p! tag:yaml.org,2002:\n--- !p!seq [b]\n...\n--- !p!pairs [b]\n')).toBe(2)
+    expect(yamlNesting('%TAG !p! x:\n--- [1]\n...\n%TAG !p! tag:yaml.org,2002:\n--- !p!omap [b]\n')).toBe(2)
+  })
+  it('at the limit, a %TAG-spelled !!pairs counts its extra level (the boundary)', () => {
+    const doc = (outer: number) => `%TAG !p! tag:yaml.org,2002:\n---\na: ${seqs(outer, '!p!pairs [b]')}\n`
+    expect(yamlNesting(doc(MAX_YAML_DEPTH - 3))).toBe(MAX_YAML_DEPTH)
+    expect(() => parseYaml(doc(MAX_YAML_DEPTH - 2))).toThrow(TOO_DEEP_YAML)
+  })
   it('an alias counts as deep as its anchor, or as nothing inside its own anchor (a cycle)', () => {
     expect(yamlNesting(`base: &b ${seqs(5, '1')}\nuse: [*b]\n`)).toBe(7)
     expect(yamlNesting('a: &a [[*a]]')).toBe(3)
