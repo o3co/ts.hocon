@@ -263,14 +263,21 @@ export class Overlay extends Obj {
     let first: Slot | undefined
     let st: Stack = []
     let owned = false
-    const folded = new Folded() // §10.2 item 9
+    let folded: Folded | undefined // §10.2 item 9, from the second layer that has the key
     for (const layer of this.layers) {
       const f: Slot | undefined = layer.lazy ? yield layer.fieldTask(k) : layer.getField(k)
       if (f === undefined) continue
       if (first === undefined) {
         first = f
         st = f.stack
-      } else if (folded.allFolded(f.stack)) {
+        if (stackIgnoresFallbacks(st)) break
+        continue
+      }
+      if (folded === undefined) {
+        folded = new Folded()
+        folded.add(first.stack)
+      }
+      if (folded.allFolded(f.stack)) {
         continue // §10.2 item 9: an inert value folded under itself adds nothing
       } else {
         if (!owned) {

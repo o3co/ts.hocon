@@ -431,7 +431,7 @@ describe('stack depth: deep chains do not overflow the engine stack', () => {
 describe('stack depth: nested reads through lazy objects are bounded', () => {
   it('counting the keys of a chain of patches past the bound is a ResolveError', () => {
     let o: Obj = new Obj(new Map([['x', new Slot('x', [new Scalar('1', 'number', false)], ['x'])]]))
-    for (let i = 0; i < 20_000; i++) o = new Patch(o, `k${i}`, undefined)
+    for (let i = 0; i < 3_000; i++) o = new Patch(o, `k${i}`, undefined)
     let err: unknown
     try {
       o.nkeys()

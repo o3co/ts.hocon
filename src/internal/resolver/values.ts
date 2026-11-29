@@ -786,28 +786,38 @@ export function inert(v: Val): boolean {
  * map lookup, so each step stays O(1).
  */
 export class Folded {
-  private readonly seen = new Set<Val>()
+  // A few entries are scanned; past SMALL they are indexed in a set, so each
+  // step stays O(1) on a long fold.
+  private list: Val[] = []
+  private set: Set<Val> | undefined
   private kept = false
+
+  private has(x: Val): boolean {
+    return this.set !== undefined ? this.set.has(x) : this.list.includes(x)
+  }
 
   /** `entries` without those folding under themselves adds nothing to. */
   fresh(entries: Stack): Stack {
     if (this.kept || entries.some((x) => x instanceof Unresolved)) return entries
-    return entries.filter((x) => !(this.seen.has(x) && inert(x)))
+    return entries.filter((x) => !(this.has(x) && inert(x)))
   }
 
   /** Whether all of `entries` add nothing (the overlay's whole-layer skip). */
   allFolded(entries: Stack): boolean {
-    return !this.kept && entries.every((x) => this.seen.has(x) && inert(x))
+    return !this.kept && entries.every((x) => this.has(x) && inert(x))
   }
 
   /** Record `entries` as folded. */
   add(entries: Stack): void {
     for (const x of entries) {
-      this.seen.add(x)
+      if (this.set !== undefined) this.set.add(x)
+      else if (this.list.push(x) > SMALL) this.set = new Set(this.list)
       if (x instanceof Unresolved) this.kept = true
     }
   }
 }
+
+const SMALL = 16
 
 /** A path as a memo-key fragment (unambiguous for any segment text). */
 export function pathKey(p: Path): string {
