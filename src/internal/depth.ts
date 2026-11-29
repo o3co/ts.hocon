@@ -66,6 +66,47 @@ export const MAX_VALUE_DEPTH = 3000
  */
 export const MAX_VALUE_CONTAINERS = 5_000_000
 
+/**
+ * The message for a HOCON document nested past {@link MAX_VALUE_DEPTH}: the
+ * parser counts the objects and lists open around each token, the root
+ * included, and stops there with a `ParseError` at the token that went one
+ * level too deep. The parser walks on an explicit stack, so the count, not
+ * the engine's stack, is the limit, and it is the value bound's own number:
+ * whatever `renderHocon` writes, `parse` reads back.
+ */
+export const PARSE_DEPTH_MESSAGE = documentTooDeep(MAX_VALUE_DEPTH)
+
+/** "document nested too deeply: more than `max` levels of objects and lists". */
+export function documentTooDeep(max: number): string {
+  return `document nested too deeply: more than ${max} levels of objects and lists`
+}
+
+/*
+ * Each format adapter's reader has a fixed count of its own, the root
+ * included, checked before the engine's stack can run out. json5's parser and
+ * jsonc's decoder walk on an explicit stack, so theirs is the value bound. The
+ * TOML and YAML libraries recurse once per level in their own code, so theirs
+ * are measured: the deepest document the library reads, cold, from a caller
+ * that has used 80% of the stack, on ubuntu, macos and windows × Node 22 / 24
+ * / 26, at 85% and rounded down to a hundred (tests/parse-depth-matrix.test.ts
+ * holds them on every CI host).
+ */
+/** json5: counted by its parser (iterative). */
+export const MAX_JSON5_DEPTH = MAX_VALUE_DEPTH
+/** jsonc: counted by a scan of the text; the decoder is iterative. */
+export const MAX_JSONC_DEPTH = MAX_VALUE_DEPTH
+/**
+ * toml: smol-toml's own `maxDepth` (inline tables and arrays; table headers do
+ * not recurse). It read 340–429 levels; 340 × 0.85, rounded down (#252).
+ */
+export const MAX_TOML_DEPTH = 200
+/**
+ * yaml: measured on the text before the library composes it (an alias counts
+ * as deep as its anchor's node). The library read 105–146 levels; 105 × 0.85
+ * is 89, and 80 is the documented limit (#253).
+ */
+export const MAX_YAML_DEPTH = 80
+
 /** Whether a mapped path is over {@link MAX_PATH_SEGMENTS}. */
 export function tooDeep(segments: number): boolean {
   return segments > MAX_PATH_SEGMENTS

@@ -2,7 +2,7 @@ import { fromMap } from '../value-factory.js'
 import type { Config } from '../config.js'
 import { ConfigError } from '../errors.js'
 import { stripBom } from '../internal/strip-bom.js'
-import { depthError, guardStackDepth } from '../internal/depth.js'
+import { MAX_JSON5_DEPTH, depthError, documentTooDeep, guardStackDepth } from '../internal/depth.js'
 
 /**
  * Read JSON5 (https://json5.org, spec 1.0.0) as HOCON config.
@@ -154,24 +154,56 @@ function isPlainObject(v: Json5Value): v is Json5Object {
  * new object. Carriers are null-prototype so a `__proto__` key stays an own
  * property (the F2.9 principle: safety by construction, never by dropping keys).
  */
-function mergeObjects(dst: Json5Object, src: Json5Object): Json5Object {
-  const out = Object.create(null) as Json5Object
-  for (const [k, v] of Object.entries(dst)) out[k] = v
-  for (const [k, v] of Object.entries(src)) {
-    const prev = k in out ? out[k] : undefined
-    if (prev !== undefined && isPlainObject(prev) && isPlainObject(v)) {
-      out[k] = mergeObjects(prev, v)
-    } else {
-      out[k] = v
+function mergeObjects(dst0: Json5Object, src0: Json5Object): Json5Object {
+  // Iterative: a nested merge is a new object filled from the worklist.
+  const root = Object.create(null) as Json5Object
+  const todo: Array<readonly [Json5Object, Json5Object, Json5Object]> = [[root, dst0, src0]]
+  while (todo.length > 0) {
+    const [out, dst, src] = todo.pop()!
+    for (const [k, v] of Object.entries(dst)) out[k] = v
+    for (const [k, v] of Object.entries(src)) {
+      const prev = k in out ? out[k] : undefined
+      if (prev !== undefined && isPlainObject(prev) && isPlainObject(v)) {
+        const child = Object.create(null) as Json5Object
+        out[k] = child
+        todo.push([child, prev, v])
+      } else {
+        out[k] = v
+      }
     }
   }
-  return out
+  return root
+}
+
+/**
+ * A parse step that needs a nested value yields that value's own step and
+ * receives its result: {@link run} keeps the open steps on an explicit stack,
+ * so a document nested n levels deep does not nest n calls on the engine's
+ * stack (the depth is bounded by MAX_JSON5_DEPTH instead).
+ */
+type Step = Generator<Step, Json5Value, Json5Value>
+
+function run(root: Step): Json5Value {
+  const open: Step[] = [root]
+  let input: Json5Value | undefined
+  for (;;) {
+    const step = open[open.length - 1]!.next(input as Json5Value)
+    if (step.done) {
+      open.pop()
+      if (open.length === 0) return step.value
+      input = step.value
+    } else {
+      open.push(step.value)
+      input = undefined
+    }
+  }
 }
 
 class Parser {
   private pos = 0 // UTF-16 code unit offset
   private line = 0 // 0-based; reported 1-based
   private lineAt = 0 // code unit offset where the current line starts
+  private depth = 0 // objects and arrays open around `pos`
 
   constructor(
     private readonly src: string,
@@ -208,7 +240,7 @@ class Parser {
    */
   parseDocument(): Json5Value {
     this.skipSpace()
-    const v = this.parseValue()
+    const v = run(this.parseValue())
     this.skipSpace()
     if (this.pos < this.src.length) {
       throw this.errf('unexpected content after top-level value')
@@ -255,13 +287,20 @@ class Parser {
     }
   }
 
-  private parseValue(): Json5Value {
+  private *parseValue(): Step {
     if (this.pos >= this.src.length) {
       throw this.errf('unexpected end of input, expected a value')
     }
     const c = this.src[this.pos] as string
-    if (c === '{') return this.parseObject()
-    if (c === '[') return this.parseArray()
+    if (c === '{' || c === '[') {
+      // An object or array opens one more level (MAX_JSON5_DEPTH, the root included).
+      if (++this.depth > MAX_JSON5_DEPTH) throw this.errf(documentTooDeep(MAX_JSON5_DEPTH))
+      try {
+        return yield c === '{' ? this.parseObject() : this.parseArray()
+      } finally {
+        this.depth--
+      }
+    }
     if (c === '"' || c === "'") return this.parseString(c)
     if (c === '+' || c === '-' || c === '.' || (c >= '0' && c <= '9')) return this.parseNumber()
     return this.parseKeyword()
@@ -294,7 +333,7 @@ class Parser {
 
   // ── Objects and arrays ──────────────────────────────────────────────────────
 
-  private parseObject(): Json5Object {
+  private *parseObject(): Step {
     this.pos++ // '{'
     // Null-prototype carrier: `__proto__` must land as an own property, never
     // through the inherited setter (the F2.9 principle).
@@ -313,7 +352,7 @@ class Parser {
       }
       this.pos++
       this.skipSpace()
-      let val = this.parseValue()
+      let val = yield this.parseValue()
       // F0.7: duplicate keys follow HOCON semantics — two objects merge, any
       // other combination is last-wins.
       if (key in obj) {
@@ -335,7 +374,7 @@ class Parser {
     }
   }
 
-  private parseArray(): Json5Value[] {
+  private *parseArray(): Step {
     this.pos++ // '['
     const arr: Json5Value[] = []
     for (;;) {
@@ -345,7 +384,7 @@ class Parser {
         this.pos++
         return arr
       }
-      arr.push(this.parseValue())
+      arr.push(yield this.parseValue())
       this.skipSpace()
       if (this.pos >= this.src.length) throw this.errf("unterminated array, expected ',' or ']'")
       const c = this.src[this.pos]
