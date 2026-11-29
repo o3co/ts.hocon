@@ -1,14 +1,18 @@
 /**
  * The resolve memo (xx.hocon `docs/resolution-model.md` §5).
  *
- * Three tables, all per resolve and none keyed by path (§5.3 "never cache by
- * path"):
+ * Per-resolve tables, none of which caches a value by path (§5.3 "never
+ * cache values by path"):
  *
  * - `subst`: {@link Subst} occurrence -> result of its unrestricted
  *   resolution (§5.1), with the view it was computed in;
  * - `concat`: (Concat, mappings strictly below its field) -> result (§5.2);
  * - `stack`: (slot, stack in the view, mappings at or below the slot,
- *   restriction) -> result of the stack walk (§5.3).
+ *   restriction) -> result of the stack walk (§5.3);
+ * - the J7 second descent's own `rawStack` / `rawSubst` (§5.3);
+ * - `notFound` (J1, v5): (path, view, inside J7's second descent) -> the
+ *   lookup is not found, because Lightbend's peek gave up there. Keyed by
+ *   path, but never a value.
  *
  * Abandoned work (§5.4) is discarded by rolling back to a {@link Memo.mark}:
  * every write records its key in a journal, so a rollback costs only the

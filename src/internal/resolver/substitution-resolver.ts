@@ -160,6 +160,7 @@ export class SubstitutionResolver {
       else st = held
     }
     let merged: Stack | undefined
+    let keeps = false // merged keeps an unresolved entry (§8.2), tracked as it grows
     let owned = false // merged is a list of this walk's own
     let own: Overlay | undefined // the walk's own merge overlay (§10.2)
     const folded = new Folded() // §10.2 item 9
@@ -173,7 +174,7 @@ export class SubstitutionResolver {
         // no view.
         const inner = st.length > 1 ? view.with(slot, this.substitutes.get(st, i + 1)) : view
         r = e instanceof Subst ? yield this.resolveSubst(e, inner, restrict) : yield this.resolveConcat(e, inner)
-      } else if (merged !== undefined && shadowed(merged, e)) {
+      } else if (merged !== undefined && shadowed(merged, e, keeps)) {
         continue // W2 shadow skip
       } else if (e instanceof Obj) {
         r = yield this.resolveObj(e, view, restrict) // W4 forward
@@ -197,6 +198,7 @@ export class SubstitutionResolver {
       if (merged === undefined) {
         merged = rs
         owned = false
+        keeps = keepsUnresolved(rs)
       } else if (
         merged.length === 1 &&
         rs.length === 1 &&
@@ -211,6 +213,7 @@ export class SubstitutionResolver {
           owned = true
         }
         own.append(rs[0])
+        keeps = false
       } else if (merged.length > 1 || rs.length > 1 || rs[0] instanceof Unresolved || merged[0] instanceof Unresolved) {
         // F3 / F4 / F7 append (F2 cannot apply: W1 cut above), into a list of
         // the walk's own, so a long stack is not copied per entry (§10.2).
@@ -218,10 +221,15 @@ export class SubstitutionResolver {
           merged = [...merged]
           owned = true
         }
-        for (const x of rs) merged.push(x)
+        for (const x of rs) {
+          merged.push(x)
+          if (x instanceof Unresolved) keeps = true
+        }
+        keeps &&= merged.length > 1
       } else {
         merged = fallback(merged, rs, true)
         owned = false
+        keeps = keepsUnresolved(merged) // one entry on each side: short
       }
     }
     if (merged === undefined) return MISSING
@@ -317,7 +325,7 @@ export class SubstitutionResolver {
       // a look-back's raw leaf then resolves later as the look-back view saw it.
       const below = view.pathsBelow(child.path)
       if (below.length > 0) {
-        const nb = this.bind(st, view, below, child.path.length)
+        const nb = (yield this.bind(st, view, below, child.path.length)) as Stack
         if (nb !== st) return new Patch(o, k, new Slot(k, nb, child.pathSource, child.synth, child.origin))
       }
       if (st === child.stack) return o
@@ -349,12 +357,15 @@ export class SubstitutionResolver {
    * the length of the path of st's slot: only the mapped paths' next segments
    * are looked at, never the objects' other keys (§10.2).
    */
-  private bind(st: Stack, view: View, paths: readonly Path[], depth: number): Stack {
-    const out = st.map((e) => (e instanceof Obj ? this.bindObj(e, view, paths, depth) : e))
+  // Tasks, so that a deep chain of mapped slots runs on the trampoline, not
+  // the engine's stack.
+  private *bind(st: Stack, view: View, paths: readonly Path[], depth: number): Task<Stack> {
+    const out: Val[] = []
+    for (const e of st) out.push(e instanceof Obj ? ((yield this.bindObj(e, view, paths, depth)) as Obj) : e)
     return out.every((e, i) => e === st[i]) ? st : out
   }
 
-  private bindObj(o: Obj, view: View, paths: readonly Path[], depth: number): Obj {
+  private *bindObj(o: Obj, view: View, paths: readonly Path[], depth: number): Task<Obj> {
     const prefixed = (p: Path, q: Path): boolean => q.every((seg, i) => p[i] === seg)
     let r = o
     for (const k of new Set(paths.filter((p) => p.length > depth).map((p) => p[depth]!))) {
@@ -367,7 +378,7 @@ export class SubstitutionResolver {
       if (m === undefined) nst = g.stack
       else if (m instanceof Empty) continue
       else nst = m
-      if (paths.some((p) => p.length > gp.length && prefixed(p, gp))) nst = this.bind(nst, view, paths, gp.length)
+      if (paths.some((p) => p.length > gp.length && prefixed(p, gp))) nst = (yield this.bind(nst, view, paths, gp.length)) as Stack
       if (nst !== g.stack) r = new Patch(r, k, new Slot(k, nst, g.pathSource, g.synth, g.origin))
     }
     return r
@@ -813,10 +824,12 @@ function peekIgnores(merged: Stack, k: string): boolean {
  * §3.2 W2: `e` is a non-empty object every key of which is shadowed by
  * `merged`: one object, or a kept stack (§8.2) with an object on top
  * (w2kept) [LB ConfigDelayedMerge.java:140-148; allKeysShadowed :183-197].
+ * `keeps` is whether merged keeps an unresolved entry, which the walk tracks
+ * as merged grows (a rescan per entry made a long stack quadratic).
  */
-function shadowed(merged: Stack, e: Val): boolean {
+function shadowed(merged: Stack, e: Val, keeps: boolean): boolean {
   if (!(merged[0] instanceof Obj)) return false
-  if (merged.length !== 1 && !keepsUnresolved(merged)) return false
+  if (merged.length !== 1 && !keeps) return false
   if (!(e instanceof Obj)) return false
   const fields = e.fields // e is a document entry: a plain object, never copied
   if (fields.size === 0) return false
