@@ -25,7 +25,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { parse } from '../src/index.js'
-import { gapVerdict, missingMessage, planGapCases, unpublishedTitle } from './_helpers/known-gaps.js'
+import { gapVerdict, missingMessage, planGapCases, unpublishedTitle, warnIfStaleMarker } from './_helpers/known-gaps.js'
 import type { Failure, KnownGap } from './_helpers/known-gaps.js'
 
 const peDir = fileURLToPath(new URL('./lightbend/testdata/hocon/path-empty-segment', import.meta.url))
@@ -200,6 +200,7 @@ describe('xx.hocon#68 fixture conformance (pe01-pe08, uf01-uf04)', () => {
     }
     const title = error ? `${name}: rejected (.error sidecar)` : `${name}: parses to expected JSON`
     it(gap === undefined ? title : `${title} (known gap: see KNOWN_GAPS)`, () => {
+      if (gap !== undefined) warnIfStaleMarker(name, gap)
       const verdict = gapVerdict(gap, fixtureFailures(dir, expectedDir, name, error))
       if (verdict !== undefined) expect.fail(verdict)
     })

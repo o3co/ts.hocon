@@ -7,7 +7,7 @@
 // fixture is absent is "not yet published" (neither a pass nor a fail), and
 // becomes an ordinary typed gap once the fixture is there.
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,7 +16,7 @@ import type { Scenario } from './_helpers/yaml-scenario.js'
 import { executeOps, getterFailures, matchesCategory, scenarioKeyProblems, successFailures } from './_helpers/deferred-resolution-runner.js'
 import { ParseError, ResolveError } from '../src/errors.js'
 import { parse, parseStringWithOptions } from '../src/parse.js'
-import { gapVerdict, missingMessage, planGapCases, unpublishedTitle } from './_helpers/known-gaps.js'
+import { gapVerdict, missingMessage, planGapCases, staleMarkerWarning, unpublishedTitle, warnIfStaleMarker } from './_helpers/known-gaps.js'
 import type { Failure, KnownGap } from './_helpers/known-gaps.js'
 
 // A number string read with the typed number getters, as dr62–dr72 do.
@@ -56,14 +56,16 @@ function runDir(dir: string, gaps: ReadonlyMap<string, KnownGap>) {
   const names = readdirSync(dir).filter(f => f.endsWith('.yaml')).sort()
   const { run, unpublished, missing } = planGapCases(names, gaps)
   expect(missing).toEqual([])
+  const warnings: string[] = []
   const verdicts = run.map(({ name, gap }) => {
+    if (gap !== undefined) warnIfStaleMarker(name, gap, m => warnings.push(m))
     const scenario = loadYaml(readFileSync(join(dir, name), 'utf-8')) as Scenario
     expect(scenarioKeyProblems(scenario)).toEqual([])
     const { result, error } = executeOps(scenario.build, scenario.sources)
     expect(error).toBeNull()
     return { name, verdict: gapVerdict(gap, successFailures(result, scenario)) }
   })
-  return { verdicts, unpublished }
+  return { verdicts, unpublished, warnings }
 }
 
 describe('gapVerdict', () => {
@@ -121,6 +123,37 @@ describe('a known gap in two states (synthetic deferred-resolution dir)', () => 
     // Only the other scenario runs, with no gap, and it passes: nothing reads
     // the absent gap as passing.
     expect(verdicts).toEqual([{ name: OTHER, verdict: undefined }])
+  })
+
+  it('fixture absent: no stale-marker warning', () => {
+    expect(runDir(dir, gaps).warnings).toEqual([])
+  })
+
+  it('fixture present with fixtureFrom still set: a warning, and the run stays green', () => {
+    writeFileSync(join(dir, GAPPED), numberScenario('1.0 '))
+    const { verdicts, warnings } = runDir(dir, gaps)
+    expect(warnings).toEqual([
+      `known gap ${GAPPED}: fixtureFrom o3co/xx.hocon#999 is set but the fixture is published; remove the marker`,
+    ])
+    expect(verdicts.every(v => v.verdict === undefined)).toBe(true)
+  })
+
+  it('fixture present, marker removed: no warning', () => {
+    writeFileSync(join(dir, GAPPED), numberScenario('1.0 '))
+    const { fixtureFrom: _, ...unmarked } = PADDING_GAP
+    const { verdicts, warnings } = runDir(dir, new Map([[GAPPED, unmarked]]))
+    expect(warnings).toEqual([])
+    expect(verdicts.every(v => v.verdict === undefined)).toBe(true)
+  })
+
+  it('the stale-marker warning goes to console.warn by default', () => {
+    const spy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      warnIfStaleMarker(GAPPED, PADDING_GAP)
+      expect(spy).toHaveBeenCalledWith(staleMarkerWarning(GAPPED, PADDING_GAP))
+    } finally {
+      spy.mockRestore()
+    }
   })
 
   it('fixture present: the gap runs as a typed gap and holds', () => {

@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { load as loadYaml } from 'js-yaml'
 import type { Scenario } from './_helpers/yaml-scenario.js'
 import { executeOps, matchesCategory, scenarioKeyProblems, successFailures } from './_helpers/deferred-resolution-runner.js'
-import { gapVerdict, missingMessage, planGapCases, unpublishedTitle } from './_helpers/known-gaps.js'
+import { gapVerdict, missingMessage, planGapCases, unpublishedTitle, warnIfStaleMarker } from './_helpers/known-gaps.js'
 import type { FailureKind, KnownGap } from './_helpers/known-gaps.js'
 
 // ── Paths ─────────────────────────────────────────────────────────────────────
@@ -108,6 +108,7 @@ if (!existsSync(FIXTURE_DIR)) {
       }
 
       it(gap === undefined ? testName : `${testName} (known gap: see KNOWN_GAPS)`, () => {
+        if (gap !== undefined) warnIfStaleMarker(filename, gap)
         // A key the runner does not know fails the scenario, not skips it.
         expect(scenarioKeyProblems(scenario), 'keys this runner does not know').toEqual([])
         if (gap !== undefined) {
