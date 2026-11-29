@@ -53,6 +53,15 @@ describe('yaml: the scan counts what composing and converting build', () => {
     expect(yamlNesting('%YAML 1.1\n%TAG ! tag:yaml.org,2002:\n--- [1]\n...\n--- !pairs [b]\n')).toBe(2)
     expect(yamlNesting('%YAML 1.1\n%TAG ! tag:yaml.org,2002:\n--- [1]\n--- [2]\n--- !pairs [b]\n')).toBe(2)
     expect(yamlNesting('%TAG ! tag:yaml.org,2002:\n--- [1]\n...\n--- !pairs [b]\n')).toBe(1) // 1.2 resets
+    // under 1.1, the next directive starts over from the defaults
+    expect(yamlNesting('%YAML 1.1\n%TAG ! tag:yaml.org,2002:\n--- [1]\n...\n%TAG !q! x:\n--- !pairs [b]\n')).toBe(1)
+    expect(yamlNesting('%YAML 1.3\n--- !!pairs [b]\n')).toBe(2) // an unsupported version changes nothing here
+    expect(yamlNesting('! [b]')).toBe(1) // the non-specific tag
+    expect(yamlNesting('!!%E0%A4 [b]')).toBe(2) // an escape that is not UTF-8: unresolvable, so it might be
+  })
+  it('an alias to an unknown anchor counts as the deepest node so far; an empty document as nothing', () => {
+    expect(yamlNesting('d: [[[1]]]\ne: [*nope]\n')).toBe(5)
+    expect(yamlNesting('---\n')).toBe(0)
   })
   it.each(['!p!', '!a.b!'])('at the limit, a %TAG-spelled (%s) !!pairs counts its extra level (the boundary)', (handle) => {
     const doc = (outer: number) => `%TAG ${handle} tag:yaml.org,2002:\n---\na: ${seqs(outer, `${handle}pairs [b]`)}\n`
@@ -63,6 +72,8 @@ describe('yaml: the scan counts what composing and converting build', () => {
   it('an alias counts as deep as its anchor, or as nothing inside its own anchor (a cycle)', () => {
     expect(yamlNesting(`base: &b ${seqs(5, '1')}\nuse: [*b]\n`)).toBe(7)
     expect(yamlNesting('a: &a [[*a]]')).toBe(3)
+    // the cycle adds nothing, though a deeper node came before it
+    expect(yamlNesting('d: [[[[[1]]]]]\na: &a [[[[[[*a]]]]]]\n')).toBe(7)
   })
   it('an alias names the latest declaration of its anchor', () => {
     // the inner `&x` (a scalar) supersedes the outer one before `*x`
