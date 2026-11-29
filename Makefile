@@ -15,11 +15,13 @@ QUOTED_CONTROL_DIR          := tests/lightbend/testdata/hocon/quoted-control
 OPTIONAL_CYCLE_REPEAT_DIR   := tests/lightbend/testdata/hocon/optional-cycle-repeat
 EMITTER_ROUNDTRIP_DIR       := tests/testdata/emitter-roundtrip
 INCLUDE_PACKAGE_DIR         := tests/lightbend/testdata/hocon/include-package
+# resolution-model §12 groups (the #67 window); tracked, refreshed here.
+WINDOW_GROUPS               := resolution-model resolve-memo stack-override subst-removed-target include-optional-prior
 
 .PHONY: testdata test
 
 testdata:
-	@if [ -f .xx-hocon-version ] && [ -d "$(EXPECTED_DIR)" ] && [ -d "$(UNITS_DIR)" ] && [ -d "$(UNQUOTED_STARTS_DIR)" ] && [ -d "$(UNQUOTED_PARENS_DIR)" ] && [ -d "$(DEFERRED_RESOLUTION_DIR)" ] && [ -d "$(KEY_HYPHEN_DIR)" ] && [ -d "$(PATH_EXPR_WS_DIR)" ] && [ -d "$(ARRAY_ROOT_DIR)" ] && [ -d "$(PATH_EMPTY_SEGMENT_DIR)" ] && [ -d "$(UNQUOTED_FORBIDDEN_DIR)" ] && [ -d "$(QUOTED_CONTROL_DIR)" ] && [ -d "$(OPTIONAL_CYCLE_REPEAT_DIR)" ] && [ -d "$(EMITTER_ROUNDTRIP_DIR)" ] && [ -d "$(INCLUDE_PACKAGE_DIR)" ]; then \
+	@if [ -f .xx-hocon-version ] && [ -d "$(EXPECTED_DIR)" ] && [ -d "$(UNITS_DIR)" ] && [ -d "$(UNQUOTED_STARTS_DIR)" ] && [ -d "$(UNQUOTED_PARENS_DIR)" ] && [ -d "$(DEFERRED_RESOLUTION_DIR)" ] && [ -d "$(KEY_HYPHEN_DIR)" ] && [ -d "$(PATH_EXPR_WS_DIR)" ] && [ -d "$(ARRAY_ROOT_DIR)" ] && [ -d "$(PATH_EMPTY_SEGMENT_DIR)" ] && [ -d "$(UNQUOTED_FORBIDDEN_DIR)" ] && [ -d "$(QUOTED_CONTROL_DIR)" ] && [ -d "$(OPTIONAL_CYCLE_REPEAT_DIR)" ] && [ -d "$(EMITTER_ROUNDTRIP_DIR)" ] && [ -d "$(INCLUDE_PACKAGE_DIR)" ] && ! for g in $(WINDOW_GROUPS); do [ -d "tests/lightbend/testdata/hocon/$$g" ] || echo missing; done | grep -q missing; then \
 	  remote_sha=$$(curl -sf "https://api.github.com/repos/$(TESTDATA_REPO)/commits/$(TESTDATA_REF)" | grep '"sha"' | head -1 | cut -d'"' -f4) && \
 	  local_sha=$$(cat .xx-hocon-version) && \
 	  if [ "$$remote_sha" = "$$local_sha" ]; then \
@@ -59,6 +61,7 @@ testdata:
 	{ [ ! -d "$$tmpdir/testdata/hocon/optional-cycle-repeat" ] || cp -R "$$tmpdir/testdata/hocon/optional-cycle-repeat/." "$(OPTIONAL_CYCLE_REPEAT_DIR)/"; } && \
 	{ [ ! -d "$$tmpdir/testdata/emitter-roundtrip" ] || { rm -rf "$(EMITTER_ROUNDTRIP_DIR)" && mkdir -p "$(EMITTER_ROUNDTRIP_DIR)" && cp -R "$$tmpdir/testdata/emitter-roundtrip/." "$(EMITTER_ROUNDTRIP_DIR)/"; }; } && \
 	rm -rf "$(INCLUDE_PACKAGE_DIR)" && mkdir -p "$(INCLUDE_PACKAGE_DIR)" && cp -R "$$tmpdir/testdata/hocon/include-package/." "$(INCLUDE_PACKAGE_DIR)/" && \
+	for g in $(WINDOW_GROUPS); do rm -rf "tests/lightbend/testdata/hocon/$$g" && mkdir -p "tests/lightbend/testdata/hocon/$$g" && cp -R "$$tmpdir/testdata/hocon/$$g/." "tests/lightbend/testdata/hocon/$$g/" || exit 1; done && \
 	curl -sf "https://api.github.com/repos/$(TESTDATA_REPO)/commits/$(TESTDATA_REF)" | grep '"sha"' | head -1 | cut -d'"' -f4 > .xx-hocon-version && \
 	echo "Done. Fetched $$(cat .xx-hocon-version)"
 

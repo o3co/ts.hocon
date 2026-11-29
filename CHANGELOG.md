@@ -7,6 +7,197 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING: a new resolution layer — keep every assignment, and resolve
+  `${}` only when a value is taken out** (the #67 window:
+  [xx.hocon#67](https://github.com/o3co/xx.hocon/issues/67) /
+  [#115](https://github.com/o3co/xx.hocon/issues/115) /
+  [#123](https://github.com/o3co/xx.hocon/issues/123) /
+  [#125](https://github.com/o3co/xx.hocon/issues/125)–[#128](https://github.com/o3co/xx.hocon/issues/128) /
+  [#139](https://github.com/o3co/xx.hocon/issues/139);
+  contract: xx.hocon `docs/resolution-model.md`; reference: py.hocon#67 /
+  #75). Each key now keeps an ordered stack of all its assignments (built at
+  parse time with Lightbend's fallback rules), and a substitution looks back
+  at the part of its own field's stack below it, instead of the single saved
+  "prior" value (and the reset-key / fold machinery) the resolver kept
+  before. The public API is unchanged; the sync and async parses share one
+  tree builder. Values now match Lightbend 1.4.10 (the oracle since
+  xx.hocon#141), or E23 where the contract departs from it.
+
+  **Inputs that now error** (as in Lightbend 1.4.10), with workarounds:
+  - A required `${a}` whose target was removed by an undefined optional
+    (`a = 1`, `a = ${?unset}`, `b = ${a}`), including through an include and
+    through a path (`${x.y}`), and an included object over
+    `a = ${missing}` in the including file (#123, #115). Before, the
+    reference was dropped silently. **Workaround**: `${?a}`, or give the
+    optional a default.
+  - A required self-reference with nothing below it inside a concatenation
+    entry (`foo : "x "${foo.a}`, then `foo : { a : 1 }`), and a list entry
+    that reads its own field (`foo : [${foo.a}]` over a later
+    `foo : { b : 2 }`): a list entry gets no look-back, so it reads the
+    final value (#127). **Workaround**: `${?foo.a}`.
+  - A cycle that only an optional substitution closes, where the
+    substitution that re-enters it is required (`d = yes${?c}`,
+    `c = ${d}`; `e += ${?c}`, `c = ${e}`): `${d} is part of a cycle` (#128).
+    This is the interim rule; window step (b) (E23 rule 1) turns these into
+    values. **Workaround**: make the re-entering substitution optional too.
+  - `+=` inside a list value (also inside an object that is a list element,
+    and inside the value of another `+=`), and an `include` of a file with
+    substitutions inside a list or a `+=` value: a `ParseError`
+    (Lightbend's parser limitation). **Workaround**: write the list out, or
+    move the `+=` / include out of the list.
+  - Any text after a list or an object in a concatenation, other than
+    unquoted whitespace, is a type error, also when a substitution brings it
+    in (`b = ${a}x` with `a = [1]`; `c = [1] ${x}` with `x = s`) — E5, as in
+    Lightbend 1.4.10.
+  - An object substituted over a field's earlier assignments no longer hides
+    them (below), so they are evaluated: `r = null`, `r = { y = 1 }`,
+    `a = { x = ${missing} }`, `a = ${r}` is an error.
+
+  **Wrong values corrected** (now Lightbend's):
+  - A stack of three or more assignments no longer loses its bottom layer,
+    and an included file keeps the including file's earlier values
+    (#125, #115).
+  - A value hidden by a later one that ignores fallbacks is never evaluated,
+    so an error in it no longer surfaces (#126).
+  - Look-back and aliases: an alias read inside a look-back sees the field's
+    lower layers; an object below a substitution looks forward; a path into
+    a self-referential field looks back (#127). `foo : { a : 1 }` /
+    `foo : ${foo.a}` style prefix self-references now read the layers below.
+  - A substituted object does not carry "ignore fallbacks" from its own
+    field's history: `b = {k = {d = 2}}`, `b = ${r}` with
+    `r = {k = "", k = {c = 1}}` gives `b.k = {c: 1, d: 2}`.
+  - A look-back through a merged field sees the lower layers:
+    `d { x = [] }`, `c = ${d}`, `c { x += 1, x += 2 }` gives `c.x = [1, 2]`.
+  - A path that exists in the document is found, whatever was resolved
+    first: `a.x.y = ${?unset}`, `b = ${?a.x.y}` omits `b` in both line
+    orders, and never reads an environment variable `a.x.y`.
+  - A cycle of optionals written twice resolves as in Lightbend
+    (`a = ${?b}x` / `b = ${?a}y`, twice, now gives Lightbend's value).
+  - A lookup that a substituted object's rewrite repeats is a cycle
+    (resolution-model §11 J8 [o3co]) instead of recursing without end:
+    `x = ${?d.k}`, `d = {k = ${?d.k} [1]} ${?a}`, `d.k = [${?c}]`,
+    `d = ${?d}` gives Lightbend's `{d: {k: []}, x: []}` in both line orders.
+  - `withFallback` keeps the receiver's keys first at every merged level
+    (E12, `dr31` / `dr32`, which were known gaps).
+  - A resolved Config merged again (`withFallback`, `resolveWith`) behaves as
+    one resolve of the same text: an object that replaced a non-object in its
+    field's history (`a = null`, `a = { x = 1 }`) still ignores a fallback's
+    `a` (`dr33`, `dr35`), and a value that resolved to unquoted whitespace is
+    still dropped after a list (`dr34`).
+
+  Under `allowUnresolved`, a field whose stack walk reaches an undefined
+  required substitution is unresolved as a whole (`a = ${nope}`,
+  `a = { x = 1 }`: `a` is unresolved). A concatenation is kept unresolved
+  only when one of its pieces is an unresolved substitution, a kept stack or
+  a kept concatenation; a kept concatenation used as a piece is flattened
+  into the one that uses it, keeping the runs of known pieces it joined, as
+  in Lightbend (resolution-model §8.2). An
+  object or a list that merely holds an unresolved value is joined as usual,
+  so an object next to a list is a type error under `allowUnresolved` too
+  (`x = { k = ${missing} }`, `y = ${x} [1, 2, 3]`: `dr49`, Lightbend 1.4.10
+  WrongType), unless its numeric keys convert it to a list first. A type
+  mismatch that is already certain still raises, and so does a cycle among
+  the entries under an unresolved one. A lookup through such a kept stack walks its raw entries
+  from the top (resolution-model §8.2, J7): it finds the key once the key's
+  stack ignores fallbacks (`a = ${U}`, `a = { x = 1 }`, `b = ${?a.x}`:
+  `b = 1`), and fails the resolve with `NotResolvedError` if it reaches the
+  unresolved value first (`a = { x = ${?unset} }` in its place, also for
+  `${?…}`), in every line order (`dr36`–`dr48`). A path through a kept stack
+  is looked up again from the root, judged on the stacks as the restriction
+  leaves them, so what was resolved first never decides it.
+
+  On a Config resolved with `allowUnresolved`, a typed getter checks the
+  type first (E12 decision 12, as Lightbend's string getter): an object, a
+  list, or a kept stack whose top entry is an object is a `ConfigError`
+  (wrong type), not a `NotResolvedError`, and a path is read through the top
+  object of a kept stack where the key's stack there ignores fallbacks
+  (`b = ${m}`, `b = {x = 1}`: `getString('b')` is a type error, `b.x` is
+  `1`, `b.y` is `NotResolvedError`). Any other value kept unresolved is
+  `NotResolvedError`, and an unresolved sibling does not matter. A path below
+  a scalar or a list is a type error too, on every result resolved with
+  `allowUnresolved`. `has`, `get` and `getValue` read the same scalars, and
+  after `resolveWith` a path keeps to the receiver's keys.
+
+  A document list that a restricted lookup returns raw and that one merge
+  meets twice is merged once (resolution-model §11 J10 [o3co]): `a = ${c.y}`,
+  `c.y {x : [${m}]}`, `c : ${?c}`, `a.x = {y = 1}` keeps one copy of the
+  list under `{y = 1}`, where Lightbend keeps two.
+
+- **BREAKING: limits after a cycle break, `ResolutionLimitError`**
+  (xx.hocon resolution-model §10.3, E24; with the window above). A cycle
+  break, an optional substitution catching a re-entry other than meeting only
+  itself (`x = ${?x}` does not count), opens a region that lasts until the
+  outermost substitution being resolved finishes. Inside regions a resolve
+  may start at most 100,000 lookups and build at most 10,000 weight units per
+  value of the document (a value weighs 1, plus 1 per 16 UTF-8 bytes of scalar
+  text; keys weigh nothing; under `allowUnresolved` an unresolved value weighs
+  1 plus what it keeps; for `resolveWith` the receiver's values and the
+  source's count). Past either limit it fails with the new exported
+  `ResolutionLimitError` (its message contains "resolution limit exceeded
+  after a cycle break", after the origin description when one is given), a
+  subclass of `ResolveError`; no optional substitution catches it. It
+  replaces the 1.14.4 crash guard (ts#241: `substitution cycle too complex to
+  resolve`, `resolved value too large`), which armed for the whole resolve on
+  the first break, even `x = ${?x}`, and capped the value budget at
+  2,000,000. **Workaround** if a tangled optional cycle is rejected: break
+  the cycle (most such webs resolve to nothing anyway).
+- `Config.resolve()` / `resolveWith()` turn stack exhaustion on a document
+  nested too deeply for the engine into a `ResolveError` instead of a
+  `RangeError`, as `parse` already turned it into a `ParseError`.
+- Long chains of substitutions no longer use the engine's stack: the resolver
+  keeps its own stack of pending lookups, and a field read or a "resolved"
+  check through a chain of merged or substituted objects runs the same way,
+  so a chain of aliases or overrides thousands of levels deep
+  (`t_i = ${t_(i-1)}`, `b_i = ${b_(i-1)} {}`, written in any order) resolves
+  instead of failing with "input is nested too deeply". The resolved value
+  itself may nest at most 3,000 levels of objects and lists, the root object
+  included (a chain `c_i = { v = ${c_(i-1)} {} }` nests one level per line):
+  past that the
+  resolve fails with a `ResolveError` ("resolved value nested too deeply"),
+  the same on every host, where before the cut-off was wherever the caller's
+  stack ran out. The few
+  reads that still nest (listing or counting the keys of a long chain of
+  restricted objects, an overlay's flag, "carries ignored fallbacks") fail
+  past 1,000 nested reads with a `ResolveError` ("resolution nested too
+  deeply", after the origin description) instead of exhausting the stack.
+  A document itself nested too deeply for the parser is still a
+  `ParseError`, as before. **Workaround**: shorten the chain.
+- Every other walk of a value tree no longer uses the engine's stack either,
+  so its outcome no longer depends on how deep the caller already is:
+  `withFallback`, `resolveWith` (the merge, the receiver's key shape and the
+  filter by it), the pending view of an unresolved Config, `renderHocon`,
+  `fromMap`, `fromYamlValue` and the zod `validate` / `getValidated`.
+  `fromMap` and `fromYamlValue` take at most 3,000 levels of objects and lists
+  as well, the root included, and fail past that with a `ConfigError`
+  ("value nested too deeply … or contains a cycle"), which a cyclic input now
+  meets too (it was a stack overflow turned into a `ConfigError`).
+  The structure builder (the first phase of `parse`) keeps its open
+  objects and lists on an explicit stack as well, and an include's paths
+  are rebased without recursion: a deep document no longer costs the
+  builder stack per level (from a top-level caller, a document of nested
+  objects now parses to about 2,300 levels, where this release had cut it
+  to about 900).
+  A sparse array handed to `fromMap` or `fromYamlValue` is now refused at
+  the hole (`undefined is not a valid HOCON value at path "a[1]"`) instead of
+  building a value that later failed in `toObject` / `renderHocon` with a
+  `TypeError`. The zod walk is iterative for any schema; a schema that itself
+  recurses (`z.lazy`) still recurses per level, as zod's own `parse` does.
+  `withFallback` and `resolveWith` on a resolved Config no longer copy a path
+  for every field: a deep chain cost memory quadratic in its depth there.
+- **The resolved value holds at most 5,000,000 objects and lists** (ts#250),
+  counted once per place as the result is converted to public values. Past
+  that the resolve fails with a `ResolveError` ("resolved value too large:
+  more than 5000000 objects and lists", after the origin description)
+  instead of running out of memory: substitutions can build a value whose
+  size is quadratic in the document (`w_i = ${s_i} ${s_i}` /
+  `s_i = {x = ${w_(i-1)}}` holds (N+1)(N+2) of them, about 1.1 GB at the
+  cap). The same cap and message as the 1.14.x patch; every pinned
+  resolution-model limit probe stays under it (the largest holds 2.23 M).
+  **Workaround**: reference the shared value instead of copying it into
+  every field.
+
 ### Fixed
 
 - **BREAKING (extra-spec E8, xx.hocon#140): an unquoted run that starts with

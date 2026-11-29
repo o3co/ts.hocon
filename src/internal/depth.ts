@@ -12,9 +12,13 @@
  *
  * Deeply nested *documents* get no such cap: refusing a 65-level JSON document
  * would be a claim about the format, not about a name we invented a mapping
- * for. They get {@link guardStackDepth} instead, which turns the engine's
- * `RangeError` into whichever error the calling entry point's contract names —
- * `ParseError` from `parse`, `ConfigError` from `fromMap` and the adapters. The
+ * for. (A *value* — one that substitutions build, far deeper than any document,
+ * or one handed to `fromMap` — is capped at {@link MAX_VALUE_DEPTH} = 3,000
+ * levels, the same on every host; a document that deep has usually met the
+ * guard below first.) They get {@link guardStackDepth} instead, which turns the
+ * engine's `RangeError` into whichever error the calling entry point's
+ * contract names — `ParseError` from `parse`, `ConfigError` from the
+ * adapters. The
  * guard takes that as a parameter rather than choosing, because the two entry
  * points document different types and neither should inherit the other's.
  *
@@ -32,6 +36,36 @@ import { ConfigError } from '../errors.js'
  */
 export const MAX_PATH_SEGMENTS = 64
 
+/**
+ * The deepest a value may nest: objects and lists, the root object included.
+ * The resolver counts it while it converts a resolved value to public values,
+ * and `fromMap` while it coerces its input (where it also stops a cyclic
+ * input). It holds for a document nested this deep too, though the parser's
+ * own guard below usually stops one first. Substitutions can build a value
+ * far deeper than the document (a chain `c_i = { v = ${c_(i-1)} }` nests one
+ * level per line, and every field holds its own copy, so the output grows as
+ * the square of its depth). Every walk of a value tree past these two is
+ * iterative, so with this count the cut-off is this number on every host and
+ * from every caller, not wherever the engine's stack ran out.
+ */
+export const MAX_VALUE_DEPTH = 3000
+
+/**
+ * The most objects and lists a resolved value may hold, counted once per
+ * place while the resolver converts it to public values; past it the resolve
+ * fails with a `ResolveError` ("resolved value too large"). Memory follows
+ * containers (a public object costs about 225–450 B, a scalar far less), and
+ * substitutions can build a value whose size is quadratic in the document's
+ * (`w_i = ${s_i} ${s_i}` / `s_i = {x = ${w_(i-1)}}` holds (N+1)(N+2)
+ * containers), so the depth bound alone does not bound memory: this one stops
+ * such a value at about 1–2 GB, below Node's default heap, instead of an
+ * out-of-memory crash. Every pinned §10.3 "loads" row stays under it (the
+ * largest, `ring_obj16_pad1000`, holds 2.23 M). The same value and message as
+ * the 1.14.x patch (ts#250); xx.hocon#156 decides the cross-implementation
+ * budget.
+ */
+export const MAX_VALUE_CONTAINERS = 5_000_000
+
 /** Whether a mapped path is over {@link MAX_PATH_SEGMENTS}. */
 export function tooDeep(segments: number): boolean {
   return segments > MAX_PATH_SEGMENTS
@@ -43,7 +77,7 @@ export function tooDeep(segments: number): boolean {
  * The message names the possibilities rather than asserting one, because from
  * inside the handler they are indistinguishable: input nested past what the
  * engine's stack holds, a *cyclic* input structure (an object that contains
- * itself, handed to `fromMap`), or — least likely — a cycle in this library.
+ * itself, decoded by a document parser), or — least likely — a cycle in this library.
  * Naming only depth would send a reader looking for nesting that is not there.
  *
  * Only stack-exhaustion `RangeError`s are converted. A `RangeError` thrown for

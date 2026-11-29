@@ -68,7 +68,7 @@ export function getValidated<T>(config: Config, path: string, schema: ZodType<T>
 // everything wrong with the value (#227).
 function parseValue<T>(value: unknown, schema: ZodType<T>): T {
   const refused: z.core.$ZodIssue[] = []
-  const coerced = coerceValue(dropPrototypeKeys(value, [], refused), schema)
+  const coerced = coerceValue(dropPrototypeKeys(value, refused), schema)
   if (refused.length === 0) return schema.parse(coerced)
   let result: ReturnType<ZodType<T>['safeParse']>
   try {
@@ -134,27 +134,60 @@ const PROTOTYPE_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor',
  * `value` without its prototype-named keys, at any depth, with one issue in
  * `issues` for each key left out.
  */
-function dropPrototypeKeys(value: unknown, path: PropertyKey[], issues: z.core.$ZodIssue[]): unknown {
-  if (Array.isArray(value)) return value.map((item, i) => dropPrototypeKeys(item, [...path, i], issues))
-  if (typeof value !== 'object' || value === null) return value
-  // Assigning to a fresh object is safe: no key written here names a prototype.
-  const kept: Record<string, unknown> = {}
-  for (const [key, item] of Object.entries(value)) {
-    if (PROTOTYPE_KEYS.has(key)) {
+function dropPrototypeKeys(value: unknown, issues: z.core.$ZodIssue[]): unknown {
+  // Iterative (an explicit stack, children first), so a deep value does not
+  // nest the engine's stack; a path is a shared chain, made into an array
+  // only for an issue. Issues come in document order, as a walk would give.
+  type At = { readonly up: At; readonly seg: PropertyKey } | undefined
+  const pathOf = (at: At): PropertyKey[] => {
+    const out: PropertyKey[] = []
+    for (let n = at; n !== undefined; n = n.up) out.push(n.seg)
+    return out.reverse()
+  }
+  type Todo =
+    | { readonly v: unknown; readonly at: At }
+    | { readonly refused: string; readonly at: At }
+    | { readonly list: number }
+    | { readonly keys: readonly string[] }
+  const done: unknown[] = []
+  const todo: Todo[] = [{ v: value, at: undefined }]
+  while (todo.length > 0) {
+    const x = todo.pop()!
+    if ('refused' in x) {
       // No `input`: Zod leaves it out of the issues it finalizes unless asked
       // to report input, and an issue built here would otherwise carry the
       // value (a secret, perhaps) into error.message.
       issues.push({
         code: 'custom',
-        path,
-        message: `key ${JSON.stringify(key)} names an object's prototype`,
-        params: { key },
+        path: pathOf(x.at),
+        message: `key ${JSON.stringify(x.refused)} names an object's prototype`,
+        params: { key: x.refused },
       })
+    } else if ('list' in x) {
+      done.push(done.splice(done.length - x.list))
+    } else if ('keys' in x) {
+      const vals = done.splice(done.length - x.keys.length)
+      // Assigning to a fresh object is safe: no key written here names a prototype.
+      const kept: Record<string, unknown> = {}
+      x.keys.forEach((k, i) => {
+        kept[k] = vals[i]
+      })
+      done.push(kept)
+    } else if (Array.isArray(x.v)) {
+      todo.push({ list: x.v.length })
+      for (let i = x.v.length - 1; i >= 0; i--) todo.push({ v: x.v[i], at: { up: x.at, seg: i } })
+    } else if (typeof x.v !== 'object' || x.v === null) {
+      done.push(x.v)
     } else {
-      kept[key] = dropPrototypeKeys(item, [...path, key], issues)
+      const entries = Object.entries(x.v)
+      todo.push({ keys: entries.map(([k]) => k).filter((k) => !PROTOTYPE_KEYS.has(k)) })
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const [k, item] = entries[i]!
+        todo.push(PROTOTYPE_KEYS.has(k) ? { refused: k, at: x.at } : { v: item, at: { up: x.at, seg: k } })
+      }
     }
   }
-  return kept
+  return done[0]
 }
 
 // ─── unit markers ─────────────────────────────────────────────────────────────

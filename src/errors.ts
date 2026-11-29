@@ -24,6 +24,22 @@ export class ResolveError extends Error {
 }
 
 /**
+ * Thrown when a resolve passes a limit after a cycle break (xx.hocon
+ * `docs/resolution-model.md` §10.3, E24): more than 100,000 lookups, or more
+ * than 10,000 weight units per document value built, inside the region of an
+ * optional substitution that broke a cycle. The message contains
+ * "resolution limit exceeded after a cycle break". No optional substitution
+ * catches it; it aborts the whole resolve. Extends `ResolveError`, so a
+ * `catch` for `ResolveError` still handles it.
+ */
+export class ResolutionLimitError extends ResolveError {
+  constructor(message: string, path: string, line: number, col: number, file?: string) {
+    super(message, path, line, col, file)
+    this.name = 'ResolutionLimitError'
+  }
+}
+
+/**
  * Thrown when `include package("id", "file")` resolution fails because the
  * package cannot be located via `require.resolve` or a custom `packageResolver`.
  * Extends `ResolveError` so callers who catch `ResolveError` still handle it,
@@ -57,8 +73,12 @@ export class ConfigError extends Error {
  *  parent) contains an unresolved substitution placeholder. E12 decision 12.
  *  Use `instanceof NotResolvedError` to detect; also passes `instanceof ConfigError`. */
 export class NotResolvedError extends ConfigError {
-  constructor(path: string) {
-    super(`value at path "${path}" is not resolved (call resolve() first)`, path)
+  /**
+   * @param detail Why the value is not resolved. Defaults to the getter
+   *   case: the Config has not been resolved yet.
+   */
+  constructor(path: string, detail = 'call resolve() first') {
+    super(`value at path "${path}" is not resolved (${detail})`, path)
     this.name = 'NotResolvedError'
   }
 }

@@ -1,319 +1,238 @@
-import { ResolveError } from '../../errors.js'
-import type { HoconValue } from '../../value.js'
-import type { AstNode, AstField } from '../parser/ast.js'
-import type { Segment } from '../lexer/token.js'
-import {
-  type ResObj,
-  type ResolverValue,
-  type ResolveOptions,
-  separatorValues,
-  isSubst,
-  isConcat,
-  isResObj,
-  makeResObj,
-} from './types.js'
-import {
-  containsSelfRef,
-  foldNestedSelfRefs,
-  foldOrSkipPrior,
-  stringSegmentsToKey,
-} from './fold-self-ref.js'
-import {
-  deepMergeResObjInto,
-} from './utils.js'
-import { IncludeLoader } from './include-loader.js'
+/**
+ * Phase 1: AST -> model tree, with every assignment kept on its key's stack.
+ *
+ * xx.hocon `docs/resolution-model.md` §1.4 (consolidation), §2.2 (where
+ * `fallback` is called), §2.3 (parse errors) and §7.1 (include
+ * relativization). Nothing here resolves a substitution: the tree holds the
+ * whole history of every field, and the resolver decides what is looked at.
+ *
+ * The builder is one generator for the sync and the async parse alike: it
+ * yields each `include` as an {@link IncludeRequest} and receives the included
+ * tree back. {@link runSync} and {@link runAsync} answer the requests with the
+ * include loader's sync or async reads; nothing else differs.
+ *
+ * A step that needs a nested value yields that value's own build instead of
+ * delegating to it (`yield*`), and the runner keeps the open builds on an
+ * explicit stack: a document nested n levels deep does not nest n generator
+ * frames on the engine's stack.
+ */
+
+import { ParseError, ResolveError } from '../../errors.js'
+import type { AstField, AstNode, IncludeQualifier } from '../parser/ast.js'
+import { postOrder } from './convert.js'
+import { consolidate, fallbackInto, mergeIncluded } from './merge.js'
+import { Concat, Lst, Obj, type Path, Scalar, Slot, Subst, type Val, isResolved } from './values.js'
+
+type AstObject = Extract<AstNode, { kind: 'object' }>
+type AstInclude = Extract<AstNode, { kind: 'include' }>
+
+/** An `include` the builder needs loaded: the included document's root, built on its own. */
+export type IncludeRequest = { readonly qualifier: IncludeQualifier; readonly path: string; readonly required: boolean }
 
 /**
- * Pass 1: builds a ResObj tree from AST nodes.
- * Encapsulates structure building, include loading, and substitution-path relativization.
+ * A build step: yields an include request (and receives the included root) or
+ * a nested build (and receives its result).
  */
-export class StructureBuilder {
-  private loader: IncludeLoader
+export type Build<T> = Generator<IncludeRequest | Build<unknown>, T, unknown>
 
-  constructor(opts: ResolveOptions) {
-    this.loader = new IncludeLoader(opts)
-    this.loader.onBuildResObj = (a, o) => new StructureBuilder(o).build(a)
-    this.loader.onBuildResObjAsync = async (a, o) => new StructureBuilder(o).buildAsync(a)
-  }
+function isBuild(x: IncludeRequest | Build<unknown>): x is Build<unknown> {
+  return typeof (x as Build<unknown>).next === 'function'
+}
 
-  build(ast: AstNode, pathPrefix: string[] = []): ResObj {
-    if (ast.kind !== 'object') {
-      throw new ResolveError('root AST must be an object', '', ast.pos.line, ast.pos.col)
-    }
-    const obj = makeResObj()
-    for (const field of ast.fields) {
-      this.applyField(obj, field, pathPrefix)
-    }
-    return obj
-  }
-
-  async buildAsync(ast: AstNode, pathPrefix: string[] = []): Promise<ResObj> {
-    if (ast.kind !== 'object') {
-      throw new ResolveError('root AST must be an object', '', ast.pos.line, ast.pos.col)
-    }
-    const obj = makeResObj()
-    for (const field of ast.fields) {
-      await this.applyFieldAsync(obj, field, pathPrefix)
-    }
-    return obj
-  }
-
-  private applyField(obj: ResObj, field: AstField, pathPrefix: string[]): void {
-    // include directive: key is empty, value is include node
-    if (field.key.length === 0 && field.value.kind === 'include') {
-      // Included files are parsed at their own root (pathPrefix=[]),
-      // then relativized to the current scope's prefix.
-      const { qualifier, path, required } = field.value
-      let included: ResObj
-      if (qualifier.kind === 'package') {
-        included = this.loader.loadPackage(qualifier.identifier, path, required)
-      } else {
-        included = this.loader.load(path, required, qualifier.kind === 'file')
-      }
-      if (pathPrefix.length > 0) {
-        this.relativizeResObj(included, pathPrefix)
-      }
-      deepMergeResObjInto(obj, included, pathPrefix)
-      return
-    }
-
-    const [head, ...tail] = field.key
-    if (head === undefined) return
-
-    if (tail.length > 0) {
-      // Nested key: server.host = "x" → create synthetic object AST
-      const syntheticAst: AstNode = {
-        kind: 'object',
-        fields: [{ key: tail, value: field.value, append: field.append, pos: field.pos }],
-        pos: field.pos,
-      }
-      this.applyField(obj, { key: [head], value: syntheticAst, append: false, pos: field.pos }, pathPrefix)
-      return
-    }
-
-    const childPrefix = [...pathPrefix, head]
-    const fullKey = stringSegmentsToKey(childPrefix)
-
-    if (field.append) {
-      // S13b.2: `a += b` ≡ `a = ${?a} [b]` (HOCON.md L732). Desugar to that
-      // exact concat AST and re-dispatch through the normal-assignment path so
-      // every `+=` flows through the chained-self-ref machinery (#118/#120),
-      // which already accumulates `a = ${?a} [...]` as a duplicate-key chain —
-      // including across include boundaries (the cross-include splice in
-      // deepMergeResObjInto). The self-ref uses the full nested path so
-      // `srv.items += x` references `${?srv.items}`; include relativization
-      // rewrites it under a mount prefix. Reset semantics are preserved by the
-      // `resetKeys` flag recorded on a non-self-ref assignment below. See
-      // go.hocon#134.
-      const synthetic = this.desugarAppend(field, childPrefix)
-      this.applyField(obj, synthetic, pathPrefix)
-      return
-    }
-
-    // Normal assignment
-    const existing = obj.fields.get(head)
-    const newVal = this.astToResolverValue(field.value, childPrefix)
-
-    // go.hocon#134: a non-self-referential assignment to `head` is a *reset* —
-    // its net value does not chain off an outer `${?head}`. Record it so a
-    // cross-include merge discards (rather than splices onto) the destination's
-    // pre-merge value. A desugared `+=` (or explicit `head = ${?head} ...`) is
-    // self-referential and so is NOT a reset; the chain continues across the
-    // include boundary. Once set the flag stays set (a later `+=` chains off the
-    // reset value, so the net still does not chain off an outer prior).
-    if (!containsSelfRef(newVal, fullKey)) {
-      obj.resetKeys.add(head)
-    }
-
-    // Save prior value for self-referential substitution resolution.
-    // foldNestedSelfRefs pre-pass handles the multi-segment object form
-    // (`o = {history=${o},...}` chained): for Obj-typed existing values
-    // the inner ResObjs may carry their own priorValues with leaf-key
-    // pollution from a previous deepMerge step; the pre-pass folds those
-    // inner self-refs against each level's priorValues before the outer
-    // save site does its full-key fold-or-skip.
-    if (existing !== undefined) {
-      const oldPrior = obj.priorValues.get(head)
-      const priorInput = isResObj(existing) ? foldNestedSelfRefs(existing, childPrefix) : existing
-      const prior = foldOrSkipPrior(priorInput, fullKey, oldPrior)
-      if (prior !== undefined) obj.priorValues.set(head, prior)
-    }
-
-    // Deep merge if both are ResObj
-    if (existing !== undefined && isResObj(existing) && isResObj(newVal)) {
-      deepMergeResObjInto(existing, newVal, childPrefix)
-      // existing already in fields — no re-set needed
-      return
-    }
-
-    obj.fields.set(head, newVal)
-  }
-
-  private async applyFieldAsync(obj: ResObj, field: AstField, pathPrefix: string[]): Promise<void> {
-    if (field.key.length === 0 && field.value.kind === 'include') {
-      const { qualifier, path, required } = field.value
-      let included: ResObj
-      if (qualifier.kind === 'package') {
-        included = await this.loader.loadPackageAsync(qualifier.identifier, path, required)
-      } else {
-        included = await this.loader.loadAsync(path, required, qualifier.kind === 'file')
-      }
-      if (pathPrefix.length > 0) {
-        this.relativizeResObj(included, pathPrefix)
-      }
-      deepMergeResObjInto(obj, included, pathPrefix)
-      return
-    }
-
-    const [head, ...tail] = field.key
-    if (head === undefined) return
-
-    if (tail.length > 0) {
-      const syntheticAst: AstNode = {
-        kind: 'object',
-        fields: [{ key: tail, value: field.value, append: field.append, pos: field.pos }],
-        pos: field.pos,
-      }
-      await this.applyFieldAsync(obj, { key: [head], value: syntheticAst, append: false, pos: field.pos }, pathPrefix)
-      return
-    }
-
-    const childPrefix = [...pathPrefix, head]
-    const fullKey = stringSegmentsToKey(childPrefix)
-
-    if (field.append) {
-      // S13b.2 desugar — see the sync applyField for the rationale (go.hocon#134).
-      const synthetic = this.desugarAppend(field, childPrefix)
-      await this.applyFieldAsync(obj, synthetic, pathPrefix)
-      return
-    }
-
-    const existing = obj.fields.get(head)
-    const newVal = await this.astToResolverValueAsync(field.value, childPrefix)
-
-    if (!containsSelfRef(newVal, fullKey)) {
-      obj.resetKeys.add(head)
-    }
-
-    if (existing !== undefined) {
-      const oldPrior = obj.priorValues.get(head)
-      const priorInput = isResObj(existing) ? foldNestedSelfRefs(existing, childPrefix) : existing
-      const prior = foldOrSkipPrior(priorInput, fullKey, oldPrior)
-      if (prior !== undefined) obj.priorValues.set(head, prior)
-    }
-
-    if (existing !== undefined && isResObj(existing) && isResObj(newVal)) {
-      deepMergeResObjInto(existing, newVal, childPrefix)
-      return
-    }
-
-    obj.fields.set(head, newVal)
-  }
-
-  /** Builds the `key = ${?fullkey} [value]` field that `key += value` desugars
-   * to (S13b.2, HOCON.md L732). `childPrefix` is the field's fully-qualified
-   * path (pathPrefix + key), so a nested `srv { items += x }` references
-   * `${?srv.items}`; include relativization rewrites it under a mount prefix.
-   * `field.key` is already single-segment here (multi-segment keys are split
-   * into nested objects upstream). Returns a NEW AstField (append=false);
-   * positions inherit from the original field so resolve-time errors (the
-   * S13b.2 non-array check, now via the scalar+array concat) keep a location. */
-  private desugarAppend(field: AstField, childPrefix: string[]): AstField {
-    const segments: Segment[] = childPrefix.map(text => ({ text, line: field.pos.line, col: field.pos.col }))
-    const subst: AstNode = { kind: 'subst', segments, optional: true, listSuffix: false, pos: field.pos }
-    const elemArray: AstNode = { kind: 'array', items: [field.value], pos: field.pos }
-    const synthetic: AstNode = { kind: 'concat', nodes: [subst, elemArray], pos: field.pos }
-    return { key: field.key, value: synthetic, append: false, pos: field.pos }
-  }
-
-  private astToResolverValue(ast: AstNode, pathPrefix: string[]): ResolverValue {
-    switch (ast.kind) {
-      case 'scalar': {
-        const sv: HoconValue = { kind: 'scalar', raw: ast.raw, valueType: ast.valueType }
-        if (ast._separator) separatorValues.add(sv)
-        return sv
-      }
-      case 'array':
-        return { kind: 'array', items: ast.items.map(i => this.astToResolverValue(i, pathPrefix) as HoconValue) }
-      case 'object': {
-        const inner = this.build(ast, pathPrefix)
-        return inner
-      }
-      case 'subst':
-        return { _kind: 'subst-placeholder', segments: ast.segments, optional: ast.optional, knownAbsent: false, listSuffix: ast.listSuffix, line: ast.pos.line, col: ast.pos.col, prefixLen: 0 }
-      case 'concat':
-        return { _kind: 'concat-placeholder', nodes: ast.nodes.map(n => this.astToResolverValue(n, pathPrefix)), line: ast.pos.line, col: ast.pos.col }
-      case 'include':
-        return { kind: 'scalar', raw: 'null', valueType: 'null' } // handled by applyField; should not reach here
+/** Drive a build, loading each include synchronously. */
+export function runSync<T>(g: Build<T>, load: (r: IncludeRequest) => Obj): T {
+  const open: Build<unknown>[] = [g]
+  let input: unknown
+  for (;;) {
+    const step = open[open.length - 1]!.next(input)
+    if (step.done) {
+      open.pop()
+      if (open.length === 0) return step.value as T
+      input = step.value
+    } else if (isBuild(step.value)) {
+      open.push(step.value)
+      input = undefined
+    } else {
+      input = load(step.value)
     }
   }
+}
 
-  private async astToResolverValueAsync(ast: AstNode, pathPrefix: string[]): Promise<ResolverValue> {
-    switch (ast.kind) {
-      case 'scalar': {
-        const sv: HoconValue = { kind: 'scalar', raw: ast.raw, valueType: ast.valueType }
-        if (ast._separator) separatorValues.add(sv)
-        return sv
+/** Drive a build, loading each include asynchronously. */
+export async function runAsync<T>(g: Build<T>, load: (r: IncludeRequest) => Promise<Obj>): Promise<T> {
+  const open: Build<unknown>[] = [g]
+  let input: unknown
+  for (;;) {
+    const step = open[open.length - 1]!.next(input)
+    if (step.done) {
+      open.pop()
+      if (open.length === 0) return step.value as T
+      input = step.value
+    } else if (isBuild(step.value)) {
+      open.push(step.value)
+      input = undefined
+    } else {
+      input = await load(step.value)
+    }
+  }
+}
+
+/**
+ * The root object of one document (an included file is built on its own,
+ * from its own root). The tree is not frozen yet.
+ */
+export function* buildDocument(ast: AstNode): Build<Obj> {
+  if (ast.kind !== 'object') throw new ResolveError('root AST must be an object', '', ast.pos.line, ast.pos.col)
+  return (yield body(ast, [], 0)) as Obj
+}
+
+// `depth` counts the lists the parser is inside; the value of a `+=` counts as
+// one (§2.3, Lightbend ConfigParser.java:275 `arrayCount`).
+
+function* body(ast: AstObject, path: Path, depth: number): Build<Obj> {
+  const obj = new Obj(undefined, false, false)
+  for (const fld of ast.fields) yield applyField(obj, fld, path, depth)
+  return obj
+}
+
+function* applyField(obj: Obj, field: AstField, path: Path, depth: number): Build<void> {
+  // The parser gives an include a field with no key.
+  if (field.value.kind === 'include') {
+    yield include(obj, field.value, path, depth)
+    return
+  }
+  const keys = field.key
+  const full = [...path, ...keys]
+  let v: Val
+  if (field.append) {
+    if (depth > 0) {
+      // §2.3 [LB ConfigParser.java:262-276]
+      throw new ParseError(
+        "'+=' is not supported inside a list value (Lightbend: += does not work nested inside a list)",
+        field.pos.line,
+        field.pos.col,
+      )
+    }
+    // §2.2: `k += v` is `k = ${?k} [v]`, with k's full path in this file.
+    const item = (yield value(field.value, full, depth + 1)) as Val
+    v = new Concat(
+      [new Subst(full, true, 0, false, field.pos.line, field.pos.col), new Lst([item])],
+      full,
+      field.pos.line,
+      field.pos.col,
+    )
+  } else {
+    v = (yield value(field.value, full, depth)) as Val
+  }
+  put(obj, keys, v, path)
+}
+
+function* include(obj: Obj, inc: AstInclude, path: Path, depth: number): Build<void> {
+  let included = (yield { qualifier: inc.qualifier, path: inc.path, required: inc.required }) as Obj
+  if (depth > 0 && !isResolved(included)) {
+    // §2.3 [LB ConfigParser.java:211-214]
+    throw new ParseError('an include with substitutions is not supported inside a list value', inc.pos.line, inc.pos.col)
+  }
+  if (path.length > 0) included = relativize(included, path)
+  mergeIncluded(obj, included, path)
+}
+
+function* value(ast: AstNode, path: Path, depth: number): Build<Val> {
+  switch (ast.kind) {
+    case 'scalar':
+      // A parser-inserted separator is unquoted whitespace (§1.3 rule 3).
+      return new Scalar(ast.raw, ast.valueType, ast.quoted === true)
+    case 'array': {
+      const items: Val[] = []
+      for (const i of ast.items) items.push((yield value(i, path, depth + 1)) as Val)
+      return new Lst(items)
+    }
+    case 'object':
+      return (yield body(ast, path, depth)) as Obj
+    case 'subst':
+      return new Subst(
+        ast.segments.map((seg) => seg.text),
+        ast.optional,
+        0,
+        ast.listSuffix,
+        ast.pos.line,
+        ast.pos.col,
+      )
+    case 'concat':
+      return (yield concat(ast, path, depth)) as Val
+    case 'include':
+      throw new ResolveError('internal: an include is not a value', '', ast.pos.line, ast.pos.col)
+  }
+}
+
+/**
+ * §1.4: whitespace between two pieces is kept only when neither neighbour is
+ * an object or a list; adjacent pieces that are neither a substitution nor a
+ * concatenation are joined now.
+ */
+function* concat(ast: Extract<AstNode, { kind: 'concat' }>, path: Path, depth: number): Build<Val> {
+  const pieces: Val[] = []
+  const nodes = ast.nodes
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i]!
+    if (node.kind === 'scalar' && node._separator) {
+      const nxt = nodes[i + 1]
+      const prev = pieces[pieces.length - 1]
+      if (prev instanceof Obj || prev instanceof Lst || nxt?.kind === 'object' || nxt?.kind === 'array') continue
+    }
+    pieces.push((yield value(node, path, depth)) as Val)
+  }
+  // A separator is dropped only between two other pieces, so at least two remain.
+  const joined = consolidate(pieces, true, ast.pos.line, ast.pos.col)
+  if (joined.length === 1) return joined[0]!
+  return new Concat(joined, path, ast.pos.line, ast.pos.col)
+}
+
+/**
+ * §2.2: `a.b.c = v` is `a = {b: {c: v}}`; a repeated key stacks the new value
+ * on top with `fallback`.
+ */
+function put(obj: Obj, keys: readonly string[], v: Val, path: Path): void {
+  const k = keys[0]!
+  for (let j = keys.length - 1; j > 0; j--) {
+    v = new Obj(new Map([[keys[j]!, new Slot(keys[j]!, [v], [...path, ...keys.slice(0, j + 1)])]]), false, false)
+  }
+  const existing = obj.fields.get(k)
+  if (existing !== undefined) fallbackInto(existing, [v])
+  else obj.fields.set(k, new Slot(k, [v], [...path, k]))
+}
+
+/**
+ * §7.1: an included file mounted at `prefix`. Every substitution path gets
+ * the prefix (and remembers its length, for the original-path lookup of §7.2);
+ * slot and concatenation paths move under the prefix.
+ */
+export function relativize(v: Obj, prefix: Path): Obj {
+  // Iterative (postOrder): an included document's tree may be deep.
+  return postOrder<Val, Val>(
+    v,
+    (x) => {
+      if (x instanceof Concat) return x.pieces
+      if (x instanceof Lst) return x.items
+      if (x instanceof Obj) return [...x.fields.values()].flatMap((s) => s.stack)
+      return undefined
+    },
+    (x, kids) => {
+      if (x instanceof Subst) {
+        return new Subst([...prefix, ...x.path], x.optional, x.prefixLen + prefix.length, x.listSuffix, x.line, x.col)
       }
-      case 'array': {
-        const items = []
-        for (const i of ast.items) {
-          items.push(await this.astToResolverValueAsync(i, pathPrefix) as HoconValue)
+      if (x instanceof Concat) return new Concat(kids, [...prefix, ...x.fpath], x.line, x.col)
+      if (x instanceof Lst) return new Lst(kids)
+      if (x instanceof Obj) {
+        const fields = new Map<string, Slot>()
+        let i = 0
+        for (const [k, s] of x.fields) {
+          fields.set(k, new Slot(k, kids.slice(i, i + s.stack.length), [...prefix, ...s.path]))
+          i += s.stack.length
         }
-        return { kind: 'array', items }
+        return new Obj(fields, x.flag, false)
       }
-      case 'object':
-        return await this.buildAsync(ast, pathPrefix)
-      case 'subst':
-        return { _kind: 'subst-placeholder', segments: ast.segments, optional: ast.optional, knownAbsent: false, listSuffix: ast.listSuffix, line: ast.pos.line, col: ast.pos.col, prefixLen: 0 }
-      case 'concat': {
-        const nodes = []
-        for (const n of ast.nodes) {
-          nodes.push(await this.astToResolverValueAsync(n, pathPrefix))
-        }
-        return { _kind: 'concat-placeholder', nodes, line: ast.pos.line, col: ast.pos.col }
-      }
-      case 'include':
-        return { kind: 'scalar', raw: 'null', valueType: 'null' }
-    }
-  }
-
-  // ---- Relativize substitution paths for nested includes ----
-
-  private relativizeSubstPaths(val: ResolverValue, prefixSegments: string[]): void {
-    if (isSubst(val)) {
-      // Convert string prefix segments to Segment objects (position 0,0 since these are synthetic)
-      const prefixAsSegments = prefixSegments.map(text => ({ text, line: 0, col: 0 }))
-      val.segments = [...prefixAsSegments, ...val.segments]
-      val.prefixLen += prefixSegments.length
-      return
-    }
-    if (isConcat(val)) {
-      for (const node of val.nodes) {
-        this.relativizeSubstPaths(node, prefixSegments)
-      }
-      return
-    }
-    if (isResObj(val)) {
-      this.relativizeResObj(val, prefixSegments)
-      return
-    }
-    // HoconValue arrays may contain substitutions inside items (shouldn't happen
-    // in practice since arrays are built from astToResolverValue, but be safe)
-    const hv = val as HoconValue
-    if (hv.kind === 'array') {
-      for (const item of hv.items) {
-        this.relativizeSubstPaths(item as ResolverValue, prefixSegments)
-      }
-    }
-  }
-
-  private relativizeResObj(obj: ResObj, prefixSegments: string[]): void {
-    for (const val of obj.fields.values()) {
-      this.relativizeSubstPaths(val, prefixSegments)
-    }
-    for (const val of obj.priorValues.values()) {
-      this.relativizeSubstPaths(val, prefixSegments)
-    }
-  }
+      return x
+    },
+  ) as Obj
 }

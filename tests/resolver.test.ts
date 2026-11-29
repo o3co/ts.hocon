@@ -5,7 +5,7 @@ import { ParseError, ResolveError } from '../src/errors.js'
 import { tokenize } from '../src/internal/lexer/lexer.js'
 import { parseTokens } from '../src/internal/parser/parser.js'
 import { resolve } from '../src/internal/resolver/resolver.js'
-import { segmentsToKey } from '../src/internal/resolver/utils.js'
+import { pathToKey } from '../src/internal/resolver/utils.js'
 import type { HoconValue } from '../src/value.js'
 
 function resolveStr(input: string, env: Record<string, string> = {}, files: Record<string, string> = {}): HoconValue {
@@ -534,32 +534,27 @@ describe('include merge-all probing', () => {
   })
 })
 
-// Helper: build a minimal Segment array from text strings (position unused in these tests)
-function segs(...texts: string[]) {
-  return texts.map(text => ({ text, line: 1, col: 1 }))
-}
-
-describe('segmentsToKey', () => {
+describe('pathToKey', () => {
   it('joins simple segments with dots', () => {
-    expect(segmentsToKey(segs('a', 'b', 'c'))).toBe('a.b.c')
+    expect(pathToKey(['a', 'b', 'c'])).toBe('a.b.c')
   })
   it('quotes segments containing dots', () => {
-    expect(segmentsToKey(segs('a.b', 'c'))).toBe('"a.b".c')
+    expect(pathToKey(['a.b', 'c'])).toBe('"a.b".c')
   })
   it('quotes empty-string segments', () => {
-    expect(segmentsToKey(segs('', 'foo'))).toBe('"".foo')
+    expect(pathToKey(['', 'foo'])).toBe('"".foo')
   })
   it('handles single segment', () => {
-    expect(segmentsToKey(segs('x'))).toBe('x')
+    expect(pathToKey(['x'])).toBe('x')
   })
   it('escapes segments containing double quotes', () => {
-    expect(segmentsToKey(segs('a"b', 'c'))).toBe('"a\\"b".c')
+    expect(pathToKey(['a"b', 'c'])).toBe('"a\\"b".c')
   })
   it('escapes segments containing backslashes', () => {
-    expect(segmentsToKey(segs('a\\b', 'c'))).toBe('"a\\\\b".c')
+    expect(pathToKey(['a\\b', 'c'])).toBe('"a\\\\b".c')
   })
   it('quotes segments with whitespace', () => {
-    expect(segmentsToKey(segs(' a ', 'b'))).toBe('" a ".b')
+    expect(pathToKey([' a ', 'b'])).toBe('" a ".b')
   })
 })
 
@@ -972,18 +967,21 @@ describe('S14a.7 - whitespace/newlines allowed between include and resource name
 // black-box public API; structural reason: the spec rule constrains resolver internals,
 // not the observable output for any valid input program).
 
-// S13a.3 — self-ref before any prior value → undefined → error (HOCON spec L767)
-// A 2026-05-13 probe found this raised "circular substitution"; the #120
-// self-reference widening (isOwner + containsSubstByPath short-circuit) has
-// since routed it to the undefined classification the spec asks for. These
-// tests pin the classification so it cannot silently regress to a cycle error.
-describe('S13a.3 - self-ref with no prior value → undefined → error (HOCON spec L767)', () => {
-  it('S13a.3: a = ${a} with no prior value is an undefined substitution, not a cycle', () => {
-    // Spec L767-773: treated as "undefined" — same classification as a
-    // required substitution whose path does not exist.
+// S13a.3 — self-ref before any prior value is an error (HOCON spec L767).
+// Re-pinned to Lightbend 1.4.10 / E23-am3 (xx.hocon resolution-model §4.4): a
+// field with a single assignment makes no look-back view, so `a = ${a}` meets
+// itself again and is a cycle (Lightbend errors even with `a` set in the
+// environment). Only the bottom entry of a field with several assignments
+// takes the own-path "not found" (an undefined substitution).
+describe('S13a.3 - self-ref with no prior value is an error (HOCON spec L767)', () => {
+  it('S13a.3: a = ${a} with a single assignment is a cycle (E23-am3)', () => {
     expect(() => resolveStr('a = ${a}')).toThrow(ResolveError)
-    expect(() => resolveStr('a = ${a}')).toThrow(/could not resolve substitution/)
-    expect(() => resolveStr('a = ${a}')).not.toThrow(/circular/)
+    expect(() => resolveStr('a = ${a}')).toThrow(/is part of a cycle/)
+    expect(() => resolveStr('a = ${a}', { a: 'seed' })).toThrow(/is part of a cycle/)
+  })
+
+  it('S13a.3: the bottom entry of a stacked field is an undefined substitution (§4.4)', () => {
+    expect(() => resolveStr('a = ${a}\na = {k : 1}')).toThrow(/could not resolve substitution/)
   })
 
   it('S13a.3: a two-step cycle stays classified as circular (S13a.8)', () => {

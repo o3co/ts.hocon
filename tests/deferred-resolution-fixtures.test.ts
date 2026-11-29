@@ -13,7 +13,7 @@ import { load as loadYaml } from 'js-yaml'
 import type { Scenario, Source, BuildOp, GetterAssert } from './_helpers/yaml-scenario.js'
 import { empty, fromMap } from '../src/value-factory.js'
 import { parse, parseStringWithOptions } from '../src/parse.js'
-import { NotResolvedError, ResolveError, ConfigError } from '../src/errors.js'
+import { NotResolvedError, ParseError, ResolutionLimitError, ResolveError, ConfigError } from '../src/errors.js'
 import type { Config } from '../src/config.js'
 
 // ── Paths ─────────────────────────────────────────────────────────────────────
@@ -40,15 +40,9 @@ const SKIP: Set<string> = new Set([
 // from expect.json — a match fails the run, so the entry is removed when the
 // gap closes. An entry whose scenario is not on disk has no effect.
 
-const XX139_KNOWN_GAP =
-  "o3co/xx.hocon#139 (resolution-model §8.3): a cycle of optionals across a nested withFallback " +
-  "nests both fields instead of keeping the nested value in the receiver's field only — fixed by " +
-  'the resolution layer (o3co/xx.hocon#67 window); py: o3co/py.hocon#67'
-
-const KNOWN_GAPS: Map<string, string> = new Map([
-  ['dr31-nested-key-order-receiver-first.yaml', XX139_KNOWN_GAP],
-  ['dr32-nested-key-order-receiver-first-renamed.yaml', XX139_KNOWN_GAP],
-])
+// None open: the resolution layer (o3co/xx.hocon#67 window) closed xx.hocon#139
+// (dr31 / dr32).
+const KNOWN_GAPS: Map<string, string> = new Map()
 
 // ── Source builder ────────────────────────────────────────────────────────────
 
@@ -140,8 +134,20 @@ function runGetterAssert(config: Config, ga: GetterAssert): void {
       expect(() => config.getString(ga.path)).toThrow(NotResolvedError)
     } else if (ga.expectError === 'Missing') {
       expect(config.has(ga.path)).toBe(false)
-    } else if (ga.expectError === 'WrongType') {
-      expect(() => config.getString(ga.path)).toThrow()
+    } else if (ga.expectError === 'TypeError' || ga.expectError === 'WrongType') {
+      // Lightbend's WrongType (the fixtures spell it TypeError): the string
+      // getter rejects the type, neither NotResolved nor a missing path.
+      let err: unknown
+      try {
+        config.getString(ga.path)
+      } catch (e) {
+        err = e
+      }
+      expect(err).toBeInstanceOf(ConfigError)
+      expect(err).not.toBeInstanceOf(NotResolvedError)
+      expect((err as Error).message).not.toMatch(/path not found/)
+    } else {
+      expect.fail(`unknown expectError ${String(ga.expectError)}`)
     }
     return
   }
@@ -174,12 +180,23 @@ function runGetterAssert(config: Config, ga: GetterAssert): void {
 // ── Error category matcher ────────────────────────────────────────────────────
 
 function matchesCategory(err: unknown, category: string): boolean {
-  if (category === 'ResolveError') return err instanceof ResolveError
-  // ts.hocon maps CycleError to ResolveError (no separate CycleError class).
-  if (category === 'CycleError') return err instanceof ResolveError
+  // Each category is told apart from the others and from an internal error:
+  // a fixture that pins one kind of error fails on any other.
+  const msg = err instanceof Error ? err.message : ''
+  const plainResolve = err instanceof ResolveError && !(err instanceof ResolutionLimitError) && !/internal:/.test(msg)
+  // Lightbend UnresolvedSubstitution: an undefined required substitution.
+  if (category === 'ResolveError') return plainResolve && /could not resolve substitution/.test(msg)
+  // ts.hocon raises a cycle as a ResolveError (no separate CycleError class).
+  if (category === 'CycleError') return plainResolve && /circular substitution|part of a cycle/.test(msg)
   if (category === 'NotResolved') return err instanceof NotResolvedError
-  if (category === 'TypeError' || category === 'ParseError') return err instanceof ConfigError || err instanceof Error
-  return err instanceof Error
+  // A WrongType (Lightbend ConfigException.WrongType): ts raises a value
+  // concatenation of mismatched kinds (S10) as a ResolveError or ParseError
+  // saying "cannot concatenate".
+  if (category === 'TypeError') {
+    return (err instanceof ResolveError || err instanceof ParseError) && /cannot concatenate/.test(msg)
+  }
+  if (category === 'ParseError') return err instanceof ParseError
+  return false // an unknown category never matches
 }
 
 // ── Main fixture runner ───────────────────────────────────────────────────────
@@ -221,12 +238,12 @@ if (!existsSync(FIXTURE_DIR)) {
           // Must have errored somewhere
           expect(error, `Expected an error but succeeded`).not.toBeNull()
 
-          if (scenario.expect.errorCategory !== undefined) {
-            expect(
-              matchesCategory(error, scenario.expect.errorCategory),
-              `Expected error category ${scenario.expect.errorCategory}, got ${String(error)}`
-            ).toBe(true)
-          }
+          // Every pinned error names its category, and it is compared.
+          expect(scenario.expect.errorCategory, 'an error scenario must name its errorCategory').toBeDefined()
+          expect(
+            matchesCategory(error, scenario.expect.errorCategory!),
+            `Expected error category ${scenario.expect.errorCategory}, got ${String(error)}`
+          ).toBe(true)
 
           if (scenario.expect.errorAt !== undefined) {
             expect(errorAt).toBe(scenario.expect.errorAt)

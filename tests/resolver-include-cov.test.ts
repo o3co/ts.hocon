@@ -26,8 +26,6 @@ import type { PackageResolver } from '../src/index.js'
 import { tokenize } from '../src/internal/lexer/lexer.js'
 import { parseTokens } from '../src/internal/parser/parser.js'
 import { buildTree, resolve, resolveAsync, resolveTree } from '../src/internal/resolver/resolver.js'
-import { makeResObj, mergeUnresolved, setPrior } from '../src/internal/resolver/types.js'
-import { lookupPath } from '../src/internal/resolver/utils.js'
 import type { HoconValue } from '../src/value.js'
 
 // ---------------------------------------------------------------------------
@@ -662,95 +660,6 @@ describe('resolveConcat — all-separator resolved list (lines 399-402)', () => 
 // itself has priorValues — i.e. the fallback was already produced by a merge
 // that captured priors. The existing tests in resolver-merge-unresolved.test.ts
 // do not place priorValues on the fallback (they use setPrior on the receiver).
-// ---------------------------------------------------------------------------
-
-describe('mergeUnresolved — fallback.priorValues carry-through (types.ts line 152)', () => {
-  it('priorValues from fallback are seeded into result when not overridden by receiver', () => {
-    // fallback has a priorValue at 'a'; receiver does not touch 'a'.
-    // After mergeUnresolved, result.priorValues should include fallback's 'a' prior.
-    const fallback = makeResObj()
-    fallback.fields.set('a', { kind: 'scalar', raw: 'fallback-current', valueType: 'string' })
-    setPrior(fallback, 'a', { kind: 'scalar', raw: 'fallback-prior', valueType: 'string' })
-
-    const receiver = makeResObj()
-    receiver.fields.set('b', { kind: 'scalar', raw: 'receiver-only', valueType: 'string' })
-
-    const merged = mergeUnresolved(receiver, fallback)
-
-    // 'a' comes from fallback (receiver doesn't override it)
-    expect((merged.fields.get('a') as HoconValue | undefined)?.kind).toBe('scalar')
-    // fallback's prior for 'a' is carried into result
-    const priorA = merged.priorValues.get('a')
-    expect(priorA).toBeDefined()
-    expect((priorA as HoconValue | undefined)?.kind).toBe('scalar')
-    if (priorA && (priorA as HoconValue).kind === 'scalar') {
-      expect((priorA as HoconValue & { kind: 'scalar' }).raw).toBe('fallback-prior')
-    }
-  })
-
-  it('fallback priorValues do not override receiver priorValues for same key', () => {
-    // Both have priorValues at 'a'; receiver's should win (step 3 of mergeUnresolved).
-    const fallback = makeResObj()
-    fallback.fields.set('a', { kind: 'scalar', raw: 'fb-current', valueType: 'string' })
-    setPrior(fallback, 'a', { kind: 'scalar', raw: 'fb-prior', valueType: 'string' })
-
-    const receiver = makeResObj()
-    receiver.fields.set('a', { kind: 'scalar', raw: 'recv-current', valueType: 'string' })
-    setPrior(receiver, 'a', { kind: 'scalar', raw: 'recv-prior', valueType: 'string' })
-
-    const merged = mergeUnresolved(receiver, fallback)
-
-    // receiver wins the current value
-    expect((merged.fields.get('a') as HoconValue | undefined)?.kind).toBe('scalar')
-    const priorA = merged.priorValues.get('a')
-    // receiver's prior wins over fallback's prior
-    if (priorA && (priorA as HoconValue).kind === 'scalar') {
-      expect((priorA as HoconValue & { kind: 'scalar' }).raw).toBe('recv-prior')
-    }
-  })
-})
-
-// ---------------------------------------------------------------------------
-// utils.ts line 30: lookupPath returning undefined for non-ResObj intermediate
-//
-// lookupPath returns undefined when the path has remaining segments but the
-// current value is not a ResObj (i.e. a scalar or array is in the path).
-// Line 29: if (isResObj(val)) return lookupPath(val, tail)
-// Line 30: return undefined   ← this fires when val is NOT a ResObj
-// ---------------------------------------------------------------------------
-
-describe('lookupPath — non-ResObj intermediate returns undefined (utils.ts line 30)', () => {
-  it('returns undefined when intermediate path segment is a scalar, not an object', () => {
-    // Build a ResObj where 'a' maps to a scalar, then look up 'a.b'.
-    // lookupPath finds val=scalar for 'a', then has tail=['b'] remaining,
-    // isResObj(scalar) is false → line 30 fires → returns undefined.
-    const root = makeResObj()
-    root.fields.set('a', { kind: 'scalar', raw: '42', valueType: 'number' })
-
-    const segments = [
-      { text: 'a', line: 0, col: 0 },
-      { text: 'b', line: 0, col: 0 },
-    ]
-    const result = lookupPath(root, segments)
-    expect(result).toBeUndefined()
-  })
-
-  it('returns undefined when intermediate path segment is an array', () => {
-    // Similarly, an array-typed value is not a ResObj.
-    const root = makeResObj()
-    root.fields.set('list', { kind: 'array', items: [{ kind: 'scalar', raw: '1', valueType: 'number' }] })
-
-    const segments = [
-      { text: 'list', line: 0, col: 0 },
-      { text: '0', line: 0, col: 0 },
-    ]
-    const result = lookupPath(root, segments)
-    expect(result).toBeUndefined()
-  })
-})
-
-// ---------------------------------------------------------------------------
-// Edge cases: empty prefix and single-segment prefix in env var fallback
 // ---------------------------------------------------------------------------
 
 describe('env var fallback with empty or single-segment prefix (relativized path)', () => {

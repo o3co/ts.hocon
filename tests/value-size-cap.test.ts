@@ -1,0 +1,115 @@
+// The resolved value holds at most MAX_VALUE_CONTAINERS (5,000,000) objects
+// and lists, counted once per place while the result is converted to public
+// values; past it the resolve is a ResolveError ("resolved value too large"),
+// not an out-of-memory crash. The same cap and message as the 1.14.x patch
+// (ts#250). The values near the cap take about a gigabyte, so they run in a
+// child process with its own heap, on a bundle of the sources.
+
+import { spawnSync } from 'node:child_process'
+import { join } from 'node:path'
+import { beforeAll, describe, expect, it } from 'vitest'
+import { build } from 'tsup'
+import { MAX_VALUE_CONTAINERS } from '../src/internal/depth.js'
+import { tokenize } from '../src/internal/lexer/lexer.js'
+import { parseTokens } from '../src/internal/parser/parser.js'
+import { toHocon } from '../src/internal/resolver/convert.js'
+import { buildTree } from '../src/internal/resolver/resolver.js'
+import { ResolveError } from '../src/errors.js'
+import { SubstitutionResolver } from '../src/internal/resolver/substitution-resolver.js'
+import { ValueSizeError } from '../src/internal/resolver/values.js'
+
+const OUT = join(process.cwd(), 'node_modules/.cache/ts-hocon-size-cap')
+const BUNDLE = join(OUT, 'core.mjs')
+
+beforeAll(async () => {
+  await build({
+    config: false,
+    entry: { core: 'src/index.ts' },
+    outDir: OUT,
+    format: ['esm'],
+    outExtension: () => ({ js: '.mjs' }),
+    dts: false,
+    silent: true,
+    splitting: false,
+    sourcemap: false,
+    clean: false,
+    platform: 'node',
+    target: 'node22',
+  })
+}, 120_000)
+
+// The child parses the document `make(arg)` builds, counts the objects and
+// lists of the result (an explicit stack) and prints one JSON line.
+const CHILD = `
+const h = await import(process.env.BUNDLE)
+const make = new Function('arg', process.env.MAKE)
+let out = 'loads', containers = 0
+try {
+  const c = h.parse(make(process.env.ARG), { env: {}, originDescription: 'big.conf' })
+  const todo = [c.getValue('')]
+  while (todo.length > 0) {
+    const v = todo.pop()
+    if (v.kind === 'object') { containers++; for (const x of v.fields.values()) todo.push(x) }
+    else if (v.kind === 'array') { containers++; for (const x of v.items) todo.push(x) }
+  }
+} catch (e) { out = (e instanceof h.ResolveError ? 'ResolveError' : e.name) + ': ' + e.message }
+console.log(JSON.stringify({ out, containers }))
+`
+const child = (make: string, arg: number, execArgv: string[] = []) => {
+  const r = spawnSync(process.execPath, ['--max-old-space-size=3072', ...execArgv, '--input-type=module', '-e', CHILD], {
+    env: { ...process.env, BUNDLE, MAKE: make, ARG: String(arg) },
+    encoding: 'utf8',
+    maxBuffer: 1 << 20,
+  })
+  expect(r.status, r.stderr.slice(0, 500)).toBe(0) // exited normally: no out-of-memory crash
+  return JSON.parse(r.stdout.trim().split('\n').pop()!) as { out: string; containers: number }
+}
+
+// 4,005,008 objects and lists, then a list of 993 copies of a 1,001-container
+// list (993,994) and one of `arg` empty objects (1 + arg): 5,000,000 at 997.
+const EXACT = `
+  const rep = (s, n) => Array(n).fill(s).join(', ')
+  return 'e = {}\\nl1 = [' + rep('\${e}', 1000) + ']\\nl2 = [' + rep('\${l1}', 1000) + ']\\n' +
+    'out = [\${l2}, \${l2}, \${l2}]\\npad2 = [' + rep('\${l1}', 993) + ']\\npad = [' + rep('\${e}', Number(arg)) + ']\\n'
+`
+// w_i = \${s_i} \${s_i} / s_i = {x = \${w_(i-1)}}, bottom-up: each w_i and s_i
+// holds its own i+1-level copy, (N+1)(N+2) containers in all.
+const W_I = `
+  let s = 'w0 = {q = 1}\\n'
+  for (let i = 1; i <= Number(arg); i++) s += 's' + i + ' = {x = \${w' + (i - 1) + '}}\\nw' + i + ' = \${s' + i + '} \${s' + i + '}\\n'
+  return s
+`
+const TOO_LARGE = `ResolveError: big.conf: resolved value too large: more than ${MAX_VALUE_CONTAINERS} objects and lists`
+
+describe('value size: at most MAX_VALUE_CONTAINERS objects and lists', () => {
+  it('the cap is 5,000,000, and its error names the origin', () => {
+    expect(MAX_VALUE_CONTAINERS).toBe(5_000_000)
+    const e = new ValueSizeError().withOrigin('app.conf')
+    expect(e).toBeInstanceOf(ResolveError)
+    expect(e.message).toBe('app.conf: resolved value too large: more than 5000000 objects and lists')
+    const bare = new ValueSizeError()
+    expect(bare.withOrigin(undefined)).toBe(bare)
+  })
+
+  it('the conversion counts every object and list, each place once', () => {
+    const opts = { env: {}, baseDir: undefined, readFileSync: (): string => { throw new Error('no files') } }
+    // root, a, a.b, l, l[0], c (a copy of a), c.b: 7.
+    const value = () => new SubstitutionResolver(buildTree(parseTokens(tokenize('a = {b = {}}\nl = [[1]]\nc = ${a}\n')), opts), opts).resolve()
+    expect(toHocon(value(), 0, 7).kind).toBe('object')
+    expect(() => toHocon(value(), 0, 6)).toThrow(ValueSizeError)
+  })
+
+  it('exactly 5,000,000 loads; one more is the typed error', { timeout: 180_000 }, () => {
+    expect(child(EXACT, 997)).toEqual({ out: 'loads', containers: 5_000_000 })
+    expect(child(EXACT, 998).out).toBe(TOO_LARGE)
+  })
+
+  it('w_i: N = 2,234 loads with 4,997,460 containers; N = 2,235 (5,001,932) is the typed error', { timeout: 180_000 }, () => {
+    expect(child(W_I, 2234)).toEqual({ out: 'loads', containers: 2235 * 2236 })
+    expect(child(W_I, 2235).out).toBe(TOO_LARGE)
+  })
+
+  it('w_i at N = 4,500 with a raised stack ends in the typed error, not an out-of-memory crash', { timeout: 180_000 }, () => {
+    expect(child(W_I, 4500, ['--stack-size=60000']).out).toBe(TOO_LARGE)
+  })
+})
