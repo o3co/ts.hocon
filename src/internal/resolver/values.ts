@@ -352,17 +352,21 @@ export class Partial {
 
 /**
  * What stays unresolved under `allowUnresolved` (§8.2): an undefined required
- * substitution, a concatenation holding one, or a merge stack holding one. It
- * absorbs the list item it appears in. `value` is the model value that could
- * not be resolved (undefined for a merge stack whose unresolved part is nested
- * in an entry). For a concatenation, `pieces` are its pieces joined as far as
- * they go; a concatenation it is substituted into joins them again, so a type
- * error among known pieces still raises (as in Lightbend, which flattens a
- * partial concatenation). For a merge stack, `stack` is every entry an
- * unrestricted walk kept, top first: entries stay apart only when one is or
- * holds something unresolved, which neither merges nor ends the walk (§3.2;
- * Lightbend's delayed merge goes on below it too). A field keeps them as its
- * stack.
+ * substitution, a kept concatenation, or a kept merge stack. It absorbs the
+ * list item it appears in. `value` is the model value that could not be
+ * resolved (undefined for a merge stack whose unresolved part is nested in an
+ * entry).
+ *
+ * - A concatenation is kept only when one of its pieces is itself such a
+ *   value. `pieces` are its resolved pieces, not joined, with a kept
+ *   concatenation among them flattened in: a concatenation it is substituted
+ *   into flattens them again, so its known pieces meet their new neighbours
+ *   (as Lightbend flattens a partial concatenation). They are also what it
+ *   weighs (§10.3).
+ * - For a merge stack, `stack` is every entry an unrestricted walk kept, top
+ *   first: entries stay apart only when one is or holds something unresolved,
+ *   which neither merges nor ends the walk (§3.2; Lightbend's delayed merge
+ *   goes on below it too). A field keeps them as its stack.
  */
 export class Unresolved {
   readonly id = newId()

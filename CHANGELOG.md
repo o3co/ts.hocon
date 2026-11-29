@@ -89,10 +89,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   Under `allowUnresolved`, a field whose stack walk reaches an undefined
   required substitution is unresolved as a whole (`a = ${nope}`,
-  `a = { x = 1 }`: `a` is unresolved), and so is a concatenation of a list
-  with an object that is not resolved yet. A type mismatch that is already
-  certain still raises, and so does a cycle among the entries under an
-  unresolved one. A lookup through such a kept stack walks its raw entries
+  `a = { x = 1 }`: `a` is unresolved). A concatenation is kept unresolved
+  only when one of its pieces is an unresolved substitution, a kept stack or
+  a kept concatenation; a kept concatenation used as a piece is flattened
+  into the one that uses it, as in Lightbend (resolution-model §8.2). An
+  object or a list that merely holds an unresolved value is joined as usual,
+  so an object next to a list is a type error under `allowUnresolved` too
+  (`x = { k = ${missing} }`, `y = ${x} [1, 2, 3]`: `dr49`, Lightbend 1.4.10
+  WrongType), unless its numeric keys convert it to a list first. A type
+  mismatch that is already certain still raises, and so does a cycle among
+  the entries under an unresolved one. A lookup through such a kept stack walks its raw entries
   from the top (resolution-model §8.2, J7): it finds the key once the key's
   stack ignores fallbacks (`a = ${U}`, `a = { x = 1 }`, `b = ${?a.x}`:
   `b = 1`), and fails the resolve with `NotResolvedError` if it reaches the

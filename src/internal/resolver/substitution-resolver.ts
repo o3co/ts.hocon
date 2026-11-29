@@ -281,43 +281,39 @@ export class SubstitutionResolver {
     const hit = this.memo.concat(key)
     if (hit !== undefined) return hit
     const resolved: Val[] = []
-    let unresolved: Unresolved | undefined
     for (const p of c.pieces) {
       const r = p instanceof Subst ? this.resolveSubst(p, view, undefined) : this.resolveValue(p, view, undefined)
       if (r instanceof Missing) continue // §1.3: an omitted optional piece
-      if (r instanceof Unresolved) {
-        // allowUnresolved: the concatenation stays unresolved, but the other
-        // pieces are still resolved, so a cycle in them aborts, and they are
-        // still joined below, so a type error between two known pieces raises
-        // (Lightbend leaves the reference as an unjoinable piece and joins the
-        // rest).
-        unresolved = unresolved ?? r
-      }
-      resolved.push(r)
+      // §8.2: a kept concatenation used as a piece is flattened into this
+      // one, as Lightbend flattens nested concatenations: its known pieces
+      // then meet their new neighbours.
+      if (r instanceof Unresolved && r.pieces !== undefined) resolved.push(...r.pieces)
+      else resolved.push(r)
     }
     let result: Result = MISSING // every piece omitted
-    if (resolved.length > 0) {
-      // allowUnresolved: an unresolved object next to a list cannot be joined
-      // yet either, so the concatenation may be kept even with every piece
-      // resolved. A kept concatenation is not charged as a join (§10.3).
-      const mayKeep =
-        unresolved !== undefined ||
-        (this.allowUnresolved &&
-          resolved.some((p) => p instanceof Lst) &&
-          resolved.some((p) => p instanceof Obj && !p.isResolved()))
-      if (!mayKeep) this.limits.joined(resolved, c) // §10.3: charged before the join
-      const joined = consolidate(resolved, false, c.line, c.col)
-      if (unresolved !== undefined || joined.length !== 1) {
-        if (unresolved === undefined && !this.allowUnresolved) {
-          throw new ResolveError('internal: concatenation did not join', '', c.line, c.col)
+    if (resolved.some((p) => p instanceof Unresolved)) {
+      // allowUnresolved (§8.2): kept, not joined, only when a piece is an
+      // unresolved substitution or a kept stack (a kept concatenation was
+      // flattened above). An object or a list that merely holds an unresolved
+      // value is joined below like any other (dr49). The other pieces are
+      // still resolved, so a cycle in them aborts, and each run of adjacent
+      // known pieces is still joined to check its types (E12); those joins
+      // are dropped. Nothing is charged at a join: the kept concatenation is
+      // weighed by its pieces when a lookup returns it (§10.3).
+      let run: Val[] = []
+      for (const p of [...resolved, undefined]) {
+        if (p === undefined || p instanceof Unresolved) {
+          if (run.length > 1) consolidate(run, false, c.line, c.col)
+          run = []
+        } else {
+          run.push(p)
         }
-        // Kept, not joined: weighed by its pieces when a lookup returns it
-        // (§10.3). A type mismatch already known still raised above.
-        const kept = new Unresolved(c, joined)
-        this.limits.kept(kept, resolved)
-        return kept
       }
-      if (mayKeep) this.limits.joined(resolved, c) // joined after all: charged as a join
+      result = new Unresolved(c, resolved)
+    } else if (resolved.length > 0) {
+      this.limits.joined(resolved, c) // §10.3: charged before the join
+      const joined = consolidate(resolved, false, c.line, c.col)
+      if (joined.length !== 1) throw new ResolveError('internal: concatenation did not join', '', c.line, c.col)
       result = joined[0]!
     }
     const again = this.memo.concat(key) // first completed result wins

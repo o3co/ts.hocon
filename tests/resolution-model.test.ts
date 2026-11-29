@@ -152,10 +152,33 @@ describe('allowUnresolved (§8.2)', () => {
     expect(() => deferred('a = ${missing}${a}').resolve(PARTIAL)).toThrow(/cycle/)
   })
 
-  it('a concatenation of an unresolved object with a list stays unresolved', () => {
-    const cfg = deferred('a = {x = ${nope}}\nb = ${a} [1]').resolve(PARTIAL)
+  // §8.2 round 3 (xx.hocon#150): a concatenation is kept only when a piece is
+  // an unresolved substitution, a kept stack or a kept concatenation. An
+  // object or a list that merely holds an unresolved value is joined as §1.3
+  // joins it, so an object next to a list is a type error (dr49, Lightbend
+  // 1.4.10 WrongType).
+  for (const [name, src] of [
+    ['object, then list (dr49)', 'x = {k = ${missing}}\ny = ${x} [1, 2, 3]'],
+    ['list, then object', 'x = {k = ${missing}}\ny = [1] ${x}'],
+    ['a kept concatenation is flattened: its list meets the object', 'a = ${missing} [1]\nb = ${a} {x = 2}'],
+    ['a kept concatenation is flattened: its object meets the list', 'a = ${missing} {x = 1}\nb = ${a} [2]'],
+  ] as const) {
+    it(`an unresolved object next to a list is a type error: ${name}`, () => {
+      expect(() => deferred(src).resolve(PARTIAL)).toThrow(/cannot concatenate/)
+    })
+  }
+
+  it('an unresolved object with numeric keys converts to a list first (§1.3 rule 0)', () => {
+    const cfg = deferred('x = {"0" = ${missing}, "1" = 5}\ny = ${x} [1]').resolve(PARTIAL)
     expect(cfg.isResolved()).toBe(false)
-    expect(() => cfg.getList('b')).toThrow(NotResolvedError)
+    expect(cfg.has('y')).toBe(true)
+    expect(() => cfg.getList('y')).toThrow(NotResolvedError)
+  })
+
+  it('a concatenation with an unresolved substitution stays unresolved; flattened, its pieces join their neighbours', () => {
+    const cfg = deferred('a = ${missing} [1]\nb = ${a} [2]\nc = x${missing}\nd = ${c}y').resolve(PARTIAL)
+    expect(cfg.isResolved()).toBe(false)
+    for (const k of ['a', 'b', 'c', 'd']) expect(() => cfg.getValue(k)).toThrow(NotResolvedError)
   })
 
   it('a field whose walk reaches an undefined substitution is unresolved as a whole', () => {
@@ -304,11 +327,7 @@ describe('§10.3 arming and region (counts)', () => {
   it('a self re-entry arms nothing', () => {
     expect(counts('x = ${?x}\nb = ${?c}\nc = 1\n')).toEqual([0, 0])
   })
-  it('a concatenation kept under allowUnresolved is not charged as a join', () => {
-    // `${x} [1, 2, 3]` cannot join while x holds an unresolved value: it is
-    // kept, and weighed by its pieces when a lookup returns it. In the region
-    // opened by the p/q break: ${missing} 1, ${x} 1 + 1, ${y} 1 + 2 + (1 + 3),
-    // ${?q} 1 + 7 = 18. Charging the join too would add 1 + (1 + 3).
+  const auCounts = (src: string) => {
     const opts = {
       env: {},
       baseDir: undefined,
@@ -316,10 +335,22 @@ describe('§10.3 arming and region (counts)', () => {
       allowUnresolved: true,
       useSystemEnvironment: false,
     }
-    const src = 'p = ${?q}\nq = ${?p}${y}\nx = {k = ${missing}}\ny = ${x} [1, 2, 3]\n'
     const r = new SubstitutionResolver(buildTree(parseTokens(tokenize(src)), opts), opts)
     r.resolve()
-    expect([r.limits.lookupCount, r.limits.weightCount]).toEqual([3, 18])
+    return [r.limits.lookupCount, r.limits.weightCount]
+  }
+  it('a concatenation kept under allowUnresolved is not charged as a join', () => {
+    // `${missing} [1, 2, 3]` is kept, and weighed by its pieces when a lookup
+    // returns it. In the region opened by the p/q break: ${missing} 1, ${y}
+    // 1 + 1 + (1 + 3), ${?q} the same 6 = 13. Charging the join too would add
+    // 1 + 3.
+    expect(auCounts('p = ${?q}\nq = ${?p}${y}\ny = ${missing} [1, 2, 3]\n')).toEqual([2, 13])
+  })
+  it('a kept concatenation used as a piece is flattened, and weighed by its pieces (§8.2, §10.3)', () => {
+    // ${missing} 1, ${a} 1 + 1 + (1 + 3) = 6, ${y} = [${missing}, [1, 2, 3],
+    // [4]] 1 + 1 + 4 + 2 = 8, ${?q} the same 8: 23. Not flattened, ${y} and
+    // ${?q} would weigh 1 + 6 + 2 each.
+    expect(auCounts('p = ${?q}\nq = ${?p}${y}\na = ${missing} [1, 2, 3]\ny = ${a} [4]\n')).toEqual([3, 23])
   })
   it('the region ends with the outermost frame', () => {
     expect(counts('p = ${?q}\nq = ${?p}\nz = ${?c}\nc = 1\n')).toEqual([0, 0])

@@ -126,8 +126,6 @@ export class Limits {
   // Written-out weight per resolved value instance, saturated just above B
   // (each instance is weighed once).
   private readonly weights = new Map<Val, number>()
-  // The pieces each unresolved concatenation keeps (see `kept`).
-  private readonly keptPieces = new Map<Unresolved, Val[]>()
 
   constructor(
     private readonly documents: readonly Obj[],
@@ -173,16 +171,6 @@ export class Limits {
   /** A concatenation is about to join `pieces` (at least one). */
   joined(pieces: Val[], c: Concat): void {
     if (this.armed) this.charge(joinWeight(pieces), c)
-  }
-
-  /**
-   * allowUnresolved: a concatenation was kept unjoined as `u` because one of
-   * its resolved `pieces` is unresolved. It is not charged as a join; `u`
-   * weighs 1 plus the written-out weight of each of these pieces when a lookup
-   * returns it.
-   */
-  kept(u: Unresolved, pieces: Val[]): void {
-    this.keptPieces.set(u, pieces)
   }
 
   /** An unrestricted lookup finished with `v`. */
@@ -247,12 +235,7 @@ export class Limits {
       for (const s of v.fields.values()) for (const x of s.stack) out.push(x)
       return out
     }
-    if (v instanceof Unresolved) {
-      const kept = this.keptPieces.get(v)
-      if (kept !== undefined) return kept
-      if (v.stack !== undefined) return v.stack // a merge stack: every entry it kept
-      return v.pieces ?? []
-    }
+    if (v instanceof Unresolved) return v.stack ?? v.pieces ?? [] // a merge stack's entries, a concatenation's pieces
     return []
   }
 

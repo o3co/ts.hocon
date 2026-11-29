@@ -50,9 +50,10 @@ describe('§2.3 parse errors (as Lightbend\'s parser)', () => {
 })
 
 describe('§1.3 joins at resolve time', () => {
-  it('a list followed by an unresolved object stays unresolved under allowUnresolved', () => {
-    const cfg = deferred(`a = {x = ${D}{nope}}\nb = [1] ${D}{a}`).resolve({ allowUnresolved: true, useSystemEnvironment: false })
-    expect(cfg.isResolved()).toBe(false)
+  it('a list followed by an unresolved object is a type error under allowUnresolved too (§8.2, dr49)', () => {
+    expect(() =>
+      deferred(`a = {x = ${D}{nope}}\nb = [1] ${D}{a}`).resolve({ allowUnresolved: true, useSystemEnvironment: false }),
+    ).toThrow(/requires same-kind operands/)
   })
   it('a numeric-key object next to a list converts (S15)', () => {
     expect(load(`o = {"0" = a, "1" = b}\nl = [z]\nx = ${D}{l} ${D}{o}`)).toEqual({ o: { 0: 'a', 1: 'b' }, l: ['z'], x: ['z', 'a', 'b'] })

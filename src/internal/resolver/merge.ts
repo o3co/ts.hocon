@@ -355,14 +355,19 @@ export function isWhitespaceString(v: Val): boolean {
 }
 
 /**
- * S15.3–S15.5 numeric-key conversion of a resolved object: the values of the
- * canonical non-negative integer keys, in key order. Undefined when no key is
- * eligible (an empty object included).
+ * S15.3–S15.5 numeric-key conversion of an object resolved as far as it goes:
+ * the values of the canonical non-negative integer keys, in key order.
+ * Undefined when no key is eligible (an empty object included). Under
+ * allowUnresolved a field may still hold a kept stack (§8.2); it becomes that
+ * kept stack as an item.
  */
 function numericObjToList(o: Obj): Lst | undefined {
   const eligible: Array<[number, Val]> = []
   for (const [k, s] of o.fields) {
-    if (k.length <= 10 && CANONICAL_INT.test(k) && Number(k) <= I32_MAX) eligible.push([Number(k), s.stack[0]!])
+    if (k.length <= 10 && CANONICAL_INT.test(k) && Number(k) <= I32_MAX) {
+      const st = s.stack
+      eligible.push([Number(k), st.length === 1 ? st[0]! : new Unresolved(undefined, undefined, st)])
+    }
   }
   if (eligible.length === 0) return undefined
   eligible.sort((a, b) => a[0] - b[0])
@@ -389,9 +394,12 @@ export function join(builder: Val[], right: Val, atParse: boolean, line = 0, col
     builder.push(right) // not joinable yet: kept as its own piece
     return
   }
-  // Rule 0: an object next to a list is first converted to a list.
+  // Rule 0: an object next to a list is first converted to a list. At parse
+  // time an object that still holds a substitution is converted once it is
+  // resolved. When resolving, an object that holds an unresolved value
+  // (allowUnresolved) converts too: its type is known (§8.2, dr49).
   if (left instanceof Obj && right instanceof Lst) {
-    if (!isResolved(left)) {
+    if (atParse && !isResolved(left)) {
       builder.push(right)
       return
     }
@@ -399,7 +407,7 @@ export function join(builder: Val[], right: Val, atParse: boolean, line = 0, col
     if (converted === undefined) throw sameKindError(left, right, line, col)
     left = converted
   } else if (left instanceof Lst && right instanceof Obj) {
-    if (!isResolved(right)) {
+    if (atParse && !isResolved(right)) {
       builder.push(right)
       return
     }
@@ -447,36 +455,31 @@ function sameKindError(left: Val, right: Val, line: number, col: number): Resolv
 }
 
 /**
- * §1.3 / §1.4: join `pieces` left to right (nested concatenations are
- * flattened first). One value remains unless a piece is still unresolved.
+ * §1.3 / §1.4: join `pieces` left to right. One value remains unless a piece
+ * is still a substitution (at parse time) or unresolved. A resolved piece is
+ * never a Concat (it joins when it resolves), the parser never nests one, and
+ * the resolver flattens a kept concatenation before it gets here (§8.2).
  */
 export function consolidate(pieces: Val[], atParse: boolean, line = 0, col = 0): Val[] {
   const out: Val[] = []
   let own: Overlay | undefined // an overlay this call made (resolve time)
-  for (const p of pieces) {
-    let flat: Val[]
-    // A resolved piece is never a Concat (it joins when it resolves), and the
-    // parser never nests one; a partial concatenation substituted in is.
-    if (p instanceof Unresolved && p.pieces !== undefined) flat = p.pieces
-    else flat = [p]
-    for (const q of flat) {
-      if (out.length === 0) {
-        out.push(q)
-      } else if (own !== undefined && out[out.length - 1] === own && q instanceof Obj && !q.flag) {
-        // Rule 1 again on an overlay this call built: put the right piece on
-        // top of the same overlay instead of nesting one overlay per piece
-        // (§10.2), so a long `${a} ${b} ${c} …` does not nest the call stack.
-        own.pushTop(q)
-      } else {
-        const left = out[out.length - 1]
-        join(out, q, atParse, line, col)
-        const made = out[out.length - 1]
-        if (made !== left) {
-          // unchanged (whitespace dropped): still ours. Only an overlay join
-          // just built (not an operand) is ours.
-          const fresh = made !== q
-          own = !atParse && made instanceof Overlay && fresh ? made : undefined
-        }
+  for (const q of pieces) {
+    if (out.length === 0) {
+      out.push(q)
+    } else if (own !== undefined && out[out.length - 1] === own && q instanceof Obj && !q.flag) {
+      // Rule 1 again on an overlay this call built: put the right piece on
+      // top of the same overlay instead of nesting one overlay per piece
+      // (§10.2), so a long `${a} ${b} ${c} …` does not nest the call stack.
+      own.pushTop(q)
+    } else {
+      const left = out[out.length - 1]
+      join(out, q, atParse, line, col)
+      const made = out[out.length - 1]
+      if (made !== left) {
+        // unchanged (whitespace dropped): still ours. Only an overlay join
+        // just built (not an operand) is ours.
+        const fresh = made !== q
+        own = !atParse && made instanceof Overlay && fresh ? made : undefined
       }
     }
   }
