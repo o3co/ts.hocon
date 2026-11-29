@@ -100,6 +100,10 @@ if (!existsSync(FIXTURE_DIR)) {
       if (SKIP.has(filename)) {
         if (gap !== undefined) it(filename, () => expect.fail(`${filename}: in both SKIP and KNOWN_GAPS`))
         it.skip(`${testName} (YAML runner has no package resolver; dr17 runs in deferred-resolution.test.ts)`, () => {})
+        // Its keys are still checked: a skipped scenario does not hide one this runner does not know.
+        it(`${filename}: keys known (scenario skipped)`, () => {
+          expect(scenarioKeyProblems(scenario), 'keys this runner does not know').toEqual([])
+        })
         continue
       }
 

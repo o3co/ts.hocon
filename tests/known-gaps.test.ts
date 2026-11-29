@@ -306,6 +306,9 @@ describe('the runner on malformed scenarios and the other readers', () => {
     u.build = [null as never]
     u.expect.getter = {} as never
     expect(scenarioKeyProblems(u)).toEqual(['build[0]: unknown op undefined', 'expect.getter is not a list'])
+    const v = base()
+    v.build[1] = { ...v.build[1], useSystemEnvironmnt: false } as never
+    expect(scenarioKeyProblems(v)).toEqual(['build[1]: unknown resolve field "useSystemEnvironmnt"'])
   })
 
   it('an unknown alias, or no "result", is an error of the build', () => {
@@ -347,6 +350,17 @@ describe('the runner on malformed scenarios and the other readers', () => {
   it('Missing, NotResolved with a probe, and the float, boolean and null readers', () => {
     const c = parse('a = 1.25\nb = yes\nn = null')
     expect(getterFailures(c, { path: 'z', expectError: 'Missing' })).toEqual([])
+    expect(getterFailures(c, { path: 'z', probe: 'int', expectError: 'Missing' })).toEqual([])
+    expect(checks(getterFailures(c, { path: 'a', probe: 'double', expectError: 'Missing' }))).toEqual([
+      'a expectError=Missing probe=double via has: wrong-value',
+      'a expectError=Missing probe=double via getNumber: no-error',
+      'a expectError=Missing probe=double via zod z.number(): no-error',
+    ])
+    // A reader that raises something else on a missing path fails too.
+    const odd = { has: () => false, getNumber: () => { throw new Error('boom') }, getValue: () => undefined, get: () => undefined } as never
+    expect(checks(getterFailures(odd, { path: 'z', probe: 'int', expectError: 'Missing' }))).toEqual([
+      'z expectError=Missing probe=int via getNumber: wrong-error',
+    ])
     expect(checks(getterFailures(c, { path: 'a', expectError: 'Missing' }))).toEqual([
       'a expectError=Missing via has: wrong-value',
     ])

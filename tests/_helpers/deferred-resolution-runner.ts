@@ -28,7 +28,14 @@ const SOURCE_KEYS: ReadonlySet<string> = new Set(['parseString', 'fromMap', 'par
 
 const PARSE_OPTION_KEYS: ReadonlySet<string> = new Set(['resolveSubstitutions', 'originDescription'])
 
-const OPS: ReadonlySet<string> = new Set(['take', 'withFallback', 'resolve', 'resolveWith', 'extract'])
+/** Each build op and the fields it takes. */
+const OP_FIELDS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ['take', new Set(['op', 'source', 'as'])],
+  ['withFallback', new Set(['op', 'this', 'other', 'as'])],
+  ['resolve', new Set(['op', 'this', 'allowUnresolved', 'useSystemEnvironment', 'as'])],
+  ['resolveWith', new Set(['op', 'this', 'source', 'allowUnresolved', 'useSystemEnvironment', 'as'])],
+  ['extract', new Set(['op', 'this', 'path', 'as'])],
+])
 
 const EXPECT_KEYS: ReadonlySet<string> = new Set([
   'outcome', 'isResolved', 'json', 'getter', 'errorAt', 'errorCategory', 'errorContains',
@@ -74,8 +81,16 @@ export function scenarioKeyProblems(scenario: Scenario): string[] {
   if (!Array.isArray(build)) problems.push('build is not a list')
   else {
     build.forEach((op: unknown, i) => {
-      const name = op !== null && typeof op === 'object' ? (op as { op?: unknown }).op : undefined
-      if (!OPS.has(String(name))) problems.push(`build[${i}]: unknown op ${JSON.stringify(name)}`)
+      const fields = op !== null && typeof op === 'object' ? Object.keys(op) : []
+      const name = fields.includes('op') ? (op as { op: unknown }).op : undefined
+      const known = OP_FIELDS.get(String(name))
+      if (known === undefined) {
+        problems.push(`build[${i}]: unknown op ${JSON.stringify(name)}`)
+        return
+      }
+      for (const k of fields) {
+        if (!known.has(k)) problems.push(`build[${i}]: unknown ${String(name)} field ${JSON.stringify(k)}`)
+      }
     })
   }
   const exp = scenario.expect as unknown
@@ -239,6 +254,9 @@ function errorCheck(check: string, read: () => unknown, want: string, matches: (
 
 // Lightbend's WrongType (the fixtures spell it TypeError): the getter rejects
 // the type, neither NotResolved nor a missing path.
+const isMissing = (e: unknown): boolean =>
+  e instanceof ConfigError && !(e instanceof NotResolvedError) && /path not found/.test((e as Error).message)
+
 const isWrongType = (e: unknown): boolean =>
   e instanceof ConfigError && !(e instanceof NotResolvedError) && !/path not found/.test((e as Error).message)
 
@@ -262,6 +280,13 @@ export function getterFailures(config: Config, ga: GetterAssert): Failure[] {
     const e = ga.expectError
     if (e === 'Missing') {
       out.push(valueCheck(name('expectError=Missing', 'has'), () => config.has(p), false))
+      if (ga.probe !== undefined) {
+        // The probed readers must not find a value there either.
+        const { label, schema } = NUMBER_SCHEMA[ga.probe]
+        out.push(errorCheck(name('expectError=Missing', 'getNumber'), () => config.getNumber(p), e, isMissing))
+        out.push(errorCheck(name('expectError=Missing', label), () => getValidated(config, p, schema()), e,
+          x => x instanceof z.ZodError && !config.has(p)))
+      }
       return out.filter(f => f !== undefined)
     }
     const typeErr = e === 'TypeError' || e === 'WrongType'

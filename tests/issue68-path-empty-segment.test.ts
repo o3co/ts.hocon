@@ -158,7 +158,8 @@ describe('xx.hocon#68 fixture conformance (pe01-pe08, uf01-uf04)', () => {
   // Auto-discovered from the fetched corpus rather than hardcoded, so a new
   // pe*/uf* fixture in xx.hocon starts running here as soon as `make testdata`
   // pulls it. A fixture is an error case iff it has a `.error` sidecar, and a
-  // success case iff it has an `-expected.json`.
+  // success case iff it has an `-expected.json`; a `.conf` with neither fails
+  // (an incomplete corpus), whether or not it is a known gap.
   const FIXTURES = (
     [[peDir, peExpectedDir], [ufDir, ufExpectedDir]] as const
   ).flatMap(([dir, expectedDir]) =>
@@ -167,9 +168,9 @@ describe('xx.hocon#68 fixture conformance (pe01-pe08, uf01-uf04)', () => {
       .map(f => f.slice(0, -'.conf'.length))
       .sort()
       .flatMap(name => {
-        if (existsSync(join(expectedDir, `${name}.error`))) return [{ dir, expectedDir, name, error: true }]
-        if (existsSync(join(expectedDir, `${name}-expected.json`))) return [{ dir, expectedDir, name, error: false }]
-        return []
+        const error = existsSync(join(expectedDir, `${name}.error`))
+        const success = existsSync(join(expectedDir, `${name}-expected.json`))
+        return [{ dir, expectedDir, name, error, sidecar: error || success }]
       }),
   )
   const byName = new Map(FIXTURES.map(f => [f.name, f]))
@@ -183,7 +184,7 @@ describe('xx.hocon#68 fixture conformance (pe01-pe08, uf01-uf04)', () => {
   })
 
   it('discovered the success guards (pe07, uf04)', () => {
-    expect(FIXTURES.filter(f => !f.error).map(f => f.name)).toEqual(
+    expect(FIXTURES.filter(f => f.sidecar && !f.error).map(f => f.name)).toEqual(
       expect.arrayContaining(['pe07-quoted-empty-segment-ok', 'uf04-backtick-quoted-ok']),
     )
   })
@@ -192,7 +193,11 @@ describe('xx.hocon#68 fixture conformance (pe01-pe08, uf01-uf04)', () => {
   for (const { name, gap } of missing) it(name, () => expect.fail(missingMessage(name, gap)))
 
   for (const { name, gap } of run) {
-    const { dir, expectedDir, error } = byName.get(name)!
+    const { dir, expectedDir, error, sidecar } = byName.get(name)!
+    if (!sidecar) {
+      it(`${name}: has a sidecar`, () => expect.fail(`${name}.conf has neither a .error nor an -expected.json sidecar`))
+      continue
+    }
     const title = error ? `${name}: rejected (.error sidecar)` : `${name}: parses to expected JSON`
     it(gap === undefined ? title : `${title} (known gap: see KNOWN_GAPS)`, () => {
       const verdict = gapVerdict(gap, fixtureFailures(dir, expectedDir, name, error))
