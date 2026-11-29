@@ -7,7 +7,8 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parse } from '../../src/parse.js'
 
-const dataDir = new URL('./testdata', import.meta.url).pathname
+const dataDir = new URL('./testdata/hocon', import.meta.url).pathname
+const expectedRoot = new URL('./testdata/expected', import.meta.url).pathname
 
 // Known skip reasons for specific test files
 const equivSkip = new Set([
@@ -39,7 +40,7 @@ describe('Lightbend HOCON equiv tests', () => {
 })
 
 describe('Lightbend HOCON suite tests (expected JSON)', () => {
-  const expectedDir = join(dataDir, 'expected')
+  const expectedDir = expectedRoot
   if (!existsSync(expectedDir)) {
     it.skip('expected JSON not found — run `make testdata` first', () => {})
     return
@@ -86,7 +87,7 @@ describe('Lightbend HOCON suite tests (expected JSON)', () => {
 })
 
 describe('Lightbend HOCON suite tests (expected errors)', () => {
-  const expectedDir = join(dataDir, 'expected')
+  const expectedDir = expectedRoot
   if (!existsSync(expectedDir)) {
     it.skip('expected JSON not found — run `make testdata` first', () => {})
     return

@@ -25,7 +25,7 @@ import { fileURLToPath } from 'node:url'
 import { parse } from '../src/index.js'
 import { ParseError } from '../src/errors.js'
 
-const confDir = fileURLToPath(new URL('./lightbend/testdata/unquoted-starts', import.meta.url))
+const confDir = fileURLToPath(new URL('./lightbend/testdata/hocon/unquoted-starts', import.meta.url))
 const expectedDir = fileURLToPath(new URL('./lightbend/testdata/expected/unquoted-starts', import.meta.url))
 
 // Success fixtures: parse, resolve, and compare to xx.hocon expected JSON.

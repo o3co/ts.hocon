@@ -34,18 +34,19 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Cache expected JSON
+      - name: Cache xx.hocon test data
         uses: actions/cache@v5
         with:
           path: |
-            tests/lightbend/testdata/expected
+            tests/lightbend/testdata
+            tests/testdata/emitter-roundtrip
             .xx-hocon-version
-          # v2: caches written before `make testdata` replaced the tree (an
-          # overlay) can hold an expectation the corpus removed (xx.hocon#140).
-          key: xx-hocon-expected-v2-${{ hashFiles('.xx-hocon-version') }}
-          restore-keys: xx-hocon-expected-v2-
+          # v3: every fixture is fetched (none is tracked); `make testdata`
+          # refetches unless the cached copy is at the current xx.hocon commit.
+          key: xx-hocon-testdata-v3-${{ hashFiles('.xx-hocon-version') }}
+          restore-keys: xx-hocon-testdata-v3-
 
-      - name: Fetch expected JSON
+      - name: Fetch xx.hocon test data
         run: make testdata
 
       - name: Type check

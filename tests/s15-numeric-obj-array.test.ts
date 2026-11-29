@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 import { parse } from '../src/index.js'
 import { ConfigError } from '../src/errors.js'
 
-const confDir = fileURLToPath(new URL('./lightbend/testdata/numeric-obj-array', import.meta.url))
+const confDir = fileURLToPath(new URL('./lightbend/testdata/hocon/numeric-obj-array', import.meta.url))
 
 function loadFixture(name: string): ReturnType<typeof parse> {
   const content = readFileSync(join(confDir, name), 'utf-8')

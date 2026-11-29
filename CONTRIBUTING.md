@@ -27,9 +27,11 @@ pnpm test
 
 `make testdata` downloads the fixtures and expected values the Lightbend,
 deferred-resolution, emitter round-trip and other conformance suites read
-(into `tests/lightbend/testdata/` and `tests/testdata/`). Without it those
-suites fail or skip, so run it once after cloning and again when xx.hocon
-changes (it is a no-op when the local copy is current).
+(into `tests/lightbend/testdata/` and `tests/testdata/emitter-roundtrip/`).
+xx.hocon is the single source of these files: none of them is tracked here,
+and each suite fails when its fixture directory is missing or empty. Run it
+once after cloning and again when xx.hocon changes (it is a no-op when the
+local copy is current).
 
 ## Running Tests
 

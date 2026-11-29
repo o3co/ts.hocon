@@ -1,14 +1,14 @@
 // tests/lightbend/subst-tokenize.test.ts
 //
 // Conformance tests for substitution body tokenization.
-// Auto-discovers xx.hocon subst-tokenize fixtures from testdata/subst-tokenize/.
+// Auto-discovers xx.hocon subst-tokenize fixtures from testdata/hocon/subst-tokenize/.
 import { describe, it, expect } from 'vitest'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse } from '../../src/parse.js'
 
-const dataDir = fileURLToPath(new URL('./testdata/subst-tokenize', import.meta.url))
+const dataDir = fileURLToPath(new URL('./testdata/hocon/subst-tokenize', import.meta.url))
 const expectedDir = fileURLToPath(new URL('./testdata/expected/subst-tokenize', import.meta.url))
 
 describe('subst-tokenize conformance: success', () => {
