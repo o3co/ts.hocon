@@ -76,10 +76,17 @@ export function lazyRead<T>(read: () => T): T {
  * resolve entry points add the origin description (`withOrigin`).
  */
 export class NestingError extends ResolveError {
-  constructor(origin?: string) {
+  constructor(
+    origin?: string,
+    readonly kind: 'reads' | 'value' = 'reads',
+  ) {
     super(
-      `${origin ? `${origin}: ` : ''}resolution nested too deeply: more than ${MAX_LAZY_NESTING} nested reads ` +
-        'through merged or substituted objects (shorten the chain of substitutions)',
+      `${origin ? `${origin}: ` : ''}` +
+        (kind === 'reads'
+          ? `resolution nested too deeply: more than ${MAX_LAZY_NESTING} nested reads through merged or substituted objects ` +
+            '(shorten the chain of substitutions)'
+          : `resolved value nested too deeply: more than ${MAX_VALUE_DEPTH} levels of objects and lists ` +
+            '(shorten the chain of substitutions)'),
       '',
       0,
       0,
@@ -88,9 +95,19 @@ export class NestingError extends ResolveError {
 
   /** The same error naming `origin`, if there is one. */
   withOrigin(origin: string | undefined): ResolveError {
-    return origin ? new NestingError(origin) : this
+    return origin ? new NestingError(origin, this.kind) : this
   }
 }
+
+/**
+ * The deepest a resolved value may nest (objects and lists), counted while it
+ * is converted to public values. Substitutions can build a value far deeper
+ * than the document (a chain `c_i = { v = ${c_(i-1)} }` nests one level per
+ * line, and every field holds its own copy, so the output grows as the square
+ * of its depth). Without a count the cut-off was wherever the engine's stack
+ * ran out, which depends on the caller; now it is this number on every host.
+ */
+export const MAX_VALUE_DEPTH = 3000
 
 /** Enter one level of {@link lazyRead} (the hot reads, without a closure). Pair with {@link leaveLazy}. */
 export function enterLazy(): void {

@@ -150,9 +150,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keeps its own stack of pending lookups, and a field read or a "resolved"
   check through a chain of merged or substituted objects runs the same way,
   so a chain of aliases or overrides thousands of levels deep
-  (`t_i = ${t_(i-1)}`, `b_i = ${b_(i-1)} {}`, `c_i = { v = ${c_(i-1)} {} }`,
-  written in any order) resolves instead of failing with "input is nested
-  too deeply", and `toObject()` converts the deep value it builds. The few
+  (`t_i = ${t_(i-1)}`, `b_i = ${b_(i-1)} {}`, written in any order) resolves
+  instead of failing with "input is nested too deeply". The resolved value
+  itself may nest at most 3,000 levels of objects and lists (a chain
+  `c_i = { v = ${c_(i-1)} {} }` nests one level per line): past that the
+  resolve fails with a `ResolveError` ("resolved value nested too deeply"),
+  the same on every host, where before the cut-off was wherever the caller's
+  stack ran out. The few
   reads that still nest (listing or counting the keys of a long chain of
   restricted objects, an overlay's flag, "carries ignored fallbacks") fail
   past 1,000 nested reads with a `ResolveError` ("resolution nested too

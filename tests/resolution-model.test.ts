@@ -24,7 +24,7 @@ import { tokenize } from '../src/internal/lexer/lexer.js'
 import { parseTokens } from '../src/internal/parser/parser.js'
 import { buildTree } from '../src/internal/resolver/resolver.js'
 import { SubstitutionResolver } from '../src/internal/resolver/substitution-resolver.js'
-import { MAX_LAZY_NESTING, NestingError, Obj, Patch, Scalar, Slot } from '../src/internal/resolver/values.js'
+import { MAX_LAZY_NESTING, MAX_VALUE_DEPTH, NestingError, Obj, Patch, Scalar, Slot } from '../src/internal/resolver/values.js'
 
 const ERR = 'ERR'
 
@@ -475,6 +475,54 @@ describe('stack depth: deep chains do not overflow the engine stack', () => {
     const out = parse(emptyChain(10_000, 'z = ${q.x}\nq = ${b9999}\n'), { env: {} }).toObject() as Record<string, unknown>
     expect(out.b9999).toEqual({ x: 0 })
     expect(out.z).toBe(0)
+  })
+})
+
+// The outcome of a deep chain does not depend on how much stack the caller
+// has left: the resolver, the lazy reads and the conversion of the result run
+// on explicit stacks, and a value nested past MAX_VALUE_DEPTH is a typed
+// error, counted, not a stack overflow.
+describe('stack depth: the outcome does not depend on the caller\'s stack', () => {
+  // How deep a trivial call can go here, and a call that leaves only a tenth of it.
+  const capacity = (() => {
+    let d = 0
+    const f = (): void => {
+      d++
+      f()
+    }
+    try {
+      f()
+    } catch {
+      // the engine's stack is exhausted
+    }
+    return d
+  })()
+  const nearlyFull = <T,>(fn: () => T): T => {
+    const go = (n: number): T => (n === 0 ? fn() : go(n - 1))
+    return go(Math.floor(capacity * 0.9))
+  }
+  const outcome = (src: string): unknown => {
+    try {
+      return parse(src, { env: {} }).toObject()
+    } catch (e) {
+      return `${(e as Error).name}: ${(e as Error).message}`
+    }
+  }
+  const nestedChain = (n: number) => {
+    let src = `w = \${c${n}}\n`
+    for (let i = n; i > 0; i--) src += `c${i} = { v = \${c${i - 1}} {} }\n`
+    return `${src}c0 = {x = 1}\n`
+  }
+  it('a 1,500-level nested chain resolves the same with almost no stack left', { timeout: 120_000 }, () => {
+    const shallow = outcome(nestedChain(1500))
+    expect(typeof shallow).toBe('object')
+    expect(nearlyFull(() => outcome(nestedChain(1500)))).toEqual(shallow)
+  })
+  it(`past MAX_VALUE_DEPTH (${MAX_VALUE_DEPTH}) it is the same typed error with almost no stack left`, { timeout: 120_000 }, () => {
+    const src = nestedChain(MAX_VALUE_DEPTH + 50)
+    const shallow = outcome(src)
+    expect(shallow).toMatch(/^ResolveError: resolved value nested too deeply: more than 3000 levels/)
+    expect(nearlyFull(() => outcome(src))).toEqual(shallow)
   })
 })
 

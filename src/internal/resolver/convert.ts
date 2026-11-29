@@ -20,7 +20,7 @@
  */
 
 import type { HoconValue } from '../../value.js'
-import { Lst, Obj, type Path, Scalar, Slot, type Val, isResolved, stackIgnoresFallbacks } from './values.js'
+import { Lst, MAX_VALUE_DEPTH, NestingError, Obj, type Path, Scalar, Slot, type Val, isResolved, stackIgnoresFallbacks } from './values.js'
 
 type HoconObject = HoconValue & { kind: 'object' }
 
@@ -44,19 +44,63 @@ export class Placeholder {
  * from an unquoted one.
  */
 export function fromHocon(v: HoconValue, path: Path): Val {
-  if (v.kind === 'object') return treeFromHocon(v, path)
-  if (v.kind === 'array') return new Lst(v.items.map((i) => fromHocon(i, path)))
-  return new Scalar(v.raw, v.valueType, !UNQUOTED.has(v))
+  type Node = { readonly v: HoconValue; readonly path: Path }
+  return postOrder<Node, Val>(
+    { v, path },
+    ({ v: x, path: p }) =>
+      x.kind === 'object'
+        ? [...x.fields].map(([k, c]) => ({ v: c, path: [...p, k] }))
+        : x.kind === 'array'
+          ? x.items.map((c) => ({ v: c, path: p }))
+          : undefined,
+    ({ v: x, path: p }, kids) => {
+      if (x.kind === 'array') return new Lst(kids)
+      if (x.kind !== 'object') return new Scalar(x.raw, x.valueType, !UNQUOTED.has(x))
+      const fields = new Map<string, Slot>()
+      let i = 0
+      for (const k of x.fields.keys()) {
+        const kp = [...p, k]
+        fields.set(k, new Slot(k, [kids[i++]!], kp))
+      }
+      return new Obj(fields, IGNORES_FALLBACKS.has(x))
+    },
+  )
 }
 
 /** A resolved public object as a model tree (complete before it is frozen). */
 export function treeFromHocon(o: HoconObject, path: Path = []): Obj {
-  const fields = new Map<string, Slot>()
-  for (const [k, v] of o.fields) {
-    const p = [...path, k]
-    fields.set(k, new Slot(k, [fromHocon(v, p)], p))
+  return fromHocon(o, path) as Obj
+}
+
+/**
+ * A post-order fold of a tree without recursion: `children(x)` lists x's
+ * children (undefined for a leaf), and `build(x, results)` makes x's result
+ * from theirs, in order. A value built by substitutions can nest deeper than
+ * the engine's stack, and how deep it may go must not depend on how much
+ * stack the caller has left.
+ */
+export function postOrder<T, R>(
+  root: T,
+  children: (x: T) => readonly T[] | undefined,
+  build: (x: T, kids: R[]) => R,
+  maxDepth = Infinity,
+): R {
+  const out: R[] = []
+  const todo: Array<{ readonly x: T; readonly depth: number; kids?: readonly T[] }> = [{ x: root, depth: 1 }]
+  while (todo.length > 0) {
+    const top = todo[todo.length - 1]!
+    if (top.kids === undefined) {
+      const kids = children(top.x) ?? []
+      top.kids = kids
+      if (kids.length > 0 && top.depth >= maxDepth) throw new NestingError(undefined, 'value')
+      for (let i = kids.length - 1; i >= 0; i--) todo.push({ x: kids[i]!, depth: top.depth + 1 })
+      continue
+    }
+    todo.pop()
+    const n = top.kids.length
+    out.push(build(top.x, n === 0 ? [] : out.splice(out.length - n, n)))
   }
-  return new Obj(fields, IGNORES_FALLBACKS.has(o))
+  return out[0]!
 }
 
 /**
@@ -65,23 +109,37 @@ export function treeFromHocon(o: HoconObject, path: Path = []): Obj {
  * `HoconValue`: callers strip or detect them with
  * {@link valContainsPlaceholders}).
  */
-export function toHocon(v: Val): HoconValue {
-  if (v instanceof Scalar) {
-    const scalar: HoconValue = { kind: 'scalar', raw: v.raw, valueType: v.valueType }
-    if (v.isUnquotedString()) UNQUOTED.add(scalar)
-    return scalar
-  }
-  if (v instanceof Lst) return { kind: 'array', items: v.items.map(toHocon) }
-  if (v instanceof Obj) {
-    const fields = new Map<string, HoconValue>()
-    for (const [k, s] of v.fields) {
-      fields.set(k, s.stack.length === 1 ? toHocon(s.stack[0]!) : (new Placeholder(s.stack) as unknown as HoconValue))
-    }
-    const obj: HoconObject = { kind: 'object', fields }
-    if (v.flag) IGNORES_FALLBACKS.add(obj)
-    return obj
-  }
-  return new Placeholder(v) as unknown as HoconValue
+export function toHocon(root: Val): HoconValue {
+  return postOrder<Val, HoconValue>(
+    root,
+    (v) => {
+      if (v instanceof Lst) return v.items
+      if (!(v instanceof Obj)) return undefined
+      const kids: Val[] = []
+      for (const s of v.fields.values()) if (s.stack.length === 1) kids.push(s.stack[0]!)
+      return kids
+    },
+    (v, kids) => {
+      if (v instanceof Scalar) {
+        const scalar: HoconValue = { kind: 'scalar', raw: v.raw, valueType: v.valueType }
+        if (v.isUnquotedString()) UNQUOTED.add(scalar)
+        return scalar
+      }
+      if (v instanceof Lst) return { kind: 'array', items: kids }
+      if (v instanceof Obj) {
+        const fields = new Map<string, HoconValue>()
+        let i = 0
+        for (const [k, s] of v.fields) {
+          fields.set(k, s.stack.length === 1 ? kids[i++]! : (new Placeholder(s.stack) as unknown as HoconValue))
+        }
+        const obj: HoconObject = { kind: 'object', fields }
+        if (v.flag) IGNORES_FALLBACKS.add(obj)
+        return obj
+      }
+      return new Placeholder(v) as unknown as HoconValue
+    },
+    MAX_VALUE_DEPTH,
+  )
 }
 
 /** `next`, a copy of `old` with fields dropped, keeps whether `old` ignores fallbacks. */
@@ -111,13 +169,14 @@ export function pendingView(o: Obj): HoconObject {
 
 /** Whether a public value tree holds a {@link Placeholder} anywhere. */
 export function valContainsPlaceholders(v: unknown): boolean {
-  if (v instanceof Placeholder) return true
-  const hv = v as HoconValue
-  if (hv.kind === 'object') {
-    for (const x of hv.fields.values()) if (valContainsPlaceholders(x)) return true
-    return false
+  const todo: unknown[] = [v]
+  while (todo.length > 0) {
+    const x = todo.pop()
+    if (x instanceof Placeholder) return true
+    const hv = x as HoconValue
+    if (hv.kind === 'object') for (const c of hv.fields.values()) todo.push(c)
+    else if (hv.kind === 'array') for (const c of hv.items) todo.push(c)
   }
-  if (hv.kind === 'array') return hv.items.some(valContainsPlaceholders)
   return false
 }
 

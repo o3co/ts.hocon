@@ -397,7 +397,7 @@ describe('the deferred API around resolved trees', () => {
   it('resolveWith reads lists from a resolved source', () => {
     expect(deferred(`x = ${D}{a}`).resolveWith(fromMap({ a: [1, [2]] })).toObject()).toEqual({ x: [1, [2]] })
   })
-  it('a resolve that exhausts the stack is a ResolveError naming the origin', () => {
+  it('a resolved value nested past MAX_VALUE_DEPTH is a ResolveError naming the origin, on any stack', () => {
     const n = 20_000
     const lines = [`c0 = ${D}{?c${n}}`]
     for (let i = 1; i <= n; i++) lines.push(`c${i} = { v = ${D}{?c${i - 1}} }`)
@@ -410,7 +410,7 @@ describe('the deferred API around resolved trees', () => {
       err = e
     }
     expect(err).toBeInstanceOf(ResolveError)
-    expect((err as Error).message).toMatch(/^deep\.conf: input is nested too deeply/)
-    expect(() => parseStringWithOptions(src, { resolveSubstitutions: false }).resolve()).toThrow(/^input is nested too deeply/)
+    expect((err as Error).message).toMatch(/^deep\.conf: resolved value nested too deeply: more than 3000 levels/)
+    expect(() => parseStringWithOptions(src, { resolveSubstitutions: false }).resolve()).toThrow(/^resolved value nested too deeply/)
   }, 60_000)
 })

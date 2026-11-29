@@ -15,7 +15,7 @@
 
 import type { HoconValue } from '../../value.js'
 import type { AstNode } from '../parser/ast.js'
-import { pendingView, sameMarks, toHocon, treeFromHocon, valContainsPlaceholders } from './convert.js'
+import { Placeholder, pendingView, postOrder, sameMarks, toHocon, treeFromHocon, valContainsPlaceholders } from './convert.js'
 import { IncludeLoader } from './include-loader.js'
 import { fallback } from './merge.js'
 import { buildDocument, runAsync, runSync } from './structure-builder.js'
@@ -152,18 +152,28 @@ export function treeKeyShape(tree: Tree): HoconObject {
  * dropped whole.
  */
 export function stripPlaceholders(v: HoconObject): { stripped: HoconObject; hadPlaceholders: boolean } {
-  const fields = new Map<string, HoconValue>()
-  let had = false
-  for (const [k, val] of v.fields) {
-    if (!valContainsPlaceholders(val)) {
-      fields.set(k, val)
-    } else if (val.kind === 'object') {
-      const inner = stripPlaceholders(val)
-      fields.set(k, inner.stripped)
-      had = true
-    } else {
-      had = true
-    }
-  }
-  return { stripped: sameMarks(v, { kind: 'object', fields }), hadPlaceholders: had }
+  // Iterative (see postOrder): an object field is stripped through its own
+  // result; any other value holding a placeholder anywhere is dropped whole.
+  type Stripped = { readonly stripped: HoconObject; readonly hadPlaceholders: boolean }
+  return postOrder<HoconObject, Stripped>(
+    v,
+    (o) => [...o.fields.values()].filter((x): x is HoconObject => !(x instanceof Placeholder) && x.kind === 'object'),
+    (o, kids) => {
+      const fields = new Map<string, HoconValue>()
+      let had = false
+      let i = 0
+      for (const [k, val] of o.fields) {
+        if (!(val instanceof Placeholder) && val.kind === 'object') {
+          const inner = kids[i++]!
+          fields.set(k, inner.hadPlaceholders ? inner.stripped : val)
+          had ||= inner.hadPlaceholders
+        } else if (!valContainsPlaceholders(val)) {
+          fields.set(k, val)
+        } else {
+          had = true
+        }
+      }
+      return { stripped: sameMarks(o, { kind: 'object', fields }), hadPlaceholders: had }
+    },
+  )
 }
