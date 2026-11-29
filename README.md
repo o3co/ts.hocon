@@ -189,6 +189,8 @@ parseFileAsync(path: string, opts?: ParseOptions): Promise<Config>
 | `toObject(opts?)` | `unknown` | — (`{ nullPrototype: true }` returns objects that inherit nothing; see [Security Considerations](#security-considerations)) |
 | `renderHocon()` | `string` | unresolved |
 
+**`getValue` returns nodes that may be shared between paths.** A value the resolver reads at several places is built once, so after `a = { x = [1, 2] }` and `b = ${a}`, `getValue('a.x') === getValue('b.x')`: the same node at both paths. Whether a given node is shared is an implementation detail, so code must not depend on it either way. Treat every returned node as immutable. `ReadonlyHoconValue` is a compile-time guarantee only: casting a node to `HoconValue` and editing its `fields` or `items` changes every path that shares it, and can leave the library's own per-node caches stale. To change data, copy it first with `toObject()`, or build a new Config with `fromMap` or `withFallback`. Runtime enforcement is tracked in [#256](https://github.com/o3co/ts.hocon/issues/256).
+
 Every "Throws if" above is a `ConfigError` with `.path`, with two exceptions. An unresolved value read by `getValue` or a getter, or an unresolved `resolveWith` source, throws `NotResolvedError` (a `ConfigError` subclass). An unresolvable substitution in `resolve` / `resolveWith` throws `ResolveError`.
 
 ### Deferred resolution API (E12)

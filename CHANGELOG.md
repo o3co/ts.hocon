@@ -223,7 +223,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so the cost is the distinct values (`w_i` at the cap takes about 8 MB, not
   1.1 GB); a value both too deep and too large is reported as too large.
   So the same `ReadonlyHoconValue` object can appear at several paths
-  (`getValue('a') === getValue('b')` after `b = ${a}`): values are read-only,
+  (after `a = { x = [1, 2] }` and `b = ${a}`, `getValue('a.x') === getValue('b.x')`): values are read-only,
   and casting one to mutable and editing it edits every place. Scalars are not
   counted, so a value with many scalars at many places loads, and what copies
   it per place (`toObject`, `renderHocon`, `withFallback` of the Config) pays
