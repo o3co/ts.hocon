@@ -24,7 +24,7 @@ import type { ResolveOptions } from './types.js'
 import { NestingError, Obj, freeze, isResolved } from './values.js'
 
 export type { ResolveOptions } from './types.js'
-export { Placeholder, pendingView, sameMarks, valContainsPlaceholders } from './convert.js'
+export { Placeholder, pendingView, probe, sameMarks, valContainsPlaceholders } from './convert.js'
 
 /** An unresolved document, opaque outside this package. */
 export type Tree = Obj

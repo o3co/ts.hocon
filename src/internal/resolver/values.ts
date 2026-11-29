@@ -171,10 +171,18 @@ export class Scalar {
   }
 }
 
-/** A list. Each item is one value; items are not stacks. */
+/**
+ * A list. Each item is one value; items are not stacks. `built` is true for a
+ * list made while resolving (a resolved document list, a join, a conversion),
+ * false for one written in the document (§10.2 item 9: a document list is
+ * inert even when it holds a substitution).
+ */
 export class Lst {
   readonly id = newId()
-  constructor(readonly items: Val[]) {}
+  constructor(
+    readonly items: Val[],
+    readonly built = false,
+  ) {}
 }
 
 /**
@@ -285,6 +293,8 @@ export class Obj {
   _res: boolean | undefined
   _car: boolean | undefined
   _unres: string[] | undefined
+  /** §10.2 item 9: whether every entry of every field is inert (see {@link inert}), once known. */
+  _inert: boolean | undefined
 
   constructor(fields?: Map<string, Slot>, flag = false, frozen = true) {
     this._fields = fields ?? new Map()
@@ -719,24 +729,83 @@ export function freeze(v: Val): void {
 }
 
 /**
- * Whether a stack holds an entry instance (§10.2 item 9), for a stack that
- * only grows at its end while it is asked about: a long one is indexed once,
- * and each later question costs O(1), so a walk over N entries stays O(N).
+ * §10.2 item 9: a value that folding under itself cannot change, because it
+ * holds no substitution or concatenation that a look-back could reach through
+ * the stack holding it: a scalar; a document list (its items look back through
+ * their own fields, never through the stack that holds the list); a list built
+ * while resolving, when it is resolved (under allowUnresolved it may be a kept
+ * form, which keeps every entry, as Lightbend writes it); an object every entry
+ * of every field of which is inert. Walked without recursion; an object's
+ * answer is kept (objects asked here are built or frozen: nothing changes).
  */
-export class EntryIndex {
-  private of: Stack | undefined
-  private readonly seen = new Set<Val>()
-  private indexed = 0
-
-  has(st: Stack, x: Val): boolean {
-    if (st.length < 16) return st.includes(x)
-    if (this.of !== st) {
-      this.of = st
-      this.seen.clear()
-      this.indexed = 0
+export function inert(v: Val): boolean {
+  if (v instanceof Scalar) return true
+  if (v instanceof Lst) return !v.built || isResolved(v)
+  if (!(v instanceof Obj)) return false
+  if (v._inert !== undefined) return v._inert
+  const todo: Obj[] = [v]
+  while (todo.length > 0) {
+    const o = todo[todo.length - 1]!
+    if (o._inert !== undefined) {
+      todo.pop()
+      continue
     }
-    for (; this.indexed < st.length; this.indexed++) this.seen.add(st[this.indexed]!)
-    return this.seen.has(x)
+    let ok = true
+    let waiting = false
+    for (const k of o.fieldKeys()) {
+      for (const e of o.getField(k)!.stack) {
+        if (e instanceof Obj) {
+          if (e._inert === undefined) {
+            todo.push(e)
+            waiting = true
+          } else if (!e._inert) ok = false
+        } else if (!(e instanceof Scalar || (e instanceof Lst && (!e.built || isResolved(e))))) {
+          ok = false
+        }
+        if (!ok) break
+      }
+      if (!ok) break
+    }
+    if (!ok) {
+      o._inert = false
+      todo.pop()
+    } else if (!waiting) {
+      o._inert = true
+      todo.pop()
+    }
+  }
+  return v._inert!
+}
+
+/**
+ * The entries folded so far in one walk or one overlay field fold (§10.2
+ * item 9), by identity, and whether a value kept unresolved was among them.
+ * An entry may be skipped only while nothing kept was met, when it is inert
+ * and is the same instance as one already folded (the same written occurrence
+ * under the same memo key: the memo hands out one instance). Membership is a
+ * map lookup, so each step stays O(1).
+ */
+export class Folded {
+  private readonly seen = new Set<Val>()
+  private kept = false
+
+  /** `entries` without those folding under themselves adds nothing to. */
+  fresh(entries: Stack): Stack {
+    if (this.kept || entries.some((x) => x instanceof Unresolved)) return entries
+    return entries.filter((x) => !(this.seen.has(x) && inert(x)))
+  }
+
+  /** Whether all of `entries` add nothing (the overlay's whole-layer skip). */
+  allFolded(entries: Stack): boolean {
+    return !this.kept && entries.every((x) => this.seen.has(x) && inert(x))
+  }
+
+  /** Record `entries` as folded. */
+  add(entries: Stack): void {
+    for (const x of entries) {
+      this.seen.add(x)
+      if (x instanceof Unresolved) this.kept = true
+    }
   }
 }
 

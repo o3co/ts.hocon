@@ -16,7 +16,7 @@ import { buildTree } from '../src/internal/resolver/resolver.js'
 import { Substituted } from '../src/internal/resolver/substituted.js'
 import { run } from '../src/internal/resolver/task.js'
 import { SubstitutionResolver } from '../src/internal/resolver/substitution-resolver.js'
-import { Obj, Patch, Scalar, Slot, Subst, UnresolvedKeys, type Val } from '../src/internal/resolver/values.js'
+import { Lst, Obj, Patch, Scalar, Slot, Subst, UnresolvedKeys, type Val, inert } from '../src/internal/resolver/values.js'
 
 const D = '$'
 const load = (src: string): unknown => parse(src, { env: {} }).toObject()
@@ -221,6 +221,19 @@ describe('§10.2 lazy objects', () => {
     expect(run(plain.fieldTask('a'))).toBe(plain.getField('a'))
     expect(run(plain.resolvedTask())).toBe(true)
     expect(plain.lazy).toBe(false)
+  })
+  it('inert values (§10.2 item 9): scalars, document lists, resolved built lists, objects of inert entries', () => {
+    const subst = new Subst(['r'], false)
+    expect(inert(scalar('1'))).toBe(true)
+    expect(inert(new Lst([subst]))).toBe(true) // a document list, even holding a substitution
+    expect(inert(new Lst([subst], true))).toBe(false) // built while resolving and not resolved
+    expect(inert(new Lst([scalar('1')], true))).toBe(true)
+    expect(inert(subst)).toBe(false)
+    const deep = obj({ a: [obj({ b: [new Lst([subst])] })] })
+    expect(inert(deep)).toBe(true)
+    expect(inert(deep)).toBe(true) // remembered
+    expect(inert(obj({ a: [obj({ b: [subst] })], c: [scalar('2')] }))).toBe(false)
+    expect(inert(obj({ a: [obj({ b: [scalar('1')] }), obj({ c: [subst] })] }))).toBe(false)
   })
   it('unresolved keys are found once and replayed; a failed source keeps failing', () => {
     let pulls = 0

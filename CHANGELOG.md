@@ -108,6 +108,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is looked up again from the root, judged on the stacks as the restriction
   leaves them, so what was resolved first never decides it.
 
+  On a Config resolved with `allowUnresolved`, a typed getter checks the
+  type first (E12 decision 12, as Lightbend's string getter): an object, a
+  list, or a kept stack whose top entry is an object is a `ConfigError`
+  (wrong type), not a `NotResolvedError`, and a path is read through the top
+  object of a kept stack where the key's stack there ignores fallbacks
+  (`b = ${m}`, `b = {x = 1}`: `getString('b')` is a type error, `b.x` is
+  `1`, `b.y` is `NotResolvedError`). Any other value kept unresolved is
+  `NotResolvedError`, and an unresolved sibling does not matter.
+
+  A document list that a restricted lookup returns raw and that one merge
+  meets twice is merged once (resolution-model §11 J10 [o3co]): `a = ${c.y}`,
+  `c.y {x : [${m}]}`, `c : ${?c}`, `a.x = {y = 1}` keeps one copy of the
+  list under `{y = 1}`, where Lightbend keeps two.
+
 - **BREAKING: limits after a cycle break, `ResolutionLimitError`**
   (xx.hocon resolution-model §10.3, E24; with the window above). A cycle
   break, an optional substitution catching a re-entry other than meeting only

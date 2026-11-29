@@ -134,7 +134,9 @@ function runGetterAssert(config: Config, ga: GetterAssert): void {
       expect(() => config.getString(ga.path)).toThrow(NotResolvedError)
     } else if (ga.expectError === 'Missing') {
       expect(config.has(ga.path)).toBe(false)
-    } else if (ga.expectError === 'WrongType') {
+    } else if (ga.expectError === 'TypeError' || ga.expectError === 'WrongType') {
+      // Lightbend's WrongType (the fixtures spell it TypeError): the string
+      // getter rejects the type, neither NotResolved nor a missing path.
       let err: unknown
       try {
         config.getString(ga.path)
@@ -143,6 +145,7 @@ function runGetterAssert(config: Config, ga: GetterAssert): void {
       }
       expect(err).toBeInstanceOf(ConfigError)
       expect(err).not.toBeInstanceOf(NotResolvedError)
+      expect((err as Error).message).not.toMatch(/path not found/)
     } else {
       expect.fail(`unknown expectError ${String(ga.expectError)}`)
     }

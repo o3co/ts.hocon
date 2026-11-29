@@ -19,7 +19,7 @@ import { Substituted } from './substituted.js'
 import { type Task, run } from './task.js'
 import {
   Concat,
-  EntryIndex,
+  Folded,
   Lst,
   Obj,
   type Path,
@@ -263,15 +263,15 @@ export class Overlay extends Obj {
     let first: Slot | undefined
     let st: Stack = []
     let owned = false
-    let index: EntryIndex | undefined // item 9: which entries `st` holds
+    const folded = new Folded() // §10.2 item 9
     for (const layer of this.layers) {
       const f: Slot | undefined = layer.lazy ? yield layer.fieldTask(k) : layer.getField(k)
       if (f === undefined) continue
       if (first === undefined) {
         first = f
         st = f.stack
-      } else if (foldsNothing(f.stack, st, (index ??= new EntryIndex()))) {
-        continue // §10.2 item 9: the same entries folded under themselves add nothing
+      } else if (folded.allFolded(f.stack)) {
+        continue // §10.2 item 9: an inert value folded under itself adds nothing
       } else {
         if (!owned) {
           st = [...st]
@@ -279,6 +279,7 @@ export class Overlay extends Obj {
         }
         st = foldInto(st, f.stack)
       }
+      folded.add(f.stack)
       if (stackIgnoresFallbacks(st)) break
     }
     const r = first === undefined ? undefined : !owned ? first : new Slot(k, st, first.path, true)
@@ -450,15 +451,6 @@ export class Overlay extends Obj {
 }
 
 /**
- * §10.2 item 9: folding `nxt` under `st` changes nothing when every entry of
- * `nxt` is already in `st` (the same instance), e.g. two §5.5 wrappers of the
- * same object. An entry kept unresolved (§8.2) is never skipped.
- */
-function foldsNothing(nxt: Stack, st: Stack, index: EntryIndex): boolean {
-  return nxt.every((x) => !(x instanceof Unresolved) && index.has(st, x))
-}
-
-/**
  * §2.2 include: each key of the included root, in its order, goes on top of
  * the including object's stack for that key; new keys are appended.
  */
@@ -495,7 +487,7 @@ export function isWhitespaceString(v: Val): boolean {
  * allowUnresolved a field may still hold a kept stack (§8.2); it becomes that
  * kept stack as an item.
  */
-function numericObjToList(o: Obj): Lst | undefined {
+function numericObjToList(o: Obj, built: boolean): Lst | undefined {
   const eligible: Array<[number, Val]> = []
   for (const [k, s] of o.fields) {
     if (k.length <= 10 && CANONICAL_INT.test(k) && Number(k) <= I32_MAX) {
@@ -505,7 +497,7 @@ function numericObjToList(o: Obj): Lst | undefined {
   }
   if (eligible.length === 0) return undefined
   eligible.sort((a, b) => a[0] - b[0])
-  return new Lst(eligible.map(([, v]) => v))
+  return new Lst(eligible.map(([, v]) => v), built)
 }
 
 function kind(v: Val): string {
@@ -537,7 +529,7 @@ export function join(builder: Val[], right: Val, atParse: boolean, line = 0, col
       builder.push(right)
       return
     }
-    const converted = numericObjToList(left)
+    const converted = numericObjToList(left, !atParse)
     if (converted === undefined) throw sameKindError(left, right, line, col)
     left = converted
   } else if (left instanceof Lst && right instanceof Obj) {
@@ -545,7 +537,7 @@ export function join(builder: Val[], right: Val, atParse: boolean, line = 0, col
       builder.push(right)
       return
     }
-    const converted = numericObjToList(right)
+    const converted = numericObjToList(right, !atParse)
     if (converted === undefined) throw sameKindError(left, right, line, col)
     right = converted
   }
@@ -556,7 +548,7 @@ export function join(builder: Val[], right: Val, atParse: boolean, line = 0, col
   }
   if (left instanceof Lst && right instanceof Lst) {
     // Rule 2.
-    builder[builder.length - 1] = new Lst([...left.items, ...right.items])
+    builder[builder.length - 1] = new Lst([...left.items, ...right.items], !atParse)
     return
   }
   // Rule 3: only unquoted whitespace after a list or an object is dropped, at

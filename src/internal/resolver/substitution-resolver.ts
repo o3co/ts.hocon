@@ -24,7 +24,7 @@ import type { ResolveOptions } from './types.js'
 import { pathToKey } from './utils.js'
 import {
   Concat,
-  EntryIndex,
+  Folded,
   Lst,
   MISSING,
   Missing,
@@ -157,7 +157,7 @@ export class SubstitutionResolver {
     let merged: Stack | undefined
     let owned = false // merged is a list of this walk's own
     let own: Overlay | undefined // the walk's own merge overlay (§10.2)
-    let index: EntryIndex | undefined // item 9: which entries `merged` holds
+    const folded = new Folded() // §10.2 item 9
     for (let i = 0; i < st.length; i++) {
       const e = st[i]!
       if (merged !== undefined && stackIgnoresFallbacks(merged)) break // W1 cut
@@ -178,17 +178,17 @@ export class SubstitutionResolver {
       if (r instanceof Missing) continue // W5: a missing entry contributes nothing
       let rs = entries(r)
       if (merged !== undefined) {
-        // §10.2 item 9: an entry that is already in `merged` (the same
-        // instance, e.g. two substitutions resolving to one memoized result)
-        // adds nothing: folding a value under itself changes nothing.
-        // Without this, a walk over twice-written aliases kept both copies at
-        // every level (2^n entries). An entry kept unresolved (§8.2) is never
-        // skipped: the kept form keeps every entry, as Lightbend writes it.
-        const m = merged
-        const idx = (index ??= new EntryIndex())
-        rs = rs.filter((x) => x instanceof Unresolved || !idx.has(m, x))
+        // §10.2 item 9: an inert entry already folded in this walk (the same
+        // instance) adds nothing. Without this, a restricted walk over
+        // twice-written aliases of a list kept both copies at every level
+        // (2^n). A value that is not inert is folded again: its copy can be
+        // reached by a look-back (rv159, rv160). Once a value kept unresolved
+        // (§8.2) is met, nothing is skipped: the kept form keeps every entry,
+        // as Lightbend writes it.
+        rs = folded.fresh(rs)
         if (rs.length === 0) continue
       }
+      folded.add(rs)
       if (merged === undefined) {
         merged = rs
         owned = false
@@ -248,7 +248,7 @@ export class SubstitutionResolver {
         const r: Result = item instanceof Scalar ? item : yield this.resolveValue(item, view, undefined)
         if (!(r instanceof Missing)) items.push(r) // §7.3: a missing item is dropped
       }
-      return new Lst(items)
+      return new Lst(items, true)
     }
     if (v instanceof Obj) return yield this.resolveObj(v, view, restrict)
     if (v instanceof Subst) return yield this.resolveSubst(v, view, restrict)
@@ -293,10 +293,15 @@ export class SubstitutionResolver {
     // §10.2 item 10: this slot already holds the value restricted to `rest`,
     // and find (§3.3) descends into it and asks exactly that next, so record
     // it (in the memo valueOf reads, J7's own during a second descent).
-    // Otherwise each step of a deep path re-walks every level below it.
-    const key = `${slot.id}|${stackId(slot.stack)}|${view.below(slot.path)}|${rest.key}`
-    if (this.raw > 0) this.memo.putRawStack(key, r)
-    else this.memo.putStack(key, r)
+    // Otherwise each step of a deep path re-walks every level below it. Only
+    // a single-entry result is recorded: a multi-entry one is the slot's
+    // stack, and a merged leaf is mapped by its entries (§3.5), so handing the
+    // same instances to a second walk would change which views apply (rv161).
+    if (!(r instanceof Partial)) {
+      const key = `${slot.id}|${stackId(slot.stack)}|${view.below(slot.path)}|${rest.key}`
+      if (this.raw > 0) this.memo.putRawStack(key, r)
+      else this.memo.putStack(key, r)
+    }
     return new Patch(o, k, slot)
   }
 
@@ -573,7 +578,7 @@ export class SubstitutionResolver {
           if (v === undefined) break
           items.push(new Scalar(v, 'string', true))
         }
-        return new Lst(items)
+        return new Lst(items, true)
       }
       return undefined
     }

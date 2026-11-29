@@ -20,7 +20,7 @@
  */
 
 import type { HoconValue } from '../../value.js'
-import { Lst, Obj, type Path, Scalar, Slot, type Val, isResolved } from './values.js'
+import { Lst, Obj, type Path, Scalar, Slot, type Val, isResolved, stackIgnoresFallbacks } from './values.js'
 
 type HoconObject = HoconValue & { kind: 'object' }
 
@@ -32,7 +32,7 @@ const IGNORES_FALLBACKS = new WeakSet<object>()
 
 /**
  * An unresolved value inside a public value tree. `value` is the model value
- * (or stack) it stands for, for debugging only.
+ * (or stack) it stands for; the getter probe ({@link probe}) reads it.
  */
 export class Placeholder {
   constructor(readonly value: unknown) {}
@@ -119,4 +119,79 @@ export function valContainsPlaceholders(v: unknown): boolean {
   }
   if (hv.kind === 'array') return hv.items.some(valContainsPlaceholders)
   return false
+}
+
+/** What a getter probe sees at a path (see {@link probe}). */
+export type Probe =
+  | { readonly value: HoconValue & { kind: 'scalar' } }
+  | { readonly missing: true }
+  | { readonly error: 'TypeError' | 'NotResolved' }
+
+/** An entry of a field as the probe sees it: a public value, or a model value a placeholder holds. */
+type Entry = HoconValue | Val
+
+/** The entries of `key` in `e` (an object), or undefined when it has no such key. */
+function fieldEntries(e: Entry, key: string): readonly Entry[] | undefined {
+  if (e instanceof Obj) return e.getField(key)?.stack
+  const v = (e as HoconValue).kind === 'object' ? (e as HoconObject).fields.get(key) : undefined
+  if (v === undefined) return undefined
+  if (v instanceof Placeholder) return Array.isArray(v.value) ? (v.value as Val[]) : [v.value as Val]
+  return [v]
+}
+
+function isObject(e: Entry | undefined): boolean {
+  return e instanceof Obj || (e !== undefined && !(e instanceof Lst) && (e as HoconValue).kind === 'object')
+}
+
+function isList(e: Entry): boolean {
+  return e instanceof Lst || (!(e instanceof Obj) && (e as HoconValue).kind === 'array')
+}
+
+function isScalar(e: Entry): boolean {
+  return e instanceof Scalar || (!(e instanceof Obj) && !(e instanceof Lst) && (e as HoconValue).kind === 'scalar')
+}
+
+/**
+ * What a typed getter sees at `segs` in a result resolved under
+ * allowUnresolved (`root` holds a {@link Placeholder} for each value kept
+ * unresolved): docs/fixture-conventions.md "Getter assertions", E12 decision
+ * 12, as Lightbend's string getter reads it.
+ *
+ * - The value there: an object, a list, or a kept stack whose top entry is an
+ *   object is a type error, resolved or not; any other value kept unresolved
+ *   is NotResolved; a scalar is its value.
+ * - On the way: a path passes through an object, and through the top object
+ *   of a kept stack only where the key's stack there ignores fallbacks
+ *   (Lightbend's peek, resolution-model §11 J7), NotResolved otherwise; a path
+ *   below a scalar or a list is a type error. An unresolved sibling does not
+ *   matter.
+ */
+export function probe(root: HoconObject, segs: readonly string[]): Probe {
+  let cont: readonly Entry[] = [root] // the entries the next key is looked up in
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i]!
+    let st: readonly Entry[] | undefined
+    if (cont.length > 1) {
+      // a kept stack with an object on top: only a key whose stack ignores fallbacks shows through
+      st = fieldEntries(cont[0]!, seg)
+      if (st === undefined || !stackIgnoresFallbacks(st as Val[])) return { error: 'NotResolved' }
+    } else {
+      st = isObject(cont[0]) ? fieldEntries(cont[0]!, seg) : undefined
+      if (st === undefined) return { missing: true }
+    }
+    const top = st[0]!
+    if (i === segs.length - 1) {
+      if (st.length > 1) return { error: isObject(top) ? 'TypeError' : 'NotResolved' }
+      if (isObject(top) || isList(top)) return { error: 'TypeError' }
+      if (isScalar(top)) return { value: (top instanceof Scalar ? toHocon(top) : top) as HoconValue & { kind: 'scalar' } }
+      return { error: 'NotResolved' }
+    }
+    if (isObject(top)) {
+      cont = st.length > 1 ? st : [top]
+      continue
+    }
+    if (st.length > 1 || !(isScalar(top) || isList(top))) return { error: 'NotResolved' }
+    return { error: 'TypeError' } // below a scalar or a list
+  }
+  return { error: 'TypeError' } // the root itself: an object
 }

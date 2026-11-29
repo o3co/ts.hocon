@@ -46,7 +46,7 @@ export interface GetterAssert {
   expectBoolean?: boolean
   expectNull?: boolean
   expectArray?: unknown[]
-  expectError?: 'NotResolved' | 'Missing' | 'WrongType'
+  expectError?: 'NotResolved' | 'Missing' | 'TypeError' | 'WrongType'
 }
 
 // ── Expect block ──────────────────────────────────────────────────────────────

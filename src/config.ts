@@ -10,6 +10,7 @@ import {
   Placeholder,
   partialRoot,
   pendingView,
+  probe,
   resolveTree,
   resolveWithTree,
   sameMarks,
@@ -42,6 +43,13 @@ export class Config {
   private _pendingView: (HoconValue & { kind: 'object' }) | undefined
   /** @internal ResolveOptions stored for the resolve() call. */
   private readonly _resolveOpts: InternalResolveOptions | undefined
+  /**
+   * @internal The result of a resolve under allowUnresolved: its typed
+   * getters read the pending view as E12 decision 12 says (an object or a
+   * kept stack with an object on top is a type error; a path passes through a
+   * kept stack's top object only where the key's stack ignores fallbacks).
+   */
+  private readonly _kept: boolean
 
   constructor(
     private readonly root: HoconValue & { kind: 'object' },
@@ -52,6 +60,7 @@ export class Config {
       resObjRoot?: Tree
       pending?: HoconValue & { kind: 'object' }
       resolveOpts?: InternalResolveOptions
+      kept?: boolean
     }
   ) {
     this._resolved = opts?.resolved ?? true
@@ -60,6 +69,7 @@ export class Config {
     this._resObjRoot = opts?.resObjRoot
     this._pendingView = opts?.pending
     this._resolveOpts = opts?.resolveOpts
+    this._kept = opts?.kept ?? false
   }
 
   /** Returns true when the Config's value tree contains no unresolved
@@ -419,6 +429,7 @@ export class Config {
         resObjRoot: hadPlaceholders ? tree : undefined,
         pending: hadPlaceholders ? resolved : undefined,
         resolveOpts: hadPlaceholders ? resolveOpts : undefined,
+        kept: hadPlaceholders,
       })
     }
 
@@ -487,6 +498,7 @@ export class Config {
         resObjRoot: hadPlaceholders ? receiverTree : undefined,
         pending: hadPlaceholders ? filtered : undefined,
         resolveOpts: hadPlaceholders ? resolveOpts : undefined,
+        kept: hadPlaceholders,
       })
     }
 
@@ -649,6 +661,14 @@ export class Config {
   }
 
   private requireScalar(path: string): { raw: string; valueType: ScalarValueType } {
+    if (this._kept && this._pending !== undefined) {
+      // E12 decision 12 on a result kept partly unresolved: the type first.
+      const r = probe(this._pending, splitConfigPath(path))
+      if ('value' in r) return r.value
+      if ('missing' in r) throw new ConfigError(`path not found: ${path}`, path)
+      if (r.error === 'NotResolved') throw new NotResolvedError(path)
+      throw new ConfigError(`expected scalar at ${path}: an object, a list, or below a scalar or a list`, path)
+    }
     const v = this.lookupNode(path)
     if (v === undefined) {
       // Distinguish placeholder paths (NotResolvedError) from truly-missing

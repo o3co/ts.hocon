@@ -15,7 +15,7 @@
  * - **Deferred API and allowUnresolved** on top of the stacks (§8).
  */
 import { describe, expect, it } from 'vitest'
-import { NotResolvedError, ResolveError } from '../src/errors.js'
+import { ConfigError, NotResolvedError, ResolveError } from '../src/errors.js'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -169,6 +169,31 @@ describe('allowUnresolved (§8.2)', () => {
   ] as const) {
     it(`an unresolved object next to a list is a type error: ${name}`, () => {
       expect(() => deferred(src).resolve(PARTIAL)).toThrow(/cannot concatenate/)
+    })
+  }
+
+  // E12 decision 12 / fixture-conventions "Getter assertions" (xx.hocon
+  // b627690): the string getter checks the type first; a path passes through
+  // a kept stack's top object only where the key's stack ignores fallbacks.
+  const probeOf = (cfg: ReturnType<typeof deferred>, path: string): unknown => {
+    try {
+      return cfg.getString(path)
+    } catch (e) {
+      if (e instanceof NotResolvedError) return 'NotResolved'
+      if (e instanceof ConfigError) return /path not found/.test(e.message) ? 'missing' : 'TypeError'
+      throw e
+    }
+  }
+  for (const [src, want] of [
+    ['b = ${m}\nb = {x = 1}', { b: 'TypeError', 'b.x': '1', 'b.y': 'NotResolved' }],
+    ['b = ${m}\nb = {x = {k = 1}}', { b: 'TypeError', 'b.x': 'NotResolved', 'b.x.k': 'NotResolved' }],
+    ['a.x.y = 1\na.z = ${m}', { 'a.x.y': '1', 'a.x': 'TypeError', 'a.z': 'NotResolved', 'a.w': 'missing' }],
+    ['a = 1\nl = [1]\nu = ${m}', { 'a.b': 'TypeError', 'l.b': 'TypeError', l: 'TypeError', 'u.b': 'NotResolved' }],
+    ['c = ${m} [1]\nd = [${m}]', { c: 'NotResolved', d: 'TypeError' }],
+  ] as const) {
+    it(`getters on a partly resolved result: ${src.replace(/\n/g, ' / ')}`, () => {
+      const cfg = deferred(src).resolve(PARTIAL)
+      for (const [p, w] of Object.entries(want)) expect([p, probeOf(cfg, p)]).toEqual([p, w])
     })
   }
 
@@ -593,12 +618,13 @@ describe('§10.3 arming and region (counts)', () => {
     // ${?q} would weigh 1 + 6 + 2 each.
     expect(auCounts('p = ${?q}\nq = ${?p}${y}\na = ${missing} [1, 2, 3]\ny = ${a} [4]\n')).toEqual([3, 23])
   })
-  // §10.2 item 9: no value is folded under itself, but under allowUnresolved
-  // an entry kept unresolved is never skipped: `a` keeps `${m}, ${m}` as
-  // Lightbend writes it. Counts are the reference model's.
+  // §10.2 item 9: only an inert value is skipped when folded under itself, and
+  // nothing once a value kept unresolved is met: `a` keeps `${m}, ${m}` as
+  // Lightbend writes it, and a built list holding `${m}` is not inert, so both
+  // copies stay. Counts are the reference model's (xx.hocon b627690).
   for (const [b, want] of [
     ['${m}', [4, 10]],
-    ['[${m}]', [4, 11]],
+    ['[${m}]', [4, 16]],
     ['{x = ${m}}', [4, 12]],
   ] as const) {
     it(`an alias written twice of b = ${b}: the kept form keeps every unresolved entry (item 9)`, () => {
