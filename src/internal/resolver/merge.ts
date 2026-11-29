@@ -207,6 +207,8 @@ export class Overlay extends Obj {
     this._res = undefined
     this._car = undefined
     this._carrying = undefined
+    this._keys = undefined
+    this._prefix = undefined
   }
 
   /** Add a bottom layer. Only while the walk that made this overlay still owns it (§3.2 W5: one overlay per walk). */
@@ -249,42 +251,71 @@ export class Overlay extends Obj {
     return r
   }
 
-  /** Bottom layer first, so existing keys keep their position (F5). */
-  override fieldKeys(): string[] {
-    if (this._fields !== undefined) return [...this._fields.keys()]
+  // §10.2 item 6: the key list, computed once; or, for a nested overlay that
+  // an outer walk entered first, its keys as a prefix of the outer list.
+  private _keys: readonly string[] | undefined
+  private _prefix: { readonly list: readonly string[]; readonly length: number } | undefined
+
+  /**
+   * Bottom layer first, so existing keys keep their position (F5). One walk
+   * through the layers, iterative so a long chain of overlays does not nest
+   * the call stack (§10.2 item 6):
+   * - a §5.5 substituted layer has its base's keys in its base's order, so
+   *   the walk goes on into the base (no wrapper field map is built);
+   * - a patch gives its base's keys, minus a removed key;
+   * - a layer met twice is walked once;
+   * - a nested overlay whose keys are known is not walked again, and one the
+   *   walk entered first, before any key was listed, records its keys as a
+   *   prefix of this list instead of a copy.
+   * Without this a chain of overrides (`b_i = ${b_(i-1)} {x = i}`) re-walks
+   * every level below it: O(N²) for a linear-size output.
+   */
+  override fieldKeys(): readonly string[] {
+    if (this._keys !== undefined) return this._keys
+    if (this._prefix !== undefined) {
+      this._keys = this._prefix.list.slice(0, this._prefix.length)
+      return this._keys
+    }
     const out: string[] = []
     const seen = new Set<string>()
     const done = new Set<Obj>()
-    // Iterative post-order over nested overlays (bottom layer first), so a
-    // long chain of overlays does not nest the call stack.
-    const todo: Obj[] = [this]
-    while (todo.length > 0) {
-      const o = todo.pop()!
-      if (done.has(o)) continue
-      done.add(o)
-      // A §5.5 substituted object has its base's keys in its base's order, so
-      // it is walked through, not materialized: a chain of overlays under
-      // substituted wrappers (selfcat, `a = ${a} {k = i}` N times) would
-      // otherwise build every wrapper's field map, O(N³) instead of O(N²).
-      if (o instanceof Substituted) {
-        todo.push(o.base)
-        continue
-      }
-      // An overlay whose fields are built already gives the same keys, in the
-      // same order, as walking its layers again (only the cost differs).
-      if (o instanceof Overlay && o._fields === undefined) {
-        // Visit layers bottom first: push top first so the bottom pops first.
-        for (const layer of o.layers) todo.push(layer)
-      } else {
-        for (const k of o.fields.keys()) {
-          if (!seen.has(k)) {
-            seen.add(k)
-            out.push(k)
-          }
+    const add = (ks: Iterable<string>): void => {
+      for (const k of ks) {
+        if (!seen.has(k)) {
+          seen.add(k)
+          out.push(k)
         }
       }
     }
+    // A pending entry is a layer to walk, or a nested overlay whose layers
+    // have all been walked (its keys are then a prefix of `out`).
+    const todo: Array<Obj | { readonly entered: Overlay }> = [this]
+    while (todo.length > 0) {
+      const x = todo.pop()!
+      if (!(x instanceof Obj)) {
+        x.entered._prefix = { list: out, length: out.length }
+        continue
+      }
+      let o: Obj = x
+      while (o instanceof Substituted) o = o.base
+      if (done.has(o)) continue
+      done.add(o)
+      if (!(o instanceof Overlay)) {
+        add(o.constructor === Obj ? o.fields.keys() : o.fieldKeys())
+      } else if (o !== this && (o._keys !== undefined || o._prefix !== undefined)) {
+        add(o.fieldKeys())
+      } else {
+        if (o !== this && out.length === 0) todo.push({ entered: o })
+        // Visit layers bottom first: push top first so the bottom pops first.
+        for (const layer of o.layers) todo.push(layer)
+      }
+    }
+    this._keys = out
     return out
+  }
+
+  override nkeys(): number {
+    return this.fieldKeys().length
   }
 
   override get fields(): Map<string, Slot> {
@@ -326,21 +357,41 @@ export class Overlay extends Obj {
   }
 
   override carries(): boolean {
-    // Exact: the fold itself can flag a child (F6), so look at the merged
-    // fields rather than at the layers.
-    if (this._car === undefined) {
-      let c = this.flag
-      if (!c) {
-        for (const s of this.fields.values()) {
-          if (carriesStack(s.stack)) {
-            c = true
-            break
-          }
+    if (this._car === undefined) this._car = this.flag || this.carryingKeys().length > 0
+    return this._car
+  }
+
+  /**
+   * §10.2 item 7: the carrying keys without a field map. A key that only the
+   * widest layer holds keeps that layer's slot, so it carries exactly when it
+   * carries there; every other key is merged and looked at, since the fold
+   * itself can flag a child (F6). The widest layer is chosen by key count (a
+   * patch or a §5.5 wrapper counts its base's keys without listing them).
+   * Computed once.
+   */
+  override carryingKeys(): readonly string[] {
+    if (this._carrying === undefined) {
+      let widest = this.layers[0]!
+      let most = widest.nkeys()
+      for (let i = 1; i < this.layers.length; i++) {
+        const n = this.layers[i]!.nkeys()
+        if (n > most) {
+          widest = this.layers[i]!
+          most = n
         }
       }
-      this._car = c
+      const seen = new Set<string>()
+      const out: string[] = []
+      for (const layer of this.layers) {
+        for (const k of layer === widest ? layer.carryingKeys() : layer.fieldKeys()) {
+          if (seen.has(k)) continue
+          seen.add(k)
+          if (carriesStack(this.getField(k)!.stack)) out.push(k)
+        }
+      }
+      this._carrying = out
     }
-    return this._car
+    return this._carrying
   }
 }
 

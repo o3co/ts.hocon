@@ -195,8 +195,14 @@ export class Obj {
     return this.fields.get(k)
   }
 
-  fieldKeys(): string[] {
+  /** The keys, in order. The list belongs to the object: callers do not change it. */
+  fieldKeys(): readonly string[] {
     return [...this.fields.keys()]
+  }
+
+  /** The number of keys, without listing them where that costs (§10.2 item 7: the widest layer). */
+  nkeys(): number {
+    return this.fields.size
   }
 
   /** §1.2: every field holds one resolved entry. */
@@ -278,16 +284,35 @@ export class Patch extends Obj {
     return this._res
   }
 
-  // §10.2: like the unresolved keys, only the replaced key can differ from
-  // the base, so "carries" is answered without building the field map (a
-  // restricted lookup through a §5.5 substituted object asks it per reader).
-  override carries(): boolean {
-    if (this._car === undefined) {
-      this._car =
-        this.flag ||
-        this.base.carryingKeys().some((k) => k !== this.key) ||
-        (this.field !== undefined && carriesStack(this.field.stack))
+  // §10.2 items 6 and 7: like the unresolved keys, only the replaced key can
+  // differ from the base, so the keys, their number and the carrying keys are
+  // answered without building the field map (a restricted lookup through a
+  // §5.5 substituted object asks "carries" per reader).
+  private _keys: string[] | undefined
+
+  override fieldKeys(): readonly string[] {
+    if (this._keys === undefined) {
+      const removed = this.field === undefined
+      this._keys = this.base.fieldKeys().filter((k) => k !== this.key || !removed)
     }
+    return this._keys
+  }
+
+  override nkeys(): number {
+    return this.base.nkeys() - (this.field === undefined && this.base.getField(this.key) !== undefined ? 1 : 0)
+  }
+
+  override carryingKeys(): readonly string[] {
+    if (this._carrying === undefined) {
+      const out = this.base.carryingKeys().filter((k) => k !== this.key)
+      if (this.field !== undefined && carriesStack(this.field.stack)) out.push(this.key)
+      this._carrying = out
+    }
+    return this._carrying
+  }
+
+  override carries(): boolean {
+    if (this._car === undefined) this._car = this.flag || this.carryingKeys().length > 0
     return this._car
   }
 }

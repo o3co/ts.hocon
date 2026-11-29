@@ -78,6 +78,14 @@ export class Substituted extends Obj {
     return this._fields
   }
 
+  override fieldKeys(): readonly string[] {
+    return this.base.fieldKeys() // the rewrite keeps every key, in order
+  }
+
+  override nkeys(): number {
+    return this.base.nkeys()
+  }
+
   override isResolved(): boolean {
     if (this._res === undefined) this._res = this.base.isResolved()
     return this._res

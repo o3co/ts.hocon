@@ -165,6 +165,45 @@ describe('§10.2 lazy objects', () => {
     expect(patched.getField('b')!.stack[0]).toBeInstanceOf(Scalar)
     expect([...patched.fields.keys()]).toEqual(['a', 'b'])
   })
+  // §10.2 item 7: "carries ignored fallbacks" without a field map.
+  it('an overlay answers "carries" from the widest layer\'s carrying keys and the other layers\' keys', () => {
+    const flagged = new Obj(new Map([['x', new Slot('x', [scalar('1')], ['x'])]]), true)
+    const widest = obj({ ...wide(100), c: [flagged] })
+    const overlay = new Overlay([obj({ u: [new Subst(['nope'], true)] }), widest])
+    expect(overlay.carries()).toBe(true)
+    expect(overlay.carryingKeys()).toEqual(['c'])
+    expect(overlay.fieldsBuilt).toBe(false)
+    // A key in a narrower layer is merged and looked at: the fold flags it (F6).
+    const folded = new Overlay([obj({ k1: [obj({ y: [scalar('2')] })] }), obj(wide(100))])
+    expect(folded.carryingKeys()).toEqual(['k1'])
+    expect(folded.fieldsBuilt).toBe(false)
+    expect(new Overlay([obj({ u: [new Subst(['nope'], true)] }), obj(wide(100))]).carries()).toBe(false)
+  })
+  it('a patch lists its keys and its carrying keys from its base and the one key', () => {
+    const flagged = new Obj(new Map([['x', new Slot('x', [scalar('1')], ['x'])]]), true)
+    const base = obj({ ...wide(3), c: [flagged] })
+    const removed = new Patch(base, 'c', undefined)
+    expect(removed.carryingKeys()).toEqual([])
+    expect(removed.fieldKeys()).toEqual(['k0', 'k1', 'k2'])
+    expect(removed.nkeys()).toBe(3)
+    const replaced = new Patch(base, 'k1', new Slot('k1', [flagged], ['k1']))
+    expect(replaced.carryingKeys()).toEqual(['c', 'k1'])
+    expect(replaced.nkeys()).toBe(4)
+    expect(removed.fieldsBuilt || replaced.fieldsBuilt).toBe(false)
+  })
+  // §10.2 item 6: an overlay lists its keys once, through wrappers.
+  it('a nested overlay walked first keeps its keys as a prefix of the outer list', () => {
+    const inner = new Overlay([obj({ b: [scalar('1')] }), obj({ a: [scalar('1')] })])
+    const outer = new Overlay([obj({ c: [scalar('1')] }), inner])
+    expect(outer.fieldKeys()).toEqual(['a', 'b', 'c'])
+    expect(outer.fieldKeys()).toBe(outer.fieldKeys()) // listed once
+    expect(inner.fieldKeys()).toEqual(['a', 'b'])
+    expect(outer.nkeys()).toBe(3)
+    expect(inner.fieldsBuilt || outer.fieldsBuilt).toBe(false)
+    // A nested overlay whose keys are known is not walked again.
+    const again = new Overlay([obj({ d: [scalar('1')] }), inner, inner])
+    expect(again.fieldKeys()).toEqual(['a', 'b', 'd'])
+  })
   it('an unflagged object over a scalar is flagged once resolved (F6)', () => {
     const merged = fallback([obj({ x: [scalar('1')] })], [scalar('5')], true)
     expect(merged).toHaveLength(1)
