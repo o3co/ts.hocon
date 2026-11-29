@@ -400,11 +400,14 @@ export class Config {
    */
   resolve(opts: import('./parse.js').ResolveOptions = {}): Config {
     if (this._resolved) {
-      // Idempotent: already resolved — return fresh equivalent Config.
+      // Idempotent: already resolved — return fresh equivalent Config (its
+      // getters read as before).
       return new Config(this.root, {
         resolved: true,
         parseBaseDir: this._parseBaseDir,
         originDescription: this._originDescription,
+        kept: this._kept,
+        shape: this._shape,
       })
     }
     const tree = this._resObjRoot
@@ -471,6 +474,8 @@ export class Config {
         resolved: true,
         parseBaseDir: this._parseBaseDir,
         originDescription: this._originDescription,
+        kept: this._kept,
+        shape: this._shape,
       })
     }
 
@@ -669,6 +674,8 @@ export class Config {
   private _subtreeHasPlaceholders(path: string): boolean {
     const tree = this._pending
     if (!tree) return false
+    // After resolveWith, a path the receiver does not have is missing, not unresolved.
+    if (this._shape !== undefined && !inShape(this._shape, splitConfigPath(path))) return false
     let cur: unknown = tree
     for (const seg of splitConfigPath(path)) {
       const o = cur as HoconValue
@@ -685,7 +692,7 @@ export class Config {
   }
 
   private requireScalar(path: string): { raw: string; valueType: ScalarValueType } {
-    const r = this._probe(splitConfigPath(path))
+    const r = this._kept ? this._probe(splitConfigPath(path)) : undefined
     if (r !== undefined) {
       // E12 decision 12 on a result resolved under allowUnresolved: the type first.
       if ('value' in r) return r.value

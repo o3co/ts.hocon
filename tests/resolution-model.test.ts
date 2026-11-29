@@ -219,6 +219,14 @@ describe('allowUnresolved (§8.2)', () => {
     expect(probeOf(cfg, 'b.x')).toBe('1')
     expect(probeOf(cfg, 'b.extra')).toBe('missing')
     expect(cfg.has('b.extra')).toBe(false)
+    expect(cfg.getValue('b.extra')).toBeUndefined()
+    expect(() => cfg.getValue('b')).toThrow(NotResolvedError)
+  })
+  it('an idempotent resolve keeps how the getters read', () => {
+    const cfg = deferred('a = ${n}\nn = 1').resolve(PARTIAL)
+    expect(probeOf(cfg, 'a.b')).toBe('TypeError')
+    expect(probeOf(cfg.resolve(PARTIAL), 'a.b')).toBe('TypeError')
+    expect(probeOf(cfg.resolveWith(parse('', { env: {} }), PARTIAL), 'a.b')).toBe('TypeError')
   })
 
   it('a kept concatenation keeps its joined runs: objects merged in it merge before a list converts them', () => {
