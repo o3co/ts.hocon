@@ -17,8 +17,11 @@
  * HERMETIC_NO_ENV_GROUPS; resolution-model "Runner contract").
  *
  * Runner contract (fixture-conventions.md "resolution-model/"):
- * - `-expected.json`: equality; `.error`: any error. An `o3co-limit` `.error`
- *   case must fail with the resolution-limit error (§10.3), not another one.
+ * - `-expected.json`: equality; `.error`: an error of the category the file
+ *   pins (Lightbend's exception class, or the reference model's error kind):
+ *   UnresolvedSubstitution (undefined or cyclic), WrongType (a concatenation
+ *   type error), ResolutionLimit (§10.3; every `o3co-limit` case), NotResolved.
+ *   An internal error never matches.
  * - `pending-step-b` cases (rv121) are skipped until window step (b): their
  *   expected file is the E23 final value. The interim value is pinned in
  *   resolution-model.test.ts.
@@ -28,7 +31,7 @@ import { describe, expect, it } from 'vitest'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ResolutionLimitError } from '../src/errors.js'
+import { NotResolvedError, ParseError, ResolutionLimitError, ResolveError } from '../src/errors.js'
 import { parseFile } from '../src/index.js'
 
 const root = fileURLToPath(new URL('./lightbend/testdata/', import.meta.url))
@@ -39,6 +42,42 @@ const GROUPS = ['resolution-model', 'resolve-memo', 'stack-override', 'subst-rem
 const PENDING_STEP_B: Record<string, string> = {
   'rv121-e23-x5-pending-step-b':
     'pending E23 window step (b) (resolution-model §6.3); the interim error is pinned in resolution-model.test.ts',
+}
+
+type Category = 'UnresolvedSubstitution' | 'WrongType' | 'ResolutionLimit' | 'NotResolved'
+
+/**
+ * The category an `.error` file pins: Lightbend's exception class, or the
+ * reference model's error kind (the first word of its message).
+ */
+function errorCategory(text: string): Category {
+  const cls = /^Exception class: \S*ConfigException\$(\w+)/m.exec(text)?.[1]
+  const kind = cls ?? /^Message: (\w+):/m.exec(text)?.[1]
+  if (kind === 'UnresolvedSubstitution' || kind === 'WrongType' || kind === 'ResolutionLimit' || kind === 'NotResolved') {
+    return kind
+  }
+  throw new Error(`unknown error category in expected file: ${text.slice(0, 120)}`)
+}
+
+/** Whether ts's error is of the pinned category, and not an internal error. */
+function matchesCategory(err: unknown, want: Category): boolean {
+  const msg = err instanceof Error ? err.message : ''
+  if (/internal:/.test(msg)) return false
+  switch (want) {
+    case 'ResolutionLimit':
+      return err instanceof ResolutionLimitError
+    case 'NotResolved':
+      return err instanceof NotResolvedError
+    case 'WrongType':
+      return (err instanceof ResolveError || err instanceof ParseError) && /cannot concatenate/.test(msg)
+    case 'UnresolvedSubstitution':
+      // An undefined required substitution, or one that is part of a cycle.
+      return (
+        err instanceof ResolveError &&
+        !(err instanceof ResolutionLimitError) &&
+        /could not resolve substitution|circular substitution/.test(msg)
+      )
+  }
 }
 
 function sidecarKind(dir: string, name: string): string | undefined {
@@ -77,8 +116,16 @@ for (const group of GROUPS) {
         })
       } else if (existsSync(errorPath)) {
         it(`${name} (error)`, () => {
-          if (sidecarKind(dir, name) === 'o3co-limit') expect(load).toThrow(ResolutionLimitError)
-          else expect(load).toThrow()
+          const want = errorCategory(readFileSync(errorPath, 'utf8'))
+          if (sidecarKind(dir, name) === 'o3co-limit') expect(want).toBe('ResolutionLimit')
+          let err: unknown
+          try {
+            load()
+          } catch (e) {
+            err = e
+          }
+          expect(err, 'expected an error').toBeDefined()
+          expect(matchesCategory(err, want), `expected a ${want} error, got ${String(err)}`).toBe(true)
         })
       } else {
         it(`${name} has an expected file`, () => {

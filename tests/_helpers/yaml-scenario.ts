@@ -57,7 +57,7 @@ export interface ScenarioExpect {
   json?: string
   getter?: GetterAssert[]
   errorAt?: number
-  errorCategory?: 'ResolveError' | 'TypeError' | 'ParseError' | 'NotResolved'
+  errorCategory?: 'ResolveError' | 'CycleError' | 'TypeError' | 'ParseError' | 'NotResolved'
   errorContains?: string
 }
 
