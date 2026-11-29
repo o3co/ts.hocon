@@ -64,7 +64,7 @@ export async function buildTreeAsync(ast: AstNode, opts: ResolveOptions): Promis
  * may hold {@link Placeholder} values.
  */
 export function resolveTree(tree: Tree, opts: ResolveOptions): HoconObject {
-  return named(opts.originDescription, () => toHocon(new SubstitutionResolver(tree, opts).resolve(), 0, MAX_VALUE_CONTAINERS) as HoconObject)
+  return named(opts.originDescription, () => toHocon(new SubstitutionResolver(tree, opts).resolve(), 0, { maxReturned: MAX_VALUE_CONTAINERS }) as HoconObject)
 }
 
 /** `fn()`, with the origin description on a nesting- or size-bound error (as on every other resolve error). */
@@ -88,9 +88,9 @@ export function pendingOf(tree: Tree, origin: string | undefined): HoconObject {
  * weight budget counts the receiver's values plus the source's, each as its
  * own root, not the merged lookup tree's.
  */
-export function resolveWithTree(receiver: Tree, source: Tree, opts: ResolveOptions): HoconObject {
+export function resolveWithTree(receiver: Tree, source: Tree, opts: ResolveOptions, shape: HoconObject): HoconObject {
   const merged = withFallbackTree(receiver, source)
-  return named(opts.originDescription, () => toHocon(new SubstitutionResolver(merged, opts, [receiver, source]).resolve(), 0, MAX_VALUE_CONTAINERS) as HoconObject)
+  return named(opts.originDescription, () => toHocon(new SubstitutionResolver(merged, opts, [receiver, source]).resolve(), 0, { shape, maxReturned: MAX_VALUE_CONTAINERS }) as HoconObject)
 }
 
 /** Both phases, as the default `parse` does. */

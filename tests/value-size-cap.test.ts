@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { build } from 'tsup'
+import { type Config, parse, parseStringWithOptions } from '../src/index.js'
 import { MAX_VALUE_CONTAINERS } from '../src/internal/depth.js'
 import { tokenize } from '../src/internal/lexer/lexer.js'
 import { parseTokens } from '../src/internal/parser/parser.js'
@@ -95,8 +96,8 @@ describe('value size: at most MAX_VALUE_CONTAINERS objects and lists', () => {
     const opts = { env: {}, baseDir: undefined, readFileSync: (): string => { throw new Error('no files') } }
     // root, a, a.b, l, l[0], c (a copy of a), c.b: 7.
     const value = () => new SubstitutionResolver(buildTree(parseTokens(tokenize('a = {b = {}}\nl = [[1]]\nc = ${a}\n')), opts), opts).resolve()
-    expect(toHocon(value(), 0, 7).kind).toBe('object')
-    expect(() => toHocon(value(), 0, 6)).toThrow(ValueSizeError)
+    expect(toHocon(value(), 0, { maxReturned: 7 }).kind).toBe('object')
+    expect(() => toHocon(value(), 0, { maxReturned: 6 })).toThrow(ValueSizeError)
   })
 
   it('exactly 5,000,000 loads; one more is the typed error', { timeout: 180_000 }, () => {
@@ -111,5 +112,76 @@ describe('value size: at most MAX_VALUE_CONTAINERS objects and lists', () => {
 
   it('w_i at N = 4,500 with a raised stack ends in the typed error, not an out-of-memory crash', { timeout: 180_000 }, () => {
     expect(child(W_I, 4500, ['--stack-size=60000']).out).toBe(TOO_LARGE)
+  })
+})
+
+// The cap counts the value each entry point returns (as the 1.14.x patch
+// does): after resolveWith's receiver filter, and under allowUnresolved after
+// stripping. A value the resolver shares is built once and counted per place,
+// so these run in process.
+describe('value size: what is counted is the returned value', { timeout: 180_000 }, () => {
+  const refs = (ref: string, n: number) => Array(n).fill(ref).join(', ')
+  const E = '${e}', L1 = '${l1}', L2 = '${l2}'
+  /** 4,999,003 + n objects and lists (the 1.14.x patch's probe). */
+  const shared = (n: number) =>
+    ['e = {}', `l1 = [${refs(E, 1000)}]`, `l2 = [${refs(L1, 1000)}]`, `out = [${refs(L2, 3)}]`, `pad = [${refs(L1, 993)}]`, `pad2 = [${refs(E, n)}]`].join('\n')
+  const unresolved = (src: string) => parseStringWithOptions(src, { env: {}, resolveSubstitutions: false, originDescription: 'big.conf' })
+  const TOO_LARGE = /^big\.conf: resolved value too large: more than 5000000 objects and lists$/
+  const outcome = (fn: () => Config): string => {
+    try {
+      const c = fn()
+      return `loads, isResolved ${c.isResolved()}`
+    } catch (e) {
+      return `${(e as Error).name}: ${(e as Error).message}`
+    }
+  }
+
+  it('parse and resolve(): 5,000,000 returned load, 5,000,001 is the typed error', () => {
+    expect(outcome(() => parse(shared(997), { env: {}, originDescription: 'big.conf' }))).toBe('loads, isResolved true')
+    expect(outcome(() => parse(shared(998), { env: {}, originDescription: 'big.conf' }))).toMatch(/^ResolveError: big\.conf: resolved value too large/)
+    expect(outcome(() => unresolved(shared(997)).resolve())).toBe('loads, isResolved true')
+    expect(() => unresolved(shared(998)).resolve()).toThrow(TOO_LARGE)
+  })
+
+  it('resolveWith: source-only keys are not counted (probe 1: a 5,000,000-container source, a 2-key receiver)', () => {
+    const source = parse(`${shared(996)}\na = {}\nb = 1`, { env: {} }) // 4,999,003 + 996 + 1 = 5,000,000
+    const r = unresolved('x = ${a}\ny = ${b}').resolveWith(source)
+    expect(r.toObject()).toEqual({ x: {}, y: 1 })
+  })
+
+  it('resolveWith: 5,000,000 returned load, 5,000,001 is the typed error', () => {
+    // the source holds 1,002,004; the receiver reads it 999 times
+    const source = parse(['e = {}', `l1 = [${refs(E, 1000)}]`, `l2 = [${refs(L1, 1000)}]`].join('\n'), { env: {} })
+    const receiver = (extra: string) =>
+      [...['a', 'b', 'c', 'd'].map((k) => `${k} = ${L2}`), ...Array.from({ length: 995 }, (_, i) => `f${i} = ${L1}`), extra].join('\n')
+    // 1 + 4 × 1,001,001 + 995 × 1,001 = 5,000,000
+    expect(outcome(() => unresolved(receiver('')).resolveWith(source))).toBe('loads, isResolved true')
+    expect(() => unresolved(receiver('z = {}')).resolveWith(source)).toThrow(TOO_LARGE)
+  })
+
+  it('allowUnresolved: what stripping drops is not counted (probe 2)', () => {
+    const doc = `${shared(990)}\nz = [${refs(L1, 9)}, \${nope}]` // returned 4,999,993; z (dropped) 9,010
+    const c = unresolved(doc).resolve({ allowUnresolved: true })
+    expect(c.isResolved()).toBe(false)
+    expect(c.has('z')).toBe(true) // still in the pending view
+    expect(c.has('out')).toBe(true)
+  })
+
+  it('allowUnresolved: 5,000,000 returned load, 5,000,001 is the typed error', () => {
+    const dropped = `\nu = \${missing}\nzz = [${refs(L2, 3)}, \${missing}]` // 3,003,004 dropped, not counted
+    expect(outcome(() => unresolved(shared(997) + dropped).resolve({ allowUnresolved: true }))).toBe('loads, isResolved false')
+    expect(() => unresolved(shared(998) + dropped).resolve({ allowUnresolved: true })).toThrow(TOO_LARGE)
+    // and resolveWith under allowUnresolved: filtered first, then stripped
+    const source = parse(['e = {}', `l1 = [${refs(E, 1000)}]`, `l2 = [${refs(L1, 1000)}]`].join('\n'), { env: {} })
+    const receiver = (extra: string) =>
+      [...['a', 'b', 'c', 'd'].map((k) => `${k} = ${L2}`), ...Array.from({ length: 995 }, (_, i) => `f${i} = ${L1}`), `u = \${missing}`, `zz = [${L2}, \${missing}]`, extra].join('\n')
+    expect(outcome(() => unresolved(receiver('')).resolveWith(source, { allowUnresolved: true }))).toBe('loads, isResolved false')
+    expect(() => unresolved(receiver('z = {}')).resolveWith(source, { allowUnresolved: true })).toThrow(TOO_LARGE)
+  })
+
+  it('a value both too deep and too large is reported as too large (as 1.14.x, which has no depth bound)', () => {
+    let s = 'w0 = {q = 1}\n'
+    for (let i = 1; i <= 3500; i++) s += `s${i} = {x = \${w${i - 1}}}\nw${i} = \${s${i}} \${s${i}}\n`
+    expect(() => parse(s, { env: {}, originDescription: 'big.conf' })).toThrow(TOO_LARGE)
   })
 })

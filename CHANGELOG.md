@@ -208,15 +208,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before; above it the depth error comes first (a JSONC document both too
   deep and malformed reports the depth). A YAML alias inside its own anchor's
   node still ends in the value bound's "or contains a cycle" error.
-- **The resolved value holds at most 5,000,000 objects and lists** (ts#250),
-  counted once per place as the result is converted to public values. Past
-  that the resolve fails with a `ResolveError` ("resolved value too large:
-  more than 5000000 objects and lists", after the origin description)
-  instead of running out of memory: substitutions can build a value whose
-  size is quadratic in the document (`w_i = ${s_i} ${s_i}` /
-  `s_i = {x = ${w_(i-1)}}` holds (N+1)(N+2) of them, about 1.1 GB at the
-  cap). The same cap and message as the 1.14.x patch; every pinned
-  resolution-model limit probe stays under it (the largest holds 2.23 M).
+- **The value a resolve returns holds at most 5,000,000 objects and lists**
+  (ts#250), counted once per place, the root included: what `parse`,
+  `resolve()` and `resolveWith()` return — after `resolveWith` keeps the
+  receiver's keys, and under `allowUnresolved` after the unresolved parts are
+  stripped (what stripping drops is not counted). Past that the resolve
+  fails with a `ResolveError` ("resolved value too large: more than 5000000
+  objects and lists", after the origin description): substitutions can build
+  a value whose size is quadratic in the document (`w_i = ${s_i} ${s_i}` /
+  `s_i = {x = ${w_(i-1)}}` holds (N+1)(N+2) of them). The same cap, count
+  points and message as the 1.14.x patch; every pinned resolution-model
+  limit probe stays under it (the largest holds 2.23 M). A value the resolver
+  shares between places is converted once and shared in the returned tree,
+  so the cost is the distinct values (`w_i` at the cap takes about 8 MB, not
+  1.1 GB); a value both too deep and too large is reported as too large.
   **Workaround**: reference the shared value instead of copying it into
   every field.
 

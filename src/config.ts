@@ -15,7 +15,6 @@ import {
   probe,
   resolveTree,
   resolveWithTree,
-  sameMarks,
   stripPlaceholders,
   treeFromValue,
   treeKeyShape,
@@ -55,7 +54,7 @@ export class Config {
   private readonly _kept: boolean
   /**
    * @internal resolveWith: the receiver's key shape (E12 decision 9, the one
-   * filterByReceiverShape keeps to), which a path read through a kept stack
+   * resolveWith keeps to), which a path read through a kept stack
    * keeps to as well.
    */
   private readonly _shape: (HoconValue & { kind: 'object' }) | undefined
@@ -496,14 +495,13 @@ export class Config {
       originDescription: this._originDescription,
     }
 
-    const resolved = guardResolve(() => resolveWithTree(receiverTree, srcTree, resolveOpts), this._originDescription)
-
-    // Filter: keep only paths that exist in the receiver's shape (E12
-    // decision 9), built from the receiver's tree: this.root omits
-    // placeholder keys, which would wrongly filter them out even after the
-    // source resolved them.
+    // Keep only paths that exist in the receiver's shape (E12 decision 9),
+    // built from the receiver's tree: this.root omits placeholder keys, which
+    // would wrongly filter them out even after the source resolved them. The
+    // result is filtered while it is converted, so source-only keys are never
+    // built, and its size bound counts only what is returned (ts#250).
     const shape = treeKeyShape(receiverTree)
-    const filtered = filterByReceiverShape(resolved, shape)
+    const filtered = guardResolve(() => resolveWithTree(receiverTree, srcTree, resolveOpts, shape), this._originDescription)
 
     // Under allowUnresolved, strip what is still unresolved (as resolve() does).
     if (opts.allowUnresolved) {
@@ -835,11 +833,8 @@ function guardResolve<T>(fn: () => T, origin: string | undefined): T {
 }
 
 /**
- * filterByReceiverShape — recursively keeps only paths from `resolved` that
- * exist in `receiverShape`. This prevents source keys from leaking into the
- * resolveWith result. Must be recursive — top-level-only filtering leaks
- * nested source keys under shared top-level keys (C3 multi-reviewer
- * convergence lesson). E12 decision 9.
+ * renderHoconAsJSON — renders a resolved HoconValue tree as canonical JSON
+ * (sorted-key objects, no whitespace). Used by _renderJSONForTest.
  */
 /** Whether `segs` stays inside a receiver's key shape (below a non-object leaf, anything goes). */
 function inShape(shape: HoconValue & { kind: 'object' }, segs: readonly string[]): boolean {
@@ -853,42 +848,6 @@ function inShape(shape: HoconValue & { kind: 'object' }, segs: readonly string[]
   return true
 }
 
-function filterByReceiverShape(
-  resolved: HoconValue & { kind: 'object' },
-  receiverShape: HoconValue & { kind: 'object' },
-): HoconValue & { kind: 'object' } {
-  // Iterative (postOrder): a deep resolved value must not nest the stack.
-  type Obj = HoconValue & { kind: 'object' }
-  type Pair = readonly [Obj, Obj]
-  const both = ([rv, sv]: readonly [HoconValue, HoconValue | undefined]): boolean =>
-    sv !== undefined && rv.kind === 'object' && sv.kind === 'object'
-  return postOrder<Pair, Obj>(
-    [resolved, receiverShape],
-    ([r, sh]) => {
-      const kids: Pair[] = []
-      for (const [k, rv] of r.fields) {
-        const sv = sh.fields.get(k)
-        if (both([rv, sv])) kids.push([rv as Obj, sv as Obj])
-      }
-      return kids
-    },
-    ([r, sh], kids) => {
-      const fields = new Map<string, HoconValue>()
-      let i = 0
-      for (const [k, rv] of r.fields) {
-        const sv = sh.fields.get(k)
-        if (sv === undefined) continue
-        fields.set(k, both([rv, sv]) ? kids[i++]! : rv)
-      }
-      return sameMarks(r, { kind: 'object', fields })
-    },
-  )
-}
-
-/**
- * renderHoconAsJSON — renders a resolved HoconValue tree as canonical JSON
- * (sorted-key objects, no whitespace). Used by _renderJSONForTest.
- */
 function renderHoconAsJSON(root: HoconValue): string {
   // Iterative (postOrder): children are rendered first; an object's keys are sorted.
   return postOrder<HoconValue, string>(
