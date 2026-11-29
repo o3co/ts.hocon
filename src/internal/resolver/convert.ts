@@ -287,14 +287,13 @@ export function valContainsPlaceholders(v: unknown): boolean {
       if (HOLDS_PLACEHOLDER.get(hv) === true) return true
       continue
     }
-    const kids = hv.kind === 'object' ? [...hv.fields.values()] : hv.items
     if (top.done) {
       todo.pop()
       HOLDS_PLACEHOLDER.set(hv, false) // a child holding one has returned true already
       continue
     }
     top.done = true
-    for (const c of kids) {
+    for (const c of hv.kind === 'object' ? hv.fields.values() : hv.items) {
       if (c instanceof Placeholder || HOLDS_PLACEHOLDER.get(c as HoconValue) === true) {
         HOLDS_PLACEHOLDER.set(hv, true)
         return true
