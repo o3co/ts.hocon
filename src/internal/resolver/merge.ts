@@ -16,8 +16,10 @@
 
 import { ResolveError } from '../../errors.js'
 import { Substituted } from './substituted.js'
+import { type Task, run } from './task.js'
 import {
   Concat,
+  EntryIndex,
   Lst,
   Obj,
   type Path,
@@ -97,7 +99,16 @@ export function fallbackInto(slot: Slot, top: Stack): void {
   const t = top[0]!
   const e = slot.top
   if (t instanceof Obj && e instanceof Obj) {
-    mergeInto(e, t) // F5
+    // F5. An object an included document brought is frozen (that document
+    // was built on its own), and may answer "resolved" from a cache, so it is
+    // copied before anything is written into it.
+    if (e.frozen) {
+      const copy = new Obj(new Map(e.fields), e.flag, false)
+      slot.stack = [copy]
+      mergeInto(copy, t)
+    } else {
+      mergeInto(e, t)
+    }
     return
   }
   if (t instanceof Obj && isResolved(t)) {
@@ -122,10 +133,10 @@ function mergeInto(e: Obj, t: Obj): void {
   }
 }
 
-/** `t` with the flag set (F6). */
+/** `t` with the flag set (F6), sharing nothing a later write could change. */
 function flagged(t: Obj): Obj {
   if (t instanceof Overlay) return new Overlay([...t.layers], true)
-  return new Obj(t.fields, true, t.frozen)
+  return new Obj(new Map(t.fields), true, t.frozen)
 }
 
 /**
@@ -236,28 +247,30 @@ export class Overlay extends Obj {
     this.reset()
   }
 
+  override get lazy(): boolean {
+    return true
+  }
+
   override getField(k: string): Slot | undefined {
+    if (this._fields !== undefined) return this._fields.get(k)
+    if (this.cache.has(k)) return this.cache.get(k)
+    return run(this.fieldTask(k))
+  }
+
+  override *fieldTask(k: string): Task<Slot | undefined> {
     if (this._fields !== undefined) return this._fields.get(k)
     if (this.cache.has(k)) return this.cache.get(k)
     let first: Slot | undefined
     let st: Stack = []
     let owned = false
+    let index: EntryIndex | undefined // item 9: which entries `st` holds
     for (const layer of this.layers) {
-      let f: Slot | undefined
-      if (layer.constructor === Obj) f = layer.getField(k)
-      else {
-        enterLazy()
-        try {
-          f = layer.getField(k)
-        } finally {
-          leaveLazy()
-        }
-      }
+      const f: Slot | undefined = layer.lazy ? yield layer.fieldTask(k) : layer.getField(k)
       if (f === undefined) continue
       if (first === undefined) {
         first = f
         st = f.stack
-      } else if (foldsNothing(f.stack, st)) {
+      } else if (foldsNothing(f.stack, st, (index ??= new EntryIndex()))) {
         continue // §10.2 item 9: the same entries folded under themselves add nothing
       } else {
         if (!owned) {
@@ -366,7 +379,7 @@ export class Overlay extends Obj {
     const seen = new Set<string>()
     const met = new Set<Obj>()
     for (const layer of this.layers) {
-      if (met.has(layer) || lazyRead(() => layer.isResolved())) continue
+      if (met.has(layer) || layer.isResolved()) continue
       met.add(layer)
       for (const k of layer.unresolvedKeys()) {
         if (seen.has(k)) continue
@@ -378,8 +391,21 @@ export class Overlay extends Obj {
   }
 
   override isResolved(): boolean {
+    if (this._res === undefined) this._res = run(this.resolvedTask())
+    return this._res
+  }
+
+  override *resolvedTask(): Task<boolean> {
     if (this._res === undefined) {
-      this._res = this.layers.every((l) => lazyRead(() => l.isResolved())) || this.unresolvedKeys().next().done === true
+      let all = true
+      for (const l of this.layers) {
+        const r: boolean = l.lazy ? yield l.resolvedTask() : l.isResolved()
+        if (!r) {
+          all = false
+          break
+        }
+      }
+      this._res = all || this.unresolvedKeys().next().done === true
     }
     return this._res
   }
@@ -428,8 +454,8 @@ export class Overlay extends Obj {
  * `nxt` is already in `st` (the same instance), e.g. two §5.5 wrappers of the
  * same object. An entry kept unresolved (§8.2) is never skipped.
  */
-function foldsNothing(nxt: Stack, st: Stack): boolean {
-  return nxt.every((x) => !(x instanceof Unresolved) && st.includes(x))
+function foldsNothing(nxt: Stack, st: Stack, index: EntryIndex): boolean {
+  return nxt.every((x) => !(x instanceof Unresolved) && index.has(st, x))
 }
 
 /**

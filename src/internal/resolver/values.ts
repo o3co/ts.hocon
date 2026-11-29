@@ -29,6 +29,7 @@
 
 import { ResolveError } from '../../errors.js'
 import type { ScalarValueType } from '../../value.js'
+import { type Task, run } from './task.js'
 
 export type Path = readonly string[]
 
@@ -40,26 +41,26 @@ export function newId(): number {
 
 /**
  * The most reads that may be nested through lazy objects (see
- * {@link lazyRead}). Node's default stack holds about 4,000 of the deepest
- * kind (a field read through a chain of overlays and §5.5 wrappers), so this
- * leaves room for the caller's own frames. A chain of N `a = ${a} {…}`
- * assignments nests about 3N reads, a chain of N aliases of an object that
- * each add nothing 2N.
+ * {@link lazyRead}). A field read and "resolved" run as tasks and are not
+ * nested; what is left (listing or counting the keys of a chain of patches,
+ * the carrying keys, an overlay's flag, the unresolved keys not found yet)
+ * nests a few engine frames per level, so this stays well inside Node's
+ * default stack.
  */
-export const MAX_LAZY_NESTING = 3000
+export const MAX_LAZY_NESTING = 1000
 
 let lazyNesting = 0
 
 /**
  * `read()`, one level deeper through lazy objects (§10.2: an overlay, a
- * patch, a §5.5 wrapper). A lazy object answers a field, "resolved",
- * "carries" or its keys by asking the objects it wraps, so a chain of them
- * (an alias of an alias of …, each resolving to a wrapper of the last) is
- * read by nested calls as deep as the chain. Every such read goes through
- * here, and more than {@link MAX_LAZY_NESTING} nested ones fail the resolve
- * with a {@link ResolveError}, which nothing catches, instead of exhausting
- * the engine's stack. (The resolver's own recursion runs on an explicit stack
- * of tasks and has no such bound.)
+ * patch, a §5.5 wrapper). A lazy object answers by asking the objects it
+ * wraps. Its field reads and "resolved" run as tasks ({@link fieldTask},
+ * {@link resolvedTask}), so a chain of them (an alias of an alias of …, each
+ * resolving to a wrapper of the last) is read without nesting the engine's
+ * stack. Its other reads nest, and go through here: more than
+ * {@link MAX_LAZY_NESTING} nested ones fail the resolve with a
+ * {@link ResolveError}, which nothing catches, instead of exhausting the
+ * stack.
  */
 export function lazyRead<T>(read: () => T): T {
   enterLazy()
@@ -74,7 +75,7 @@ export function lazyRead<T>(read: () => T): T {
 export function enterLazy(): void {
   if (lazyNesting >= MAX_LAZY_NESTING) {
     throw new ResolveError(
-      `resolution nested too deeply: more than ${MAX_LAZY_NESTING} levels of merged or substituted objects ` +
+      `resolution nested too deeply: more than ${MAX_LAZY_NESTING} nested reads through merged or substituted objects ` +
         '(shorten the chain of substitutions)',
       '',
       0,
@@ -295,6 +296,25 @@ export class Obj {
     return this.fields.get(k)
   }
 
+  /**
+   * Whether this object answers by asking the objects it wraps (an overlay,
+   * a patch, a §5.5 wrapper): a read through it then runs as a {@link Task},
+   * so a chain of them is read without nesting the engine's stack.
+   */
+  get lazy(): boolean {
+    return false
+  }
+
+  /** {@link getField} as a task (a lazy object asks the objects it wraps through theirs). */
+  *fieldTask(k: string): Task<Slot | undefined> {
+    return this.getField(k)
+  }
+
+  /** {@link isResolved} as a task. */
+  *resolvedTask(): Task<boolean> {
+    return this.isResolved()
+  }
+
   /** The keys, in order. The list belongs to the object: callers do not change it. */
   fieldKeys(): readonly string[] {
     return [...this.fields.keys()]
@@ -368,14 +388,23 @@ export class Patch extends Obj {
     return this._fields
   }
 
+  override get lazy(): boolean {
+    return true
+  }
+
   override getField(k: string): Slot | undefined {
     if (k === this.key) return this.field
-    enterLazy()
-    try {
-      return this.base.getField(k)
-    } finally {
-      leaveLazy()
-    }
+    return this.base.lazy ? run(this.fieldTask(k)) : this.base.getField(k)
+  }
+
+  override *fieldTask(k: string): Task<Slot | undefined> {
+    if (k === this.key) return this.field
+    const b = this.base
+    return b.lazy ? yield b.fieldTask(k) : b.getField(k)
+  }
+
+  override *resolvedTask(): Task<boolean> {
+    return this.isResolved() // from the unresolved keys, bounded by lazyRead
   }
 
   private _unresolved: UnresolvedKeys | undefined
@@ -414,7 +443,7 @@ export class Patch extends Obj {
 
   override nkeys(): number {
     if (this._nkeys === undefined) {
-      const removed = this.field === undefined && lazyRead(() => this.base.getField(this.key)) !== undefined
+      const removed = this.field === undefined && this.base.getField(this.key) !== undefined
       this._nkeys = lazyRead(() => this.base.nkeys()) - (removed ? 1 : 0)
     }
     return this._nkeys
@@ -647,6 +676,28 @@ export function freeze(v: Val): void {
     } else if (x instanceof Concat) {
       for (const p of x.pieces) todo.push(p)
     }
+  }
+}
+
+/**
+ * Whether a stack holds an entry instance (§10.2 item 9), for a stack that
+ * only grows at its end while it is asked about: a long one is indexed once,
+ * and each later question costs O(1), so a walk over N entries stays O(N).
+ */
+export class EntryIndex {
+  private of: Stack | undefined
+  private readonly seen = new Set<Val>()
+  private indexed = 0
+
+  has(st: Stack, x: Val): boolean {
+    if (st.length < 16) return st.includes(x)
+    if (this.of !== st) {
+      this.of = st
+      this.seen.clear()
+      this.indexed = 0
+    }
+    for (; this.indexed < st.length; this.indexed++) this.seen.add(st[this.indexed]!)
+    return this.seen.has(x)
   }
 }
 

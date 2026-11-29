@@ -19,10 +19,12 @@ import { Memo } from './memo.js'
 import { type Restriction, Restrictions } from './restriction.js'
 import { Overlay, consolidate, fallback, foldEntries } from './merge.js'
 import { Substituted } from './substituted.js'
+import { type Task, run } from './task.js'
 import type { ResolveOptions } from './types.js'
 import { pathToKey } from './utils.js'
 import {
   Concat,
+  EntryIndex,
   Lst,
   MISSING,
   Missing,
@@ -58,54 +60,6 @@ class ReEntry {
     readonly kind: 'marker' | 'empty',
     readonly marker?: string,
   ) {}
-}
-
-/**
- * A step of the resolver that may need another: it yields the sub-task and is
- * resumed with the sub-task's result (or has its error thrown into it).
- * The resolver's recursion (a substitution's lookup resolves the slots on its
- * path, whose entries hold substitutions, …) runs through {@link run} instead
- * of the call stack, so a chain of substitutions as deep as the document
- * allows (aliases of aliases, a chain of overrides written top-down) never
- * exhausts the engine's stack. The sub-task's result type is not known to the
- * yield expression, so it is `any`: each call site names the type its callee
- * returns.
- */
-type Task<T> = Generator<Task<unknown>, T, any>
-
-/**
- * Run `task` to completion with an explicit stack of suspended tasks: one
- * engine frame per step, however deep the tasks nest. An error a task throws
- * is thrown into the task that started it, at its `yield`, so `try` /
- * `catch` / `finally` behave as for a call.
- */
-function run<T>(task: Task<T>): T {
-  const stack: Task<unknown>[] = [task]
-  let input: unknown
-  let thrown = false
-  let error: unknown
-  for (;;) {
-    const top = stack[stack.length - 1]!
-    let step: IteratorResult<Task<unknown>, unknown>
-    try {
-      step = thrown ? top.throw(error) : top.next(input)
-    } catch (e) {
-      stack.pop()
-      if (stack.length === 0) throw e
-      thrown = true
-      error = e
-      continue
-    }
-    thrown = false
-    if (step.done) {
-      stack.pop()
-      if (stack.length === 0) return step.value as T
-      input = step.value
-    } else {
-      stack.push(step.value)
-      input = undefined
-    }
-  }
 }
 
 /** What `find` gives: the leaf slot, and whether the walk reached EMPTY (§4.4). */
@@ -203,6 +157,7 @@ export class SubstitutionResolver {
     let merged: Stack | undefined
     let owned = false // merged is a list of this walk's own
     let own: Overlay | undefined // the walk's own merge overlay (§10.2)
+    let index: EntryIndex | undefined // item 9: which entries `merged` holds
     for (let i = 0; i < st.length; i++) {
       const e = st[i]!
       if (merged !== undefined && stackIgnoresFallbacks(merged)) break // W1 cut
@@ -230,7 +185,8 @@ export class SubstitutionResolver {
         // every level (2^n entries). An entry kept unresolved (§8.2) is never
         // skipped: the kept form keeps every entry, as Lightbend writes it.
         const m = merged
-        rs = rs.filter((x) => x instanceof Unresolved || !m.includes(x))
+        const idx = (index ??= new EntryIndex())
+        rs = rs.filter((x) => x instanceof Unresolved || !idx.has(m, x))
         if (rs.length === 0) continue
       }
       if (merged === undefined) {

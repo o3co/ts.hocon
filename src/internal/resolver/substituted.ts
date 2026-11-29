@@ -13,7 +13,8 @@
  * (§10.2).
  */
 
-import { Obj, type Path, Slot, Subst, carriesStack, enterLazy, lazyRead, leaveLazy } from './values.js'
+import { type Task, run } from './task.js'
+import { Obj, type Path, Slot, Subst, carriesStack, lazyRead } from './values.js'
 
 /**
  * `base` as the substitution `subst` returns it, at `path`.
@@ -41,16 +42,21 @@ export class Substituted extends Obj {
   // resolved, so it is rewritten, and no other child carries anything),
   // without asking whether the whole base is resolved, which would
   // materialize it (§10.2).
+  override get lazy(): boolean {
+    return true
+  }
+
   override getField(k: string): Slot | undefined {
     if (this._fields !== undefined) return this._fields.get(k)
     if (this.cache.has(k)) return this.cache.get(k)
-    let f: Slot | undefined
-    enterLazy()
-    try {
-      f = this.base.getField(k)
-    } finally {
-      leaveLazy()
-    }
+    return run(this.fieldTask(k))
+  }
+
+  override *fieldTask(k: string): Task<Slot | undefined> {
+    if (this._fields !== undefined) return this._fields.get(k)
+    if (this.cache.has(k)) return this.cache.get(k)
+    const b = this.base
+    let f: Slot | undefined = b.lazy ? yield b.fieldTask(k) : b.getField(k)
     if (f !== undefined) {
       const top = f.stack[0]!
       if (f.stack.length === 1 && top instanceof Obj) {
@@ -93,7 +99,15 @@ export class Substituted extends Obj {
   }
 
   override isResolved(): boolean {
-    if (this._res === undefined) this._res = lazyRead(() => this.base.isResolved())
+    if (this._res === undefined) this._res = run(this.resolvedTask())
+    return this._res
+  }
+
+  override *resolvedTask(): Task<boolean> {
+    if (this._res === undefined) {
+      const b = this.base
+      this._res = b.lazy ? ((yield b.resolvedTask()) as boolean) : b.isResolved()
+    }
     return this._res
   }
 

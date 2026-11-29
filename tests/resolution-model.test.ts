@@ -16,12 +16,15 @@
  */
 import { describe, expect, it } from 'vitest'
 import { NotResolvedError, ResolveError } from '../src/errors.js'
-import { fromMap, parse, parseStringWithOptions } from '../src/index.js'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fromMap, parse, parseFile, parseStringWithOptions } from '../src/index.js'
 import { tokenize } from '../src/internal/lexer/lexer.js'
 import { parseTokens } from '../src/internal/parser/parser.js'
 import { buildTree } from '../src/internal/resolver/resolver.js'
 import { SubstitutionResolver } from '../src/internal/resolver/substitution-resolver.js'
-import { MAX_LAZY_NESTING, Obj } from '../src/internal/resolver/values.js'
+import { MAX_LAZY_NESTING, Obj, Patch, Scalar, Slot } from '../src/internal/resolver/values.js'
 
 const ERR = 'ERR'
 
@@ -308,6 +311,24 @@ const chain = (n: number, base: string, top: string) => {
 }
 
 describe('§10.2 item 9: no value is folded under itself', () => {
+  it('the check stays linear on a long walk (a reader before N raw lists)', () => {
+    const N = 4000
+    const src = `z = \${?a.x}\n${'a = [${?unset}]\n'.repeat(N)}`
+    const includes = Array.prototype.includes
+    let scanned = 0
+    Array.prototype.includes = function (this: unknown[], ...a: [unknown, number?]) {
+      scanned += this.length
+      return includes.apply(this, a)
+    }
+    let out: unknown
+    try {
+      out = parse(src, { env: {} }).toObject()
+    } finally {
+      Array.prototype.includes = includes
+    }
+    expect(out).toEqual({ a: [] })
+    expect(scanned).toBeLessThan(40 * N) // scanning the walk so far each time: ~N² / 2
+  })
   it('list_alias_chain: twice-written aliases of a raw list (n = 100)', () => {
     expect(parse(chain(100, 't0 = [${r}]', 'o = {x = ${tN}}'), { env: {} }).toObject()).toMatchObject({ o: { x: [5] } })
   })
@@ -347,28 +368,40 @@ describe('stack depth: deep chains do not overflow the engine stack', () => {
     expect(out[`b${DEEP - 1}`]).toEqual({ x: DEEP - 1 })
   })
   // `b_i = ${b_(i-1)} {}` written top-down: reading b_N.x descends through
-  // every level's overlay and wrapper (2 nested reads per level).
-  const emptyChain = (n: number) => {
-    let src = ''
+  // every level's overlay and wrapper. Field reads and "resolved" through lazy
+  // objects run as tasks too.
+  const emptyChain = (n: number, reader = '') => {
+    let src = reader
     for (let i = n - 1; i > 0; i--) src += `b${i} = \${b${i - 1}} {}\n`
     return `${src}b0 = {x = 0}\n`
   }
-  it('a field read through a chain of lazy objects within the bound resolves', () => {
-    const n = Math.floor(MAX_LAZY_NESTING / 2) - 10
-    expect((parse(emptyChain(n), { env: {} }).toObject() as Record<string, unknown>)[`b${n - 1}`]).toEqual({ x: 0 })
+  it('a field read through a chain of 10,000 lazy objects does not overflow the stack', { timeout: 120_000 }, () => {
+    const out = parse(emptyChain(10_000, 'z = ${q.x}\nq = ${b9999}\n'), { env: {} }).toObject() as Record<string, unknown>
+    expect(out.b9999).toEqual({ x: 0 })
+    expect(out.z).toBe(0)
   })
-  for (const n of [MAX_LAZY_NESTING, 10_000]) {
-    it(`a field read through a chain of lazy objects past the bound is a ResolveError, not a stack overflow (n = ${n})`, { timeout: 120_000 }, () => {
-      let err: unknown
-      try {
-        parse(emptyChain(n), { env: {} }).toObject()
-      } catch (e) {
-        err = e
-      }
-      expect(err).toBeInstanceOf(ResolveError)
-      expect((err as Error).message).toMatch(/resolution nested too deeply: more than 3000 levels/)
-    })
-  }
+})
+
+// The reads through lazy objects that still nest are bounded by
+// MAX_LAZY_NESTING with a ResolveError, never a stack overflow.
+describe('stack depth: nested reads through lazy objects are bounded', () => {
+  it('counting the keys of a chain of patches past the bound is a ResolveError', () => {
+    let o: Obj = new Obj(new Map([['x', new Slot('x', [new Scalar('1', 'number', false)], ['x'])]]))
+    for (let i = 0; i < 20_000; i++) o = new Patch(o, `k${i}`, undefined)
+    let err: unknown
+    try {
+      o.nkeys()
+    } catch (e) {
+      err = e
+    }
+    expect(err).toBeInstanceOf(ResolveError)
+    expect((err as Error).message).toMatch(/resolution nested too deeply: more than 1000 nested reads/)
+    // Within the bound it answers.
+    let p: Obj = new Obj(new Map([['x', new Slot('x', [new Scalar('1', 'number', false)], ['x'])]]))
+    for (let i = 0; i < MAX_LAZY_NESTING - 10; i++) p = new Patch(p, `k${i}`, undefined)
+    expect(p.nkeys()).toBe(1)
+    expect(p.getField('x')).toBeDefined() // a field read runs as a task: no bound
+  })
 })
 
 describe('§10.2 item 10: a deep path is looked up once per level', () => {
@@ -437,6 +470,35 @@ describe('§10.2 item 8: parse-time writes copy nothing', () => {
     expect(tree.getField('a')!.stack[0]).toBeInstanceOf(Obj)
     expect((tree.getField('a')!.stack[0] as Obj).getField('k')!.stack.length).toBe(N)
     expect(work('a.k = [${?u}]\n'.repeat(N))).toBeLessThan(50 * N) // copying: ~1,000 × N
+  })
+  // An included document is built (and frozen) on its own, so objects it
+  // brings answer "resolved" from a cache. A later write in the including
+  // file must not merge into them in place (review of xx.hocon#150 round 3).
+  const withInclude = (inc: string, main: string, run: (file: string) => unknown) => {
+    const dir = mkdtempSync(join(tmpdir(), 'ts-hocon-f5-'))
+    try {
+      writeFileSync(join(dir, 'inc.conf'), inc)
+      writeFileSync(join(dir, 'main.conf'), main)
+      return run(join(dir, 'main.conf'))
+    } finally {
+      rmSync(dir, { recursive: true })
+    }
+  }
+  it('a write into an object an include brought keeps the write (the included object is not changed in place)', () => {
+    const main = 'r = ${q.n.p}\nq = ${a}\na = 5\ninclude "inc.conf"\na.n.z = ${c}\nc = 7\n'
+    expect(withInclude('a { n { p = 1 } }\n', main, (f) => parseFile(f, { env: {} }).toObject())).toEqual({
+      r: 1,
+      q: { n: { p: 1, z: 7 } },
+      a: { n: { p: 1, z: 7 } },
+      c: 7,
+    })
+  })
+  it('the same through a deferred resolve', () => {
+    const main = 'a = 0\ninclude "inc.conf"\na.b.y = ${r}\nr = 2\n'
+    const got = withInclude('a.b.x = 1\n', main, (f) =>
+      parseFile(f, { env: {}, resolveSubstitutions: false }).resolve().toObject(),
+    )
+    expect(got).toEqual({ a: { b: { x: 1, y: 2 } }, r: 2 })
   })
   it('F5 merges into the existing object at every level', () => {
     const tree = build('a { b { x = 1 } }\na.b.y = 2\na { b { z = 3 }, c = 4 }\n')

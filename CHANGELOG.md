@@ -129,15 +129,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nested too deeply for the engine into a `ResolveError` instead of a
   `RangeError`, as `parse` already turned it into a `ParseError`.
 - Long chains of substitutions no longer use the engine's stack: the resolver
-  keeps its own stack of pending lookups, so a chain of aliases or overrides
-  thousands of levels deep (`t_i = ${t_(i-1)}`, `b_i = ${b_(i-1)} { x = i }`
+  keeps its own stack of pending lookups, and a field read through a chain of
+  merged or substituted objects runs the same way, so a chain of aliases or
+  overrides thousands of levels deep (`t_i = ${t_(i-1)}`, `b_i = ${b_(i-1)} {}`,
   written in any order) resolves instead of failing with "input is nested too
-  deeply". Reading a field through a long chain of merged or substituted
-  objects is still a nested read; past 3,000 nested reads (about 1,500 levels
-  of `b_i = ${b_(i-1)} {}`, 1,000 of `a = ${a} { … }`) the resolve fails with a
-  `ResolveError` ("resolution nested too deeply: more than 3000 levels of
-  merged or substituted objects") instead of exhausting the stack.
-  **Workaround**: shorten the chain, or write the merged object out.
+  deeply". The few reads that still nest (listing or counting the keys of a
+  long chain of restricted objects) fail past 1,000 nested reads with a
+  `ResolveError` ("resolution nested too deeply") instead of exhausting the
+  stack. **Workaround**: shorten the chain.
 
 ### Fixed
 
