@@ -108,6 +108,7 @@ if (!existsSync(FIXTURE_DIR)) {
       }
 
       it(gap === undefined ? testName : `${testName} (known gap: see KNOWN_GAPS)`, () => {
+        if (gap !== undefined) warnIfStaleMarker(filename, gap)
         // A key the runner does not know fails the scenario, not skips it.
         expect(scenarioKeyProblems(scenario), 'keys this runner does not know').toEqual([])
         if (gap !== undefined) {
@@ -145,7 +146,6 @@ if (!existsSync(FIXTURE_DIR)) {
           expect(result.isResolved()).toBe(scenario.expect.isResolved)
         }
 
-        if (gap !== undefined) warnIfStaleMarker(filename, gap)
         const verdict = gapVerdict(gap, successFailures(result, scenario))
         if (verdict !== undefined) expect.fail(verdict)
       })
