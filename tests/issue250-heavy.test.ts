@@ -14,8 +14,9 @@ const dist = fileURLToPath(new URL('../dist/index.js', import.meta.url))
 
 type Outcome = { outcome: string; message?: string }
 
-function run(shape: string, n: number, opts: { stack?: boolean; toObject?: boolean; heapMB?: number } = {}): Outcome {
-  const flags = [`--max-old-space-size=${opts.heapMB ?? 6144}`, ...(opts.stack ? ['--stack-size=7000'] : [])]
+function run(shape: string, n: number, opts: { stack?: boolean; stackKB?: number; toObject?: boolean; heapMB?: number } = {}): Outcome {
+  const stack = opts.stackKB !== undefined ? [`--stack-size=${opts.stackKB}`] : opts.stack ? ['--stack-size=7000'] : []
+  const flags = [`--max-old-space-size=${opts.heapMB ?? 6144}`, ...stack]
   const out = execFileSync(process.execPath, [...flags, child, dist, shape, String(n), opts.toObject ? 'toObject' : ''], {
     encoding: 'utf8',
     timeout: 300_000,
@@ -48,6 +49,10 @@ describe.runIf(process.env.HOCON_HEAVY_TESTS === '1')('ts.hocon#250 at the limit
 
   it('c_i at 4,500 with a raised stack ends in a ResolveError, not out of memory', () => {
     expect(run('c', 4500, { stack: true })).toEqual({ outcome: 'ResolveError', message: workingSet })
+  })
+
+  it('caching a value walks it without recursion: a 900-link chain loads on a small stack', () => {
+    expect(run('obj', 900, { stackKB: 180 })).toEqual({ outcome: 'loads' })
   })
 
   it('the limits fire within a 2 GB heap, as the README says', () => {

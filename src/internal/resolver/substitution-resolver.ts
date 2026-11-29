@@ -294,16 +294,38 @@ export class SubstitutionResolver {
    * value budget charges and its error names.
    */
   private cacheValueAt(node: PathCacheNode, path: string[], keyLen: number, value: HoconValue): void {
-    this.chargeValueBudget(() => stringSegmentsToKey(path), value, Math.floor(keyLen / 16))
-    PathCache.put(node, false, value)
-    if (value.kind !== 'object') return
-    for (const [childKey, child] of value.fields) {
-      path.push(childKey)
-      try {
-        this.cacheValueAt(this.cache.child(node, childKey), path, keyLen + 1 + stringSegmentsToKey([childKey]).length, child)
-      } finally {
-        path.pop()
+    // Iterative, in the order a recursion would take: a value, then each of
+    // its fields in turn; a field's node is made just before it is cached.
+    type Item = { parent: PathCacheNode; key: string; keyLen: number; value: HoconValue; depth: number }
+    const base = path.length
+    const visit = (n: PathCacheNode, len: number, v: HoconValue, pending: Item[]): void => {
+      this.chargeValueBudget(() => stringSegmentsToKey(path), v, Math.floor(len / 16))
+      PathCache.put(n, false, v)
+      if (v.kind !== 'object') return
+      const fields = Array.from(v.fields)
+      for (let i = fields.length - 1; i >= 0; i--) {
+        const [k, child] = fields[i]!
+        pending.push({ parent: n, key: k, keyLen: len + 1 + stringSegmentsToKey([k]).length, value: child, depth: path.length })
       }
+    }
+    const pending: Item[] = []
+    try {
+      visit(node, keyLen, value, pending)
+      while (pending.length > 0) {
+        const it = pending.pop()!
+        path.length = it.depth
+        path.push(it.key)
+        if (it.value.kind === 'object') {
+          visit(this.cache.child(it.parent, it.key), it.keyLen, it.value, pending)
+        } else {
+          // Nothing below it: cached as a bare value, in the same order.
+          this.cache.reserve(it.parent, it.key)
+          this.chargeValueBudget(() => stringSegmentsToKey(path), it.value, Math.floor(it.keyLen / 16))
+          this.cache.putLeaf(it.parent, it.key, it.value)
+        }
+      }
+    } finally {
+      path.length = base
     }
   }
 

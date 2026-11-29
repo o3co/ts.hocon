@@ -703,7 +703,7 @@ function scalarToJs(raw: string, valueType: ScalarValueType): unknown {
  * hole in a sparse array stays a hole), the next index, and where the result
  * goes in its parent.
  */
-type ToJsFrame = { kids: ReadonlyArray<HoconValue | undefined>; keys: string[] | undefined; out: unknown[]; i: number; at: number }
+type ToJsFrame = { v: HoconValue; kids: ReadonlyArray<HoconValue | undefined>; keys: string[] | undefined; out: unknown[]; i: number; at: number }
 
 /**
  * Converts a value to plain JS. Iterative, so a value nested deeper than the
@@ -712,10 +712,18 @@ type ToJsFrame = { kids: ReadonlyArray<HoconValue | undefined>; keys: string[] |
  */
 function hoconToJs(root: HoconValue, nullPrototype = false): unknown {
   if (root.kind === 'scalar') return scalarToJs(root.raw, root.valueType)
+  // The containers being converted, root to top: a value that holds itself
+  // (only a hand-built Config can) would otherwise never finish.
+  const onPath = new Set<HoconValue>([root])
+  // An own data property, as map() and Array.from() made: assignment could
+  // reach a setter inherited from Array.prototype.
+  const put = (out: unknown[], at: number, value: unknown): void => {
+    Object.defineProperty(out, at, { value, writable: true, enumerable: true, configurable: true })
+  }
   const open = (v: HoconValue, at: number): ToJsFrame => {
-    if (v.kind === 'array') return { kids: v.items, keys: undefined, out: new Array(v.items.length), i: 0, at }
+    if (v.kind === 'array') return { v, kids: v.items, keys: undefined, out: new Array(v.items.length), i: 0, at }
     const fields = (v as HoconValue & { kind: 'object' }).fields
-    return { kids: Array.from(fields.values()), keys: Array.from(fields.keys()), out: [], i: 0, at }
+    return { v, kids: Array.from(fields.values()), keys: Array.from(fields.keys()), out: [], i: 0, at }
   }
   const stack: ToJsFrame[] = [open(root, -1)]
   for (;;) {
@@ -724,15 +732,19 @@ function hoconToJs(root: HoconValue, nullPrototype = false): unknown {
       const at = f.i++
       if (!(at in f.kids)) continue // a hole in a sparse array
       const child = f.kids[at]!
-      if (child.kind === 'scalar') f.out[at] = scalarToJs(child.raw, child.valueType)
-      else if (child.kind === 'array' || child.kind === 'object') stack.push(open(child, at))
-      else f.out[at] = undefined // not a value, as before
+      if (child.kind === 'scalar') put(f.out, at, scalarToJs(child.raw, child.valueType))
+      else if (child.kind === 'array' || child.kind === 'object') {
+        if (onPath.has(child)) throw new ConfigError('toObject: the value contains a cycle', '')
+        onPath.add(child)
+        stack.push(open(child, at))
+      } else put(f.out, at, undefined) // not a value, as before
       continue
     }
     const value = f.keys === undefined ? f.out : objectToJs(f.keys, f.out, nullPrototype)
     stack.pop()
+    onPath.delete(f.v)
     if (stack.length === 0) return value
-    stack[stack.length - 1]!.out[f.at] = value
+    put(stack[stack.length - 1]!.out, f.at, value)
   }
 }
 

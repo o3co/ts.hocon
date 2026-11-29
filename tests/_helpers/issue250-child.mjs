@@ -17,6 +17,12 @@ const shapes = {
     for (let i = 1; i <= n; i++) s += `s${i} = { x = \${w${i - 1}} }\nw${i} = \${s${i}} \${s${i}}\n`
     return s
   },
+  // obj_i = { v = ${obj_(i-1)} }, obj0 first: a chain of objects, cached deep.
+  obj: n => {
+    let s = 'obj0 = { v = 1 }\n'
+    for (let i = 1; i <= n; i++) s += `obj${i} = { v = \${obj${i - 1}} }\n`
+    return s
+  },
   // n copies of a 1,000-key object: (n + 1) × 1,001 cached paths, few objects.
   tpl: n => {
     let s = 't = {' + Array.from({ length: 1000 }, (_, i) => `k${i} = ${i}`).join(', ') + '}\n'

@@ -17,7 +17,7 @@
  * are in issue250-heavy.test.ts (HOCON_HEAVY_TESTS=1, run in their own CI job).
  */
 import { describe, expect, it } from 'vitest'
-import { Config, fromMap, parse, ResolveError } from '../src/index.js'
+import { Config, ConfigError, fromMap, parse, ResolveError } from '../src/index.js'
 import type { HoconValue } from '../src/value.js'
 import { PathCache } from '../src/internal/resolver/path-cache.js'
 
@@ -97,6 +97,38 @@ describe('ts.hocon#250: toObject converts deep values iteratively', () => {
     expect(x).toEqual({ leaf: 1 })
   })
 
+  it('throws ConfigError on a value that holds itself, and converts a shared one', () => {
+    const one: HoconValue = { kind: 'scalar', raw: '1', valueType: 'number' }
+    const shared: HoconValue = { kind: 'array', items: [one] }
+    const ok = new Config({ kind: 'object', fields: new Map([['a', shared], ['b', { kind: 'array', items: [shared, shared] }]]) }, { resolved: true })
+    expect(ok.toObject()).toEqual({ a: [1], b: [[1], [1]] })
+    const loop = { kind: 'object', fields: new Map<string, HoconValue>() } as HoconValue & { kind: 'object' }
+    loop.fields.set('self', loop)
+    expect(() => new Config({ kind: 'object', fields: new Map([['a', loop]]) }, { resolved: true }).toObject()).toThrow(ConfigError)
+  })
+
+  it('makes own data properties, whatever Array.prototype defines', () => {
+    const intercepted: unknown[] = []
+    const cfg = parse('a = [1, [2]]\nb { c = 3 }')
+    let out: { a: unknown[]; b: { c: number } }
+    // Only the conversion runs while Array.prototype has the accessor; the
+    // assertions run after it is removed.
+    Object.defineProperty(Array.prototype, '0', {
+      configurable: true,
+      get() { return 'inherited' },
+      set(v) { intercepted.push(v) },
+    })
+    try {
+      out = cfg.toObject() as { a: unknown[]; b: { c: number } }
+    } finally {
+      delete (Array.prototype as unknown as Record<string, unknown>)['0']
+    }
+    expect(Object.getOwnPropertyDescriptor(out.a, '0')?.value).toBe(1)
+    expect(Object.getOwnPropertyDescriptor(out.a[1] as unknown[], '0')?.value).toBe(2)
+    expect(out.b.c).toBe(3)
+    expect(intercepted).toEqual([])
+  })
+
   it('keeps the holes of a sparse array', () => {
     // eslint-disable-next-line no-sparse-arrays
     const out = fromMap({ a: [, 1, , { b: [, 2] }] }).toObject() as { a: unknown[] }
@@ -130,6 +162,29 @@ describe('ts.hocon#250: the resolver cache is keyed by path segments', () => {
     // Both are cached under the path L, in separate entries.
     const cfg = parse('a = ${?L}\nb = ${?L[]}\nc = ${?L}\nd = ${?L[]}\n', { env: { L: 's', L_0: 'p', L_1: 'q' } })
     expect(cfg.toObject()).toEqual({ a: 's', b: ['p', 'q'], c: 's', d: ['p', 'q'] })
+  })
+
+  it('PathCache: a bare value becomes a node when something is cached below it', () => {
+    const cache = new PathCache(() => {
+      throw new Error('limit')
+    })
+    const one = { kind: 'scalar', raw: '1', valueType: 'number' } as const
+    const two = { kind: 'scalar', raw: '2', valueType: 'number' } as const
+    const root = cache.node([])
+    cache.reserve(root, 'a')
+    cache.putLeaf(root, 'a', one)
+    expect(cache.get(['a'], false)).toBe(one)
+    expect(cache.get(['a'], true)).toBeUndefined()
+    expect(cache.get(['a', 'b'], false)).toBeUndefined()
+    cache.set(['a', 'b'], false, two)
+    expect(cache.get(['a'], false)).toBe(one)
+    expect(cache.get(['a', 'b'], false)).toBe(two)
+    cache.delete(['a', 'b'])
+    expect(cache.has(['a', 'b'], false)).toBe(false)
+    cache.reserve(root, 'c')
+    cache.putLeaf(root, 'c', two)
+    cache.delete(['c'])
+    expect(cache.has(['c'], false)).toBe(false)
   })
 
   it('PathCache: an entry, its list form and the entries below it are separate', () => {
