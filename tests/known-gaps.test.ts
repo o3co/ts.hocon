@@ -13,7 +13,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { load as loadYaml } from 'js-yaml'
 import type { Scenario } from './_helpers/yaml-scenario.js'
-import { executeOps, scenarioKeyProblems, successFailures } from './_helpers/deferred-resolution-runner.js'
+import { executeOps, getterFailures, matchesCategory, scenarioKeyProblems, successFailures } from './_helpers/deferred-resolution-runner.js'
+import { ParseError, ResolveError } from '../src/errors.js'
+import { parse, parseStringWithOptions } from '../src/parse.js'
 import { gapVerdict, missingMessage, planGapCases, unpublishedTitle } from './_helpers/known-gaps.js'
 import type { Failure, KnownGap } from './_helpers/known-gaps.js'
 
@@ -275,5 +277,116 @@ describe('the typed number readers (expectDouble, probe)', () => {
       'b expectError=TypeError probe=double via getNumber: wrong-error',
       'b expectError=TypeError probe=double via zod z.number(): wrong-error',
     ])
+  })
+})
+
+describe('the runner on malformed scenarios and the other readers', () => {
+  const base = (): Scenario => loadYaml(numberScenario('1.0')) as Scenario
+  const checks = (fs: Failure[]) => fs.map(x => `${x.check}: ${x.kind}`)
+
+  it('a part of the scenario that is not a mapping, or a path that is not a string, fails', () => {
+    const s = base()
+    ;(s.sources as Record<string, unknown>).bad = 'a = 1'
+    s.expect.getter = ['a' as never, { expectInt: 1 } as never]
+    expect(scenarioKeyProblems(s)).toEqual([
+      'sources.bad is not a mapping',
+      'getter[0] is not a mapping',
+      'getter[1]: path is not a string',
+    ])
+    const t = base() as unknown as Record<string, unknown>
+    t.expect = 'success'
+    t.sources = undefined
+    t.build = { op: 'take' }
+    expect(scenarioKeyProblems(t as unknown as Scenario)).toEqual([
+      'sources is not a non-empty mapping',
+      'build is not a list',
+      'expect is not a mapping',
+    ])
+    const u = base()
+    u.build = [null as never]
+    u.expect.getter = {} as never
+    expect(scenarioKeyProblems(u)).toEqual(['build[0]: unknown op undefined', 'expect.getter is not a list'])
+  })
+
+  it('an unknown alias, or no "result", is an error of the build', () => {
+    const srcs = base().sources
+    const at = (build: unknown[]) => {
+      const { errorAt, error } = executeOps(build as never, srcs)
+      return [errorAt, String(error)]
+    }
+    expect(at([{ op: 'take', source: 'x', as: 'result' }])).toEqual([0, 'Error: Unknown source alias: x'])
+    expect(at([{ op: 'withFallback', this: 'x', other: 'receiver', as: 'result' }])).toEqual([0, 'Error: Unknown alias: x'])
+    expect(at([{ op: 'withFallback', this: 'receiver', other: 'x', as: 'result' }])).toEqual([0, 'Error: Unknown alias: x'])
+    expect(at([{ op: 'resolve', this: 'x', as: 'result' }])).toEqual([0, 'Error: Unknown alias: x'])
+    expect(at([{ op: 'resolveWith', this: 'x', source: 'receiver', as: 'result' }])).toEqual([0, 'Error: Unknown alias: x'])
+    expect(at([{ op: 'resolveWith', this: 'receiver', source: 'x', as: 'result' }])).toEqual([0, 'Error: Unknown alias: x'])
+    expect(at([{ op: 'extract', this: 'x', path: 'a', as: 'result' }])).toEqual([0, 'Error: Unknown alias: x'])
+    expect(() => executeOps([], srcs)).toThrow(/did not produce a "result" alias/)
+  })
+
+  it('resolve and resolveWith pass their options, with the defaults when absent', () => {
+    const srcs = { r: { parseString: 'a = ${m}', parseOptions: { resolveSubstitutions: false } }, s: { parseString: 'm = 1' } }
+    expect(String(executeOps([{ op: 'resolve', this: 'r', as: 'result' }], srcs).error)).toMatch(/could not resolve/)
+    const kept = executeOps([{ op: 'resolve', this: 'r', allowUnresolved: true, useSystemEnvironment: false, as: 'result' }], srcs)
+    expect(kept.error).toBeNull()
+    expect(kept.result.isResolved()).toBe(false)
+    const withS = executeOps([{ op: 'resolveWith', this: 'r', source: 's', as: 'result' }], srcs)
+    expect(withS.result.getNumber('a')).toBe(1)
+    const withOpts = executeOps(
+      [{ op: 'resolveWith', this: 'r', source: 's', allowUnresolved: true, useSystemEnvironment: false, as: 'result' }],
+      srcs,
+    )
+    expect(withOpts.result.getNumber('a')).toBe(1)
+  })
+
+  it('a reader that throws a non-Error is shown with String()', () => {
+    const config = { getString: () => { throw 'boom' } } as never
+    expect(getterFailures(config, { path: 'a', expectString: 'x' })[0]!.detail).toBe('want "x", got boom')
+  })
+
+  it('Missing, NotResolved with a probe, and the float, boolean and null readers', () => {
+    const c = parse('a = 1.25\nb = yes\nn = null')
+    expect(getterFailures(c, { path: 'z', expectError: 'Missing' })).toEqual([])
+    expect(checks(getterFailures(c, { path: 'a', expectError: 'Missing' }))).toEqual([
+      'a expectError=Missing via has: wrong-value',
+    ])
+    expect(getterFailures(c, { path: 'a', expectFloat: 1.25 })).toEqual([])
+    expect(checks(getterFailures(c, { path: 'a', expectFloat: 2 }))).toEqual(['a expectFloat via getNumber: wrong-value'])
+    expect(getterFailures(c, { path: 'b', expectBoolean: true })).toEqual([])
+    expect(getterFailures(c, { path: 'n', expectNull: true })).toEqual([])
+    expect(checks(getterFailures(c, { path: 'a.x', expectNull: true }))).toEqual(['a.x expectNull via toObject: wrong-value'])
+    const u = parseStringWithOptions('a = ${m}', { resolveSubstitutions: false })
+    expect(getterFailures(u, { path: 'a', probe: 'int', expectError: 'NotResolved' })).toEqual([])
+    expect(checks(getterFailures(c, { path: 'a', probe: 'double', expectError: 'NotResolved' }))).toEqual([
+      'a expectError=NotResolved probe=double via getNumber: no-error',
+      'a expectError=NotResolved probe=double via zod z.number(): no-error',
+    ])
+  })
+
+  it('a failure names what was wanted and what came, as text', () => {
+    const c = parse('s = x')
+    const [f] = getterFailures(c, { path: 's', expectString: 'y' })
+    expect(f!.detail).toBe('want "y", got "x"')
+    // A value JSON cannot write is shown with String().
+    const [g] = getterFailures(c, { path: 's', expectArray: [10n] as never })
+    expect(g!.detail).toMatch(/^want 10, got ConfigError/)
+  })
+
+  it('the JSON comparison is a check', () => {
+    const s = base()
+    s.expect.getter = undefined
+    s.expect.json = '{"a": "2.0"}'
+    const { result } = executeOps(s.build, s.sources)
+    expect(checks(successFailures(result, s))).toEqual(['json: wrong-value'])
+  })
+
+  it('matchesCategory: ParseError, and an unknown category never matches', () => {
+    expect(matchesCategory(new ParseError('x', 1, 1), 'ParseError')).toBe(true)
+    expect(matchesCategory(new ParseError('x', 1, 1), 'Overflow')).toBe(false)
+    expect(matchesCategory('not an Error', 'ParseError')).toBe(false)
+    // TypeError: a ResolveError or ParseError saying "cannot concatenate".
+    expect(matchesCategory(new ResolveError('cannot concatenate', 'a', 1, 1), 'TypeError')).toBe(true)
+    expect(matchesCategory(new ParseError('cannot concatenate', 1, 1), 'TypeError')).toBe(true)
+    expect(matchesCategory(new Error('cannot concatenate'), 'TypeError')).toBe(false)
   })
 })

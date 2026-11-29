@@ -49,7 +49,10 @@ export function scenarioKeyProblems(scenario: Scenario): string[] {
   for (const k of Object.keys(scenario)) {
     if (!SCENARIO_KEYS.has(k)) problems.push(`unknown scenario key ${JSON.stringify(k)}`)
   }
-  for (const [alias, src] of Object.entries((scenario.sources ?? {}) as Record<string, unknown>)) {
+  const sources = scenario.sources as unknown
+  const sourceEntries = sources !== null && typeof sources === 'object' ? Object.entries(sources) : []
+  if (sourceEntries.length === 0) problems.push('sources is not a non-empty mapping')
+  for (const [alias, src] of sourceEntries) {
     if (src === null || typeof src !== 'object') {
       problems.push(`sources.${alias} is not a mapping`)
       continue
@@ -67,11 +70,16 @@ export function scenarioKeyProblems(scenario: Scenario): string[] {
       }
     }
   }
-  ;((scenario.build ?? []) as Array<{ op?: unknown }>).forEach((op, i) => {
-    if (!OPS.has(String(op?.op))) problems.push(`build[${i}]: unknown op ${JSON.stringify(op?.op)}`)
-  })
+  const build = scenario.build as unknown
+  if (!Array.isArray(build)) problems.push('build is not a list')
+  else {
+    build.forEach((op: unknown, i) => {
+      const name = op !== null && typeof op === 'object' ? (op as { op?: unknown }).op : undefined
+      if (!OPS.has(String(name))) problems.push(`build[${i}]: unknown op ${JSON.stringify(name)}`)
+    })
+  }
   const exp = scenario.expect as unknown
-  if (exp === null || typeof exp !== 'object') return ['expect is not a mapping']
+  if (exp === null || typeof exp !== 'object') return [...problems, 'expect is not a mapping']
   for (const k of Object.keys(exp)) {
     if (!EXPECT_KEYS.has(k)) problems.push(`unknown expect key ${JSON.stringify(k)}`)
   }
