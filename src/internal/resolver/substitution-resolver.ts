@@ -160,7 +160,7 @@ export class SubstitutionResolver {
       else st = held
     }
     let merged: Stack | undefined
-    let keeps = false // merged keeps an unresolved entry (§8.2), tracked as it grows
+    let hasUnresolved = false // merged holds an Unresolved entry, tracked as it grows
     let owned = false // merged is a list of this walk's own
     let own: Overlay | undefined // the walk's own merge overlay (§10.2)
     const folded = new Folded() // §10.2 item 9
@@ -174,7 +174,7 @@ export class SubstitutionResolver {
         // no view.
         const inner = st.length > 1 ? view.with(slot, this.substitutes.get(st, i + 1)) : view
         r = e instanceof Subst ? yield this.resolveSubst(e, inner, restrict) : yield this.resolveConcat(e, inner)
-      } else if (merged !== undefined && shadowed(merged, e, keeps)) {
+      } else if (merged !== undefined && shadowed(merged, e, merged.length > 1 && hasUnresolved)) {
         continue // W2 shadow skip
       } else if (e instanceof Obj) {
         r = yield this.resolveObj(e, view, restrict) // W4 forward
@@ -198,7 +198,7 @@ export class SubstitutionResolver {
       if (merged === undefined) {
         merged = rs
         owned = false
-        keeps = keepsUnresolved(rs)
+        hasUnresolved = rs.some((x) => x instanceof Unresolved)
       } else if (
         merged.length === 1 &&
         rs.length === 1 &&
@@ -213,7 +213,7 @@ export class SubstitutionResolver {
           owned = true
         }
         own.append(rs[0])
-        keeps = false
+        hasUnresolved = false
       } else if (merged.length > 1 || rs.length > 1 || rs[0] instanceof Unresolved || merged[0] instanceof Unresolved) {
         // F3 / F4 / F7 append (F2 cannot apply: W1 cut above), into a list of
         // the walk's own, so a long stack is not copied per entry (§10.2).
@@ -223,13 +223,12 @@ export class SubstitutionResolver {
         }
         for (const x of rs) {
           merged.push(x)
-          if (x instanceof Unresolved) keeps = true
+          if (x instanceof Unresolved) hasUnresolved = true
         }
-        keeps &&= merged.length > 1
       } else {
         merged = fallback(merged, rs, true)
         owned = false
-        keeps = keepsUnresolved(merged) // one entry on each side: short
+        hasUnresolved = merged.some((x) => x instanceof Unresolved) // one entry on each side: short
       }
     }
     if (merged === undefined) return MISSING
@@ -824,8 +823,8 @@ function peekIgnores(merged: Stack, k: string): boolean {
  * §3.2 W2: `e` is a non-empty object every key of which is shadowed by
  * `merged`: one object, or a kept stack (§8.2) with an object on top
  * (w2kept) [LB ConfigDelayedMerge.java:140-148; allKeysShadowed :183-197].
- * `keeps` is whether merged keeps an unresolved entry, which the walk tracks
- * as merged grows (a rescan per entry made a long stack quadratic).
+ * `keeps` is `keepsUnresolved(merged)`, from what the walk tracks as merged
+ * grows (a rescan per entry made a long stack quadratic).
  */
 function shadowed(merged: Stack, e: Val, keeps: boolean): boolean {
   if (!(merged[0] instanceof Obj)) return false
