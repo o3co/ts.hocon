@@ -397,7 +397,7 @@ describe('the deferred API around resolved trees', () => {
   it('resolveWith reads lists from a resolved source', () => {
     expect(deferred(`x = ${D}{a}`).resolveWith(fromMap({ a: [1, [2]] })).toObject()).toEqual({ x: [1, [2]] })
   })
-  it('a resolved value nested past MAX_VALUE_DEPTH is a ResolveError naming the origin, on any stack', () => {
+  it('a resolved value nested past MAX_VALUE_DEPTH is a ResolveError naming the origin', () => {
     const n = 20_000
     const lines = [`c0 = ${D}{?c${n}}`]
     for (let i = 1; i <= n; i++) lines.push(`c${i} = { v = ${D}{?c${i - 1}} }`)

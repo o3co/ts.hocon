@@ -85,8 +85,7 @@ export class NestingError extends ResolveError {
         (kind === 'reads'
           ? `resolution nested too deeply: more than ${MAX_LAZY_NESTING} nested reads through merged or substituted objects ` +
             '(shorten the chain of substitutions)'
-          : `resolved value nested too deeply: more than ${MAX_VALUE_DEPTH} levels of objects and lists ` +
-            '(shorten the chain of substitutions)'),
+          : `resolved value nested too deeply: more than ${MAX_VALUE_DEPTH} levels of objects and lists`),
       '',
       0,
       0,
@@ -100,12 +99,15 @@ export class NestingError extends ResolveError {
 }
 
 /**
- * The deepest a resolved value may nest (objects and lists), counted while it
- * is converted to public values. Substitutions can build a value far deeper
- * than the document (a chain `c_i = { v = ${c_(i-1)} }` nests one level per
- * line, and every field holds its own copy, so the output grows as the square
- * of its depth). Without a count the cut-off was wherever the engine's stack
- * ran out, which depends on the caller; now it is this number on every host.
+ * The deepest a resolved value may nest (objects and lists, the root object
+ * included), counted while it is converted to public values. It holds for a
+ * document nested this deep too, though the parser's own depth guard (see
+ * internal/depth) usually stops one first. Substitutions can build a value
+ * far deeper than the document (a chain `c_i = { v = ${c_(i-1)} }` nests one
+ * level per line, and every field holds its own copy, so the output grows as
+ * the square of its depth). Without a count the cut-off was wherever the
+ * engine's stack ran out, which depends on the caller; now it is this number
+ * on every host.
  */
 export const MAX_VALUE_DEPTH = 3000
 

@@ -518,6 +518,11 @@ describe('stack depth: the outcome does not depend on the caller\'s stack', () =
     expect(typeof shallow).toBe('object')
     expect(nearlyFull(() => outcome(nestedChain(1500)))).toEqual(shallow)
   })
+  // nestedChain(n): the root, w, then c_n … c_0 down `v`: n + 2 objects.
+  it(`exactly ${MAX_VALUE_DEPTH} levels of objects resolve; one more is the typed error`, { timeout: 120_000 }, () => {
+    expect(typeof outcome(nestedChain(MAX_VALUE_DEPTH - 2))).toBe('object')
+    expect(outcome(nestedChain(MAX_VALUE_DEPTH - 1))).toMatch(/^ResolveError: resolved value nested too deeply: more than 3000 levels/)
+  })
   it(`past MAX_VALUE_DEPTH (${MAX_VALUE_DEPTH}) it is the same typed error with almost no stack left`, { timeout: 120_000 }, () => {
     const src = nestedChain(MAX_VALUE_DEPTH + 50)
     const shallow = outcome(src)

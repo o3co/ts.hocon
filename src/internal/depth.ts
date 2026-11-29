@@ -12,7 +12,10 @@
  *
  * Deeply nested *documents* get no such cap: refusing a 65-level JSON document
  * would be a claim about the format, not about a name we invented a mapping
- * for. They get {@link guardStackDepth} instead, which turns the engine's
+ * for. (A *resolved value*, which substitutions can build far deeper than any
+ * document, is capped at `MAX_VALUE_DEPTH` = 3,000 levels in the resolver, the
+ * same on every host; a document that deep has usually met the guard below
+ * first.) They get {@link guardStackDepth} instead, which turns the engine's
  * `RangeError` into whichever error the calling entry point's contract names —
  * `ParseError` from `parse`, `ConfigError` from `fromMap` and the adapters. The
  * guard takes that as a parameter rather than choosing, because the two entry

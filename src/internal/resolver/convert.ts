@@ -45,7 +45,8 @@ export class Placeholder {
  */
 export function fromHocon(v: HoconValue, path: Path): Val {
   type Node = { readonly v: HoconValue; readonly path: Path }
-  return postOrder<Node, Val>(
+  type Built = { readonly v: Val; readonly path: Path }
+  return postOrder<Node, Built>(
     { v, path },
     ({ v: x, path: p }) =>
       x.kind === 'object'
@@ -54,17 +55,17 @@ export function fromHocon(v: HoconValue, path: Path): Val {
           ? x.items.map((c) => ({ v: c, path: p }))
           : undefined,
     ({ v: x, path: p }, kids) => {
-      if (x.kind === 'array') return new Lst(kids)
-      if (x.kind !== 'object') return new Scalar(x.raw, x.valueType, !UNQUOTED.has(x))
+      if (x.kind === 'array') return { v: new Lst(kids.map((c) => c.v)), path: p }
+      if (x.kind !== 'object') return { v: new Scalar(x.raw, x.valueType, !UNQUOTED.has(x)), path: p }
       const fields = new Map<string, Slot>()
       let i = 0
       for (const k of x.fields.keys()) {
-        const kp = [...p, k]
-        fields.set(k, new Slot(k, [kids[i++]!], kp))
+        const kid = kids[i++]! // its path is this field's, made once
+        fields.set(k, new Slot(k, [kid.v], kid.path))
       }
-      return new Obj(fields, IGNORES_FALLBACKS.has(x))
+      return { v: new Obj(fields, IGNORES_FALLBACKS.has(x)), path: p }
     },
-  )
+  ).v
 }
 
 /** A resolved public object as a model tree (complete before it is frozen). */
@@ -90,9 +91,10 @@ export function postOrder<T, R>(
   while (todo.length > 0) {
     const top = todo[todo.length - 1]!
     if (top.kids === undefined) {
-      const kids = children(top.x) ?? []
+      const listed = children(top.x) // undefined for a leaf
+      if (listed !== undefined && top.depth > maxDepth) throw new NestingError(undefined, 'value') // a container past the bound
+      const kids = listed ?? []
       top.kids = kids
-      if (kids.length > 0 && top.depth >= maxDepth) throw new NestingError(undefined, 'value')
       for (let i = kids.length - 1; i >= 0; i--) todo.push({ x: kids[i]!, depth: top.depth + 1 })
       continue
     }
