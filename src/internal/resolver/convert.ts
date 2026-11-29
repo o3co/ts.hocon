@@ -277,14 +277,19 @@ export function valContainsPlaceholders(v: unknown): boolean {
   // places (toHocon shares what the resolver shares) is searched once, not
   // once per place. Public values never change, so the answer holds.
   const todo: Array<{ readonly x: unknown; done?: true }> = [{ x: v }]
+  // A placeholder below: every container still open on the path to it holds one.
+  const found = (): true => {
+    for (const t of todo) if (t.done) HOLDS_PLACEHOLDER.set(t.x as HoconValue, true)
+    return true
+  }
   while (todo.length > 0) {
     const top = todo[todo.length - 1]!
     const x = top.x
-    if (x instanceof Placeholder) return true
+    if (x instanceof Placeholder) return found()
     const hv = x as HoconValue
     if ((hv.kind !== 'object' && hv.kind !== 'array') || HOLDS_PLACEHOLDER.has(hv)) {
       todo.pop()
-      if (HOLDS_PLACEHOLDER.get(hv) === true) return true
+      if (HOLDS_PLACEHOLDER.get(hv) === true) return found()
       continue
     }
     if (top.done) {
@@ -294,10 +299,7 @@ export function valContainsPlaceholders(v: unknown): boolean {
     }
     top.done = true
     for (const c of hv.kind === 'object' ? hv.fields.values() : hv.items) {
-      if (c instanceof Placeholder || HOLDS_PLACEHOLDER.get(c as HoconValue) === true) {
-        HOLDS_PLACEHOLDER.set(hv, true)
-        return true
-      }
+      if (c instanceof Placeholder || HOLDS_PLACEHOLDER.get(c as HoconValue) === true) return found()
       todo.push({ x: c })
     }
   }

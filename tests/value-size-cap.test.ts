@@ -66,6 +66,28 @@ const child = (make: string, arg: number, execArgv: string[] = []) => {
   return JSON.parse(r.stdout.trim().split('\n').pop()!) as { out: string; containers: number }
 }
 
+// A resolveWith source that is a resolved Config is expanded once per place
+// (fromHocon): at 5 M places that takes about 2.6 GB, so these run in a
+// child with a raised heap too. `code` is the body of a function of the
+// bundle's exports, returning text.
+const script = (code: string): string => {
+  const prelude = `const refs = (ref, n) => Array(n).fill(ref).join(', ')
+const shared = n => ['e = {}', 'l1 = [' + refs('\${e}', 1000) + ']', 'l2 = [' + refs('\${l1}', 1000) + ']', 'out = [' + refs('\${l2}', 3) + ']', 'pad = [' + refs('\${l1}', 993) + ']', 'pad2 = [' + refs('\${e}', n) + ']'].join('\\n')
+const unres = (s) => h.parseStringWithOptions(s, { env: {}, resolveSubstitutions: false, originDescription: 'big.conf' })
+const outcome = (fn) => { try { const c = fn(); return 'loads, isResolved ' + c.isResolved() } catch (e) { return (e instanceof h.ResolveError ? 'ResolveError' : e.name) + ': ' + e.message } }
+const src3 = () => h.parse(['e = {}', 'l1 = [' + refs('\${e}', 1000) + ']', 'l2 = [' + refs('\${l1}', 1000) + ']'].join('\\n'), { env: {} })
+const recv = (extra) => [...['a', 'b', 'c', 'd'].map((k) => k + ' = \${l2}'), ...Array.from({ length: 995 }, (_, i) => 'f' + i + ' = \${l1}'), extra].join('\\n')
+`
+  const r = spawnSync(process.execPath, ['--max-old-space-size=4096', '--input-type=module', '-e',
+    `const h = await import(process.env.BUNDLE)\n${prelude}\nconsole.log(JSON.stringify((() => { ${code} })()))`], {
+    env: { ...process.env, BUNDLE },
+    encoding: 'utf8',
+    maxBuffer: 1 << 20,
+  })
+  expect(r.status, r.stderr.slice(0, 500)).toBe(0)
+  return JSON.parse(r.stdout.trim().split('\n').pop()!) as string
+}
+
 // 4,005,008 objects and lists, then a list of 993 copies of a 1,001-container
 // list (993,994) and one of `arg` empty objects (1 + arg): 5,000,000 at 997.
 const EXACT = `
@@ -128,7 +150,7 @@ describe('value size: what is counted is the returned value', { timeout: 180_000
   const shared = (n: number) =>
     ['e = {}', `l1 = [${refs(E, 1000)}]`, `l2 = [${refs(L1, 1000)}]`, `out = [${refs(L2, 3)}]`, `pad = [${refs(L1, 993)}]`, `pad2 = [${refs(E, n)}]`].join('\n')
   const unresolved = (src: string) => parseStringWithOptions(src, { env: {}, resolveSubstitutions: false, originDescription: 'big.conf' })
-  const TOO_LARGE = /^big\.conf: resolved value too large: more than 5000000 objects and lists$/
+  const TOO_LARGE_RE = /^big\.conf: resolved value too large: more than 5000000 objects and lists$/
   const outcome = (fn: () => Config): string => {
     try {
       const c = fn()
@@ -142,23 +164,19 @@ describe('value size: what is counted is the returned value', { timeout: 180_000
     expect(outcome(() => parse(shared(997), { env: {}, originDescription: 'big.conf' }))).toBe('loads, isResolved true')
     expect(outcome(() => parse(shared(998), { env: {}, originDescription: 'big.conf' }))).toMatch(/^ValueSizeError: big\.conf: resolved value too large/)
     expect(outcome(() => unresolved(shared(997)).resolve())).toBe('loads, isResolved true')
-    expect(() => unresolved(shared(998)).resolve()).toThrow(TOO_LARGE)
+    expect(() => unresolved(shared(998)).resolve()).toThrow(TOO_LARGE_RE)
   })
 
   it('resolveWith: source-only keys are not counted (probe 1: a 5,000,000-container source, a 2-key receiver)', () => {
-    const source = parse(`${shared(996)}\na = {}\nb = 1`, { env: {} }) // 4,999,003 + 996 + 1 = 5,000,000
-    const r = unresolved('x = ${a}\ny = ${b}').resolveWith(source)
-    expect(r.toObject()).toEqual({ x: {}, y: 1 })
+    // 4,999,003 + 996 + 1 = 5,000,000 in the source
+    expect(script(`const src = h.parse(shared(996) + '\\na = {}\\nb = 1', { env: {} })
+      return JSON.stringify(unres('x = \${a}\\ny = \${b}').resolveWith(src).toObject())`)).toBe('{"x":{},"y":1}')
   })
 
   it('resolveWith: 5,000,000 returned load, 5,000,001 is the typed error', () => {
-    // the source holds 1,002,004; the receiver reads it 999 times
-    const source = parse(['e = {}', `l1 = [${refs(E, 1000)}]`, `l2 = [${refs(L1, 1000)}]`].join('\n'), { env: {} })
-    const receiver = (extra: string) =>
-      [...['a', 'b', 'c', 'd'].map((k) => `${k} = ${L2}`), ...Array.from({ length: 995 }, (_, i) => `f${i} = ${L1}`), extra].join('\n')
-    // 1 + 4 × 1,001,001 + 995 × 1,001 = 5,000,000
-    expect(outcome(() => unresolved(receiver('')).resolveWith(source))).toBe('loads, isResolved true')
-    expect(() => unresolved(receiver('z = {}')).resolveWith(source)).toThrow(TOO_LARGE)
+    // the source holds 1,002,004; the receiver reads it 999 times: 1 + 4 × 1,001,001 + 995 × 1,001 = 5,000,000
+    expect(script(`const s = src3(); return outcome(() => unres(recv('')).resolveWith(s))`)).toBe('loads, isResolved true')
+    expect(script(`const s = src3(); return outcome(() => unres(recv('z = {}')).resolveWith(s))`)).toBe(TOO_LARGE)
   })
 
   it('allowUnresolved: a dropped value shared at many places is searched once, not per place', () => {
@@ -184,18 +202,39 @@ describe('value size: what is counted is the returned value', { timeout: 180_000
   it('allowUnresolved: 5,000,000 returned load, 5,000,001 is the typed error', () => {
     const dropped = `\nu = \${missing}\nzz = [${refs(L2, 3)}, \${missing}]` // 3,003,004 dropped, not counted
     expect(outcome(() => unresolved(shared(997) + dropped).resolve({ allowUnresolved: true }))).toBe('loads, isResolved false')
-    expect(() => unresolved(shared(998) + dropped).resolve({ allowUnresolved: true })).toThrow(TOO_LARGE)
+    expect(() => unresolved(shared(998) + dropped).resolve({ allowUnresolved: true })).toThrow(TOO_LARGE_RE)
     // and resolveWith under allowUnresolved: filtered first, then stripped
-    const source = parse(['e = {}', `l1 = [${refs(E, 1000)}]`, `l2 = [${refs(L1, 1000)}]`].join('\n'), { env: {} })
-    const receiver = (extra: string) =>
-      [...['a', 'b', 'c', 'd'].map((k) => `${k} = ${L2}`), ...Array.from({ length: 995 }, (_, i) => `f${i} = ${L1}`), `u = \${missing}`, `zz = [${L2}, \${missing}]`, extra].join('\n')
-    expect(outcome(() => unresolved(receiver('')).resolveWith(source, { allowUnresolved: true }))).toBe('loads, isResolved false')
-    expect(() => unresolved(receiver('z = {}')).resolveWith(source, { allowUnresolved: true })).toThrow(TOO_LARGE)
+    const au = (extra: string) => `const s = src3(); return outcome(() => unres(recv('u = \${missing}\\nzz = [\${l2}, \${missing}]\\n${extra}')).resolveWith(s, { allowUnresolved: true }))`
+    expect(script(au(''))).toBe('loads, isResolved false')
+    expect(script(au('z = {}'))).toBe(TOO_LARGE)
+  })
+
+  it('allowUnresolved: an object shared between places is stripped once, and stays shared', () => {
+    // p0 holds a placeholder; p20 holds it at 2^20 places
+    const lines = ['p0 = { a = ${m}, b = 1 }']
+    for (let k = 1; k <= 20; k++) lines.push(`p${k} = { l = \${p${k - 1}}, r = \${p${k - 1}} }`)
+    // stripping p0 once per place built millions of objects; now it is stripped once
+    const t = Date.now()
+    const c = unresolved(lines.join('\n')).resolve({ allowUnresolved: true })
+    expect(Date.now() - t).toBeLessThan(10_000)
+    expect(c.isResolved()).toBe(false)
+    expect(c.getValue(`p20${'.l'.repeat(20)}.b`)?.kind).toBe('scalar')
+    expect(c.getValue(`p20${'.r'.repeat(20)}.b`)?.kind).toBe('scalar')
+    expect(c.has(`p20${'.r'.repeat(20)}.a`)).toBe(true) // the placeholder, in the pending view
+  })
+
+  it('a placeholder found deep in a shared value marks every value on the way', () => {
+    // a_i = [a_(i-1)], a_0 = [${m}]: each field holds the chain at its own depth
+    const lines = ['a0 = [${m}]']
+    for (let i = 1; i <= 2000; i++) lines.push(`a${i} = [\${a${i - 1}}]`)
+    const c = unresolved(lines.join('\n')).resolve({ allowUnresolved: true })
+    expect(c.isResolved()).toBe(false)
+    expect(c.keys()).toEqual([]) // every a_i holds the placeholder, so each is dropped
   })
 
   it('a value both too deep and too large is reported as too large (as 1.14.x, which has no depth bound)', () => {
     let s = 'w0 = {q = 1}\n'
     for (let i = 1; i <= 3500; i++) s += `s${i} = {x = \${w${i - 1}}}\nw${i} = \${s${i}} \${s${i}}\n`
-    expect(() => parse(s, { env: {}, originDescription: 'big.conf' })).toThrow(TOO_LARGE)
+    expect(() => parse(s, { env: {}, originDescription: 'big.conf' })).toThrow(TOO_LARGE_RE)
   })
 })

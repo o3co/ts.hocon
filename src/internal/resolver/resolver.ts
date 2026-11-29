@@ -165,11 +165,26 @@ export function treeKeyShape(tree: Tree): HoconObject {
 export function stripPlaceholders(v: HoconObject): { stripped: HoconObject; hadPlaceholders: boolean } {
   // Iterative (see postOrder): an object field is stripped through its own
   // result; any other value holding a placeholder anywhere is dropped whole.
+  // An object shared between places (toHocon shares what the resolver
+  // shares) is stripped once, and its result shared too.
   type Stripped = { readonly stripped: HoconObject; readonly hadPlaceholders: boolean }
-  return postOrder<HoconObject, Stripped>(
-    v,
-    (o) => [...o.fields.values()].filter((x): x is HoconObject => !(x instanceof Placeholder) && x.kind === 'object'),
-    (o, kids) => {
+  type Node = { readonly o: HoconObject; hit?: Stripped }
+  const memo = new Map<HoconObject, Stripped>()
+  return postOrder<Node, Stripped>(
+    { o: v },
+    (node) => {
+      const hit = memo.get(node.o)
+      if (hit !== undefined) {
+        node.hit = hit
+        return undefined
+      }
+      return [...node.o.fields.values()]
+        .filter((x): x is HoconObject => !(x instanceof Placeholder) && x.kind === 'object')
+        .map((o) => ({ o }))
+    },
+    (node, kids) => {
+      if (node.hit !== undefined) return node.hit
+      const o = node.o
       const fields = new Map<string, HoconValue>()
       let had = false
       let i = 0
@@ -184,7 +199,10 @@ export function stripPlaceholders(v: HoconObject): { stripped: HoconObject; hadP
           had = true
         }
       }
-      return { stripped: sameMarks(o, { kind: 'object', fields }), hadPlaceholders: had }
+      // An object with nothing to strip is returned as it is (and stays shared).
+      const result = { stripped: had ? sameMarks(o, { kind: 'object', fields }) : o, hadPlaceholders: had }
+      memo.set(o, result)
+      return result
     },
   )
 }
