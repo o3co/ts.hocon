@@ -98,11 +98,7 @@ export function yamlNesting(text: string): number {
         case 'scalar':
         case 'single-quoted-scalar':
         case 'double-quoted-scalar':
-          leaf(0)
-          break
-        case 'block-scalar':
-          // its properties (an anchor, a tag) come before the scalar itself
-          for (const p of t.props) if (p.type === 'anchor') props.push(p.source.slice(1))
+        case 'block-scalar': // its anchor, if any, comes before it, in the item
           leaf(0)
           break
         case 'document':

@@ -14,6 +14,13 @@ const TOO_DEEP_YAML = /^yaml: document nested too deeply: more than 80 levels/
 const seqs = (n: number, inner: string) => '['.repeat(n) + inner + ']'.repeat(n)
 
 describe('yaml: the scan counts what composing and converting build', () => {
+  it('the limit: 80 levels read, 81 is the typed error (in process; the matrix test holds it cold)', () => {
+    expect(() => parseYaml(`a: ${seqs(MAX_YAML_DEPTH - 1, '1')}`)).not.toThrow()
+    expect(() => parseYaml(`a: ${seqs(MAX_YAML_DEPTH, '1')}`)).toThrow(TOO_DEEP_YAML)
+  })
+  it('an anchor on a block scalar names it', () => {
+    expect(yamlNesting('x: &s |\n  text\ny: [*s]\n')).toBe(2)
+  })
   it('a pair in a flow sequence is a single-pair mapping (one more level)', () => {
     expect(yamlNesting('a: [k: [k: [k: 1]]]')).toBe(7)
     expect(yamlNesting('a: [? k : [? j : 1]]')).toBe(5)
@@ -59,6 +66,11 @@ describe('yaml: the scan counts what composing and converting build', () => {
 })
 
 describe('toml: the count holds every table and array, root included', () => {
+  it('inline nesting is stopped by the library at the same limit', () => {
+    const arrays = (levels: number) => `a = ${'['.repeat(levels - 1)}1${']'.repeat(levels - 1)}`
+    expect(() => parseTomlConfig(arrays(MAX_TOML_DEPTH))).not.toThrow()
+    expect(() => parseTomlConfig(arrays(MAX_TOML_DEPTH + 2))).toThrow(/^toml: document nested too deeply: more than 200 levels/)
+  })
   it('table headers count too', () => {
     const header = (levels: number) => `[${Array(levels - 1).fill('a').join('.')}]\nx = 1\n`
     expect(() => parseTomlConfig(header(MAX_TOML_DEPTH))).not.toThrow()
