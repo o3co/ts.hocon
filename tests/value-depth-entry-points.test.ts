@@ -10,7 +10,10 @@ import vm from 'node:vm'
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { fromYamlValue } from '../src/adapters/yaml.js'
-import { type Config, fromMap, parse, parseStringWithOptions } from '../src/index.js'
+import { Config, fromMap, parse, parseStringWithOptions } from '../src/index.js'
+import type { AstNode } from '../src/internal/parser/ast.js'
+import { buildTree, resolve } from '../src/internal/resolver/resolver.js'
+import { relativize } from '../src/internal/resolver/structure-builder.js'
 import { MAX_VALUE_DEPTH } from '../src/internal/depth.js'
 import { validate } from '../src/zod.js'
 
@@ -172,6 +175,47 @@ describe('value depth: every entry point that walks a value tree, at 2,999 / 3,0
 
   it('zod validate (the prototype-key filter walks the whole value)', () => {
     sameOutcome((n) => validate(fromMap(nest(n)), z.any()), /^ConfigError: fromMap: value nested too deeply/)
+  })
+})
+
+// Phase 1 (the structure builder) keeps its open builds on an explicit stack,
+// and an include's relativization walks iteratively: their stack cost does not
+// grow with the document's depth. The AST is built directly, so the parser's
+// own depth (a separate bound) is not what is measured.
+describe('value depth: the structure builder, at 2,999 / 3,000 / 3,001 levels', { timeout: 120_000 }, () => {
+  const pos = { line: 1, col: 1 }
+  const scalar: AstNode = { kind: 'scalar', raw: '1', valueType: 'number', pos }
+  /** `levels` objects, the root included: `a { a { … x = 1 } }`. */
+  const objects = (levels: number): AstNode => {
+    let node: AstNode = { kind: 'object', fields: [{ key: ['x'], value: scalar, append: false, pos }], pos }
+    for (let i = 1; i < levels; i++) node = { kind: 'object', fields: [{ key: ['a'], value: node, append: false, pos }], pos }
+    return node
+  }
+  /** The root and `levels` - 1 lists: `a = [[… [1]]]`. */
+  const lists = (levels: number): AstNode => {
+    let node: AstNode = { kind: 'array', items: [scalar], pos }
+    for (let i = 2; i < levels; i++) node = { kind: 'array', items: [node], pos }
+    return { kind: 'object', fields: [{ key: ['a'], value: node, append: false, pos }], pos }
+  }
+  const opts = { env: {}, baseDir: undefined, readFileSync: (): string => { throw new Error('no files') } }
+  const load = (ast: AstNode) => Config._fromResolvedValue(resolve(ast, opts)).toObject()
+
+  it('objects and lists built from the AST, then resolved', () => {
+    sameOutcome((n) => load(objects(n)), /^ResolveError: resolved value nested too deeply/)
+    sameOutcome((n) => load(lists(n)), /^ResolveError: resolved value nested too deeply/)
+  })
+
+  it('an included tree relativized under a prefix (no value bound here: every size builds)', () => {
+    const depthOf = (n: number) => {
+      const tree = relativize(buildTree(objects(n), opts), ['p'])
+      let depth = 0
+      for (let o: unknown = tree; o !== undefined; depth++) o = (o as { fields: Map<string, { stack: unknown[] }> }).fields.get('a')?.stack[0]
+      return depth
+    }
+    for (const n of LEVELS) {
+      expect(settle(() => nearlyFull(() => depthOf(n))), `${n} levels`).toBe(settle(() => depthOf(n)))
+      expect(settle(() => depthOf(n))).toBe(String(n))
+    }
   })
 })
 

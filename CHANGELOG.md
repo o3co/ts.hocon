@@ -173,6 +173,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as well, the root included, and fail past that with a `ConfigError`
   ("value nested too deeply … or contains a cycle"), which a cyclic input now
   meets too (it was a stack overflow turned into a `ConfigError`).
+  The structure builder (the first phase of `parse`) keeps its open
+  objects and lists on an explicit stack as well, and an include's paths
+  are rebased without recursion: a deep document no longer costs the
+  builder stack per level (from a top-level caller, a document of nested
+  objects now parses to about 2,300 levels, where this release had cut it
+  to about 900).
   A sparse array handed to `fromMap` or `fromYamlValue` is now refused at
   the hole (`undefined is not a valid HOCON value at path "a[1]"`) instead of
   building a value that later failed in `toObject` / `renderHocon` with a
