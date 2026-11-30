@@ -4,16 +4,18 @@
 // tests/deferred-resolution-fixtures.test.ts
 // Layer-2 YAML scenario runner for E12 deferred-resolution fixtures.
 // Reads YAML scenarios from tests/lightbend/testdata/hocon/deferred-resolution/
-// and runs them against the ts.hocon public API.
+// and runs them against the ts.hocon public API. A resolved success scenario's
+// tree is compared with its Lightbend -expected.json from
+// tests/lightbend/testdata/expected/deferred-resolution/ (else its expect.json).
 
 import { describe, expect, it } from 'vitest'
 import { readFileSync, readdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { load as loadYaml } from 'js-yaml'
 import type { Scenario } from './_helpers/yaml-scenario.js'
-import { executeOps, matchesCategory, scenarioKeyProblems, successFailures } from './_helpers/deferred-resolution-runner.js'
+import { executeOps, matchesCategory, readLightbendJson, scenarioKeyProblems, successFailures } from './_helpers/deferred-resolution-runner.js'
 import { gapVerdict, missingMessage, planGapCases, unpublishedTitle, warnIfStaleMarker } from './_helpers/known-gaps.js'
-import { guardFixtureDir } from './_helpers/fixture-group.js'
+import { EXPECTED_DIR, guardFixtureDir } from './_helpers/fixture-group.js'
 import type { FailureKind, KnownGap } from './_helpers/known-gaps.js'
 
 // ── Paths ─────────────────────────────────────────────────────────────────────
@@ -22,6 +24,9 @@ const FIXTURE_DIR = new URL(
   './lightbend/testdata/hocon/deferred-resolution',
   import.meta.url
 ).pathname
+
+/** Lightbend's expected output for the scenarios (xx.hocon expected/hocon/deferred-resolution/). */
+const EXPECTED_DR_DIR = join(EXPECTED_DIR, 'deferred-resolution')
 
 // ── Per-impl skip list ────────────────────────────────────────────────────────
 // dr17: E11 package-include (shipped in v1.4.0). The YAML scenario format has
@@ -73,6 +78,7 @@ const KNOWN_GAPS: ReadonlyMap<string, KnownGap> = new Map([
 
 describe('deferred-resolution YAML fixtures: the fetch', () => {
   guardFixtureDir('deferred-resolution', FIXTURE_DIR, f => f.endsWith('.yaml'))
+  guardFixtureDir('expected/deferred-resolution', EXPECTED_DR_DIR, f => f.endsWith('-expected.json'))
 })
 
 if (existsSync(FIXTURE_DIR)) {
@@ -145,7 +151,7 @@ if (existsSync(FIXTURE_DIR)) {
           expect(result.isResolved()).toBe(scenario.expect.isResolved)
         }
 
-        const verdict = gapVerdict(gap, successFailures(result, scenario))
+        const verdict = gapVerdict(gap, successFailures(result, scenario, readLightbendJson(EXPECTED_DR_DIR, filename)))
         if (verdict !== undefined) expect.fail(verdict)
       })
     }
