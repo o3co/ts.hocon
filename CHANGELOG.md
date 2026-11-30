@@ -49,18 +49,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - An object substituted over a field's earlier assignments no longer hides
     them (below), so they are evaluated: `r = null`, `r = { y = 1 }`,
     `a = { x = ${missing} }`, `a = ${r}` is an error.
+  - A cycle that passes through an optional self-reference answered by
+    look-back, where stopping at the innermost substitution gave a value
+    (E23 rule 1, below): `a = ${c.y}`, `m.y = []`,
+    `c.y {x : [${m}]}`, `c : ${?c}`, `c.y : ${?c}`, `c.y = ${c.y}` is now
+    `… is part of a cycle`, also under `allowUnresolved`.
+    **Workaround**: make the self-reference required, or restructure the
+    document so that it is not on the cycle.
 
   **Cycle breaks follow E23 rule 1** (window step (b),
   [xx.hocon#188](https://github.com/o3co/xx.hocon/pull/188); resolution-model
-  §6.3). A re-entry no longer stops at the innermost substitution (Lightbend's
-  rule): it passes out through the cycle's substitutions, from the one that
-  closed it, and the first optional one that is not a self-reference answered
-  by look-back gives nothing. So a cycle closed by a required substitution
-  loads when an optional one further out breaks it: `d = yes${?c}` /
-  `c = ${d}` gives `d = c = "yes"`, and `a = ${?b} {y = 1}` / `b = ${a.y}`
-  gives `{a: {y: 1}, b: 1}`, where Lightbend errors. A cycle with no such
-  optional is still an error. Such a break arms the §10.3 limits; a
-  substitution that meets only itself (`x = ${?x}`) still does not.
+  §6.3). A re-entry no longer always stops at the innermost substitution
+  (Lightbend's rule). It stops there only when that substitution is optional
+  and is not a self-reference answered by look-back. Otherwise it passes out
+  through the cycle's substitutions, from the one that closed it, and the
+  first optional one that is not such a self-reference gives nothing. A
+  cycle with no such optional is an error. Such a break arms the §10.3
+  limits; a substitution that meets only itself (`x = ${?x}`) still does not.
+  Compared with Lightbend's rule (counts are xx.hocon#188's model corpora,
+  strict / allowUnresolved), it moves outcomes four ways:
+  - **Errors become values** (381 / 418 records): a cycle closed by a
+    required substitution loads when an optional one further out breaks it.
+    `d = yes${?c}` / `c = ${d}` gives `d = c = "yes"` (Lightbend 1.4.10 gives
+    the same with these key names, but errors when they are renamed so that
+    its order is file order), and `a = ${?b} {y = 1}` / `b = ${a.y}` gives
+    `{a: {y: 1}, b: 1}`, where Lightbend errors as written.
+  - **Values become errors** (1 / 4 records): an optional self-reference
+    that look-back answers is passed over, so the re-entry goes on outward
+    and the cycle can end in an error (the example and workaround are under
+    "Inputs that now error" above).
+  - **Error categories change** (108 / 17 records): the error is now raised
+    where the cycle ends, so a cycle error can become an unresolved
+    substitution or a concatenation type error, and the other way round.
+  - **Values change** (1 / 1 record): `c.y.x = [${?a.x}]`, `a = ${c.y}`,
+    `a.x += {y = 1}` gives `c.y.x = []` (it was `[[{y: 1}]]`).
 
   **Wrong values corrected** (now Lightbend's):
   - A stack of three or more assignments no longer loses its bottom layer,

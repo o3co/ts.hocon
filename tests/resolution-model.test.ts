@@ -707,8 +707,8 @@ describe('§10.3 arming and region (counts)', () => {
   })
   it('a break that rule 1 makes further out arms', () => {
     // The re-entry passes the required `${d}` in c and is caught by `${?c}`:
-    // the region runs until `${d}` in o finishes, so d's join (1 + 1) is
-    // charged there.
+    // the region runs until `${d}` in o finishes, so d's join (1) and the
+    // value of the unrestricted `${d}` lookup (1) are charged there.
     expect(counts('o = ${d}\nd = yes${?c}\nc = ${d}\n')).toEqual([0, 2])
     // Also when the catching frame is the re-entered one (rv121 inside `${b}`).
     expect(counts('o = ${b}\na = ${?b} {y = 1}\nb = ${a.y}\n')).toEqual([0, 3])
