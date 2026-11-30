@@ -12,14 +12,12 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { RECORD_FIELDS, errorCategory, keptForm, parseOrderedJson, readRecord, recordDigest, recordFailures, setShards, shardRecords, showJson } from './_helpers/model-corpora-runner.js'
-import type { CorpusRecord } from './_helpers/model-corpora-runner.js'
+import { RECORD_FIELDS, errorCategory, keptForm, parseOrderedJson, readRecord, recordFailures, setShards, shardRecords, showJson } from './_helpers/model-corpora-runner.js'
 import { Concat, Missing, Partial, Scalar } from '../src/internal/resolver/values.js'
 import { ResolveError } from '../src/errors.js'
 import type { Val } from '../src/internal/resolver/values.js'
 import { gapVerdict, missingMessage, planGapCases } from './_helpers/known-gaps.js'
-import type { FailureKind, KnownGap } from './_helpers/known-gaps.js'
-import { STEP_B_PR, STEP_B_RECORDS } from './_helpers/step-b-records.js'
+import type { KnownGap } from './_helpers/known-gaps.js'
 
 const ROOT = fileURLToPath(new URL('./testdata/model-corpora', import.meta.url))
 
@@ -29,38 +27,6 @@ const ROOT = fileURLToPath(new URL('./testdata/model-corpora', import.meta.url))
 // (`strict outcome`, `allowUnresolved keptForm`, `allowUnresolved getter a.b`,
 // …). None: ts.hocon gives the model's outcome on every record.
 const KNOWN_GAPS: ReadonlyMap<string, KnownGap> = new Map()
-
-// ── Pre-step-(b) records (o3co/xx.hocon#188 not merged) ───────────────────────
-// xx.hocon#188 changes the expected outcome of the records in STEP_B_RECORDS
-// (tests/_helpers/step-b-records.ts), and ts.hocon implements its rule. A
-// record in its #188 form is an ordinary record and must pass. A record in its
-// pre-#188 form is a typed gap of the kind below: it must fail with exactly the
-// failures its row lists, and passing fails the run. Any other form fails.
-// Pre-#188 state: removed by a follow-up PR once xx.hocon#188 merges.
-const STEP_B_KIND = 'pre-step-(b) record (xx#188 not merged)'
-
-type StepBRow = { readonly pre: string; readonly post: string; readonly failures: readonly string[] }
-const STEP_B: ReadonlyMap<string, StepBRow> = new Map(STEP_B_RECORDS.map(([name, pre, post, failures]) => [name, { pre, post, failures }]))
-
-/**
- * The gap a record runs with: its KNOWN_GAPS entry, or for a step-(b) record
- * in its pre-#188 form the typed gap of STEP_B_KIND. `form` says which form a
- * step-(b) record has; `problem` is set when it has neither.
- */
-function gapFor(record: CorpusRecord, table: ReadonlyMap<string, StepBRow> = STEP_B): { gap?: KnownGap; form?: 'pre' | 'post'; problem?: string } {
-  const row = table.get(record.name)
-  if (row === undefined) return { gap: KNOWN_GAPS.get(record.name) }
-  const digest = recordDigest(record)
-  if (digest === row.post) return { gap: KNOWN_GAPS.get(record.name), form: 'post' }
-  if (digest === row.pre) {
-    const failures = row.failures.map(f => {
-      const i = f.lastIndexOf(': ')
-      return { check: f.slice(0, i), kind: f.slice(i + 2) as FailureKind }
-    })
-    return { gap: { reason: `${STEP_B_KIND}: ${STEP_B_PR} gives E23 rule 1's outcome, which ts.hocon implements`, failures }, form: 'pre' }
-  }
-  return { problem: `digest ${digest} is neither the pre-#188 form (${row.pre}) nor the #188 form (${row.post}) of this record` }
-}
 
 const SETS = Object.keys(RECORD_FIELDS)
 
@@ -96,29 +62,11 @@ describe('model corpora', () => {
     expect(missing.map(({ name, gap }) => missingMessage(name, gap))).toEqual([])
   })
 
-  // The step-(b) table names published sibling-set records, each once, none
-  // also in KNOWN_GAPS; and the fetched corpus holds all of them in one form
-  // (pre-#188 on xx.hocon main, #188 once it merges), never a mix.
-  it(`every ${STEP_B_KIND} is published, once, in one form across the corpus`, () => {
-    const sibling = new Map(shards.filter(s => s.set === 'sibling-set').flatMap(s => s.records.map(r => [r.name, r] as const)))
-    expect(STEP_B.size).toBe(STEP_B_RECORDS.length)
-    expect([...STEP_B.keys()].filter(n => !sibling.has(n) || KNOWN_GAPS.has(n))).toEqual([])
-    const forms = new Map<string, number>()
-    for (const name of STEP_B.keys()) {
-      const { form, problem } = gapFor(sibling.get(name)!)
-      const k = form ?? `other (${problem})`
-      forms.set(k, (forms.get(k) ?? 0) + 1)
-    }
-    expect([...forms.keys()].length, `forms: ${JSON.stringify([...forms])}`).toBe(1)
-    expect([...forms.keys()][0]).toMatch(/^(pre|post)$/)
-  })
-
   for (const { set, shard, records } of shards) {
     it(`${set}/${shard}: ${records.length} records, both modes`, { timeout: 600_000 }, () => {
       const bad: string[] = []
       for (const record of records) {
-        const { gap, problem } = gapFor(record)
-        const verdict = problem ?? gapVerdict(gap, recordFailures(record))
+        const verdict = gapVerdict(KNOWN_GAPS.get(record.name), recordFailures(record))
         if (verdict !== undefined) bad.push(`${record.name}: ${verdict}`)
       }
       expect(bad, `${bad.length} of ${records.length} records in ${set}/${shard} differ from the model`).toEqual([])
@@ -256,29 +204,6 @@ describe('model corpora runner guards', () => {
     const long = Array.from({ length: 20_000 }, (_, i) => `k${i} = \${?k${i + 1}} [${i}]`).join('\n')
     const r = readRecord('concat-join-set', 'f', record({ document: long })).record!
     expect(recordFailures(r, 1).map(f => `${f.check}: ${f.kind}`)).toEqual(['strict time: timed-out', 'allowUnresolved time: timed-out'])
-  })
-
-  it(`a ${STEP_B_KIND}: the #188 form must pass, the pre-#188 form must fail as listed, any other form fails`, () => {
-    const pre = readRecord('concat-join-set', 'f', record({ strict: { outcome: 'error', category: 'CycleError' } })).record!
-    const post = readRecord('concat-join-set', 'f', record({})).record!
-    const table = new Map([['f_0001', { pre: recordDigest(pre), post: recordDigest(post), failures: ['strict outcome: no-error'] }]])
-    // The #188 form is an ordinary record: no gap, and it passes.
-    expect(gapFor(post, table)).toEqual({ gap: undefined, form: 'post' })
-    expect(gapVerdict(gapFor(post, table).gap, recordFailures(post))).toBeUndefined()
-    // The pre-#188 form fails exactly as listed.
-    const g = gapFor(pre, table)
-    expect(g.form).toBe('pre')
-    expect(g.gap!.reason).toMatch(/^pre-step-\(b\) record \(xx#188 not merged\)/)
-    expect(gapVerdict(g.gap, recordFailures(pre))).toBeUndefined()
-    // A pre-#188 form that passes fails the run; so does one failing otherwise.
-    expect(gapVerdict(g.gap, [])).toMatch(/listed as a known gap but passes — remove the entry/)
-    expect(gapVerdict(g.gap, [{ check: 'strict outcome', kind: 'threw', detail: '' }])).toMatch(/known gap differs from its entry/)
-    // A third form (another expected outcome) fails.
-    const other = readRecord('concat-join-set', 'f', record({ strict: { outcome: 'error', category: 'ResolveError' } })).record!
-    expect(gapFor(other, table).problem).toMatch(/^digest [0-9a-f]{16} is neither the pre-#188 form/)
-    // lbStatus is not compared, so it is not in the digest.
-    const lb = (status: unknown) => readRecord('sibling-set', 'f', record({ lbStatus: status })).record!
-    expect(recordDigest(lb({ strict: 'agrees' }))).toBe(recordDigest(lb({ strict: 'pending:step-b' })))
   })
 
   it('a gap whose record passes fails the run', () => {
