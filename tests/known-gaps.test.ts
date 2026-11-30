@@ -433,10 +433,11 @@ describe('the runner on malformed scenarios and the other readers', () => {
     expect(matchesCategory(new ParseError('x', 1, 1), 'ParseError')).toBe(true)
     expect(matchesCategory(new ParseError('x', 1, 1), 'Overflow')).toBe(false)
     expect(matchesCategory('not an Error', 'ParseError')).toBe(false)
-    // TypeError: a ResolveError or ParseError saying "cannot concatenate".
-    expect(matchesCategory(new ResolveError('cannot concatenate', 'a', 1, 1), 'TypeError')).toBe(true)
-    expect(matchesCategory(new ParseError('cannot concatenate', 1, 1), 'TypeError')).toBe(true)
-    expect(matchesCategory(new Error('cannot concatenate'), 'TypeError')).toBe(false)
+    // TypeError: a ResolveError saying "cannot concatenate " (ts.hocon raises
+    // no ParseError for a concatenation; a ParseError is a ParseError).
+    expect(matchesCategory(new ResolveError('cannot concatenate x', 'a', 1, 1), 'TypeError')).toBe(true)
+    expect(matchesCategory(new ParseError('cannot concatenate x', 1, 1), 'TypeError')).toBe(false)
+    expect(matchesCategory(new Error('cannot concatenate x'), 'TypeError')).toBe(false)
   })
 })
 

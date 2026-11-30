@@ -14,13 +14,14 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
-import { ConfigError, NotResolvedError, ParseError, ResolutionLimitError, ResolveError } from '../../src/errors.js'
+import { ConfigError, NotResolvedError } from '../../src/errors.js'
 import { parseStringWithOptions } from '../../src/parse.js'
 import { SubstitutionResolver } from '../../src/internal/resolver/substitution-resolver.js'
 import { Concat, Lst, Obj, Partial, Scalar, Subst, Unresolved, type Val } from '../../src/internal/resolver/values.js'
 import type { Config } from '../../src/config.js'
 import type { ReadonlyHoconValue } from '../../src/value.js'
 import type { Failure } from './known-gaps.js'
+import { categoryOf } from './error-category.js'
 
 // ── Order-preserving JSON ─────────────────────────────────────────────────────
 // The order of a value's keys is an outcome (resolution-model §8.3), and a JS
@@ -291,22 +292,14 @@ export function keptForm(v: Val): Json {
   return new Map([['$other', (v as object).constructor.name]])
 }
 
-/** A ts.hocon error as a corpora category (resolution-model §0), or undefined when it is none of them. */
+/**
+ * A ts.hocon error as a corpora category (resolution-model §0, through the one
+ * mapping, error-category.ts; the corpora spell the parse-error category
+ * `parse`), or undefined when it is none of them.
+ */
 export function errorCategory(e: unknown): string | undefined {
-  const msg = e instanceof Error ? e.message : ''
-  if (e instanceof ParseError) return 'parse'
-  if (e instanceof ResolutionLimitError) return 'ResolutionLimit'
-  if (e instanceof NotResolvedError) return 'NotResolved'
-  if (e instanceof ResolveError) {
-    // ts.hocon raises an undefined substitution, a cycle and a concatenation
-    // of mismatched kinds (Lightbend's WrongType) all as a ResolveError. They
-    // are told apart by the start of the message: the rest holds the
-    // document's own keys (the documents are parsed with no origin).
-    if (msg.startsWith('circular substitution: ${')) return 'CycleError'
-    if (msg.startsWith('could not resolve substitution: ${')) return 'ResolveError'
-    if (msg.startsWith('cannot concatenate ')) return 'TypeError'
-  }
-  return undefined
+  const c = categoryOf(e)
+  return c === 'ParseError' ? 'parse' : c
 }
 
 const errText = (e: unknown): string => (e instanceof Error ? `${e.constructor.name}: ${e.message}` : String(e))

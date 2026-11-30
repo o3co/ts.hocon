@@ -200,6 +200,6 @@ describe('o3co/xx.hocon#136 fixture conformance (optional-cycle-repeat)', () => 
     group: 'optional-cycle-repeat',
     minFixtures: 6,
     fixtures: listFixtures('optional-cycle-repeat', { skipFile: file => file.endsWith('-inner.conf') }),
-    check: f => sidecarFailures(f, () => parseFile(f.path, { env: {} }).toObject(), e => e instanceof ResolveError),
+    check: f => sidecarFailures(f, () => parseFile(f.path, { env: {} }).toObject()),
   })
 })

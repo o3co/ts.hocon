@@ -1,9 +1,12 @@
 // ts.hocon adapter for the cross-impl differential harness (xx.hocon/generate).
 // Parses+resolves a HOCON file and prints the resolved tree as canonical JSON
 // to stdout. On any parse/resolve error (including a failure to load the built
-// bundle) it prints a single-line {"__error__":{"type":..,"message":..}} record
-// to stdout and sets exit code 3, so the differential driver can compare
+// bundle) it prints a single-line {"__error__":{"type":..,"message":..,"category":..}}
+// record to stdout and sets exit code 3, so the differential driver can compare
 // error-vs-success behaviour uniformly across go/rs/ts and the Lightbend oracle.
+// `category` is the error category of xx.hocon resolution-model §0, mapped by
+// tools/error-category.mjs (the mapping the fixture runners use), or null when
+// the error has none; the driver compares it exactly.
 //
 // Usage: node tools/hocon-json.mjs <conf-file>   (after `pnpm build`)
 //
@@ -32,8 +35,20 @@ async function main() {
   } catch (e) {
     const type = e?.constructor?.name ?? 'Error'
     const message = e instanceof Error ? e.message : String(e)
-    process.stdout.write(JSON.stringify({ __error__: { type, message } }) + '\n')
+    const category = await categoryOf(e)
+    process.stdout.write(JSON.stringify({ __error__: { type, message, category } }) + '\n')
     process.exitCode = EXIT_ERROR
+  }
+}
+
+// The category of `e` against the built bundle's error classes, or null; a
+// failure to load either module gives null rather than a crash.
+async function categoryOf(e) {
+  try {
+    const [{ errorCategory }, lib] = await Promise.all([import('./error-category.mjs'), import('../dist/index.js')])
+    return errorCategory(e, lib) ?? null
+  } catch {
+    return null
   }
 }
 

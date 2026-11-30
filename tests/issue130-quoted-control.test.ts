@@ -14,6 +14,7 @@ import { describe, expect, it } from 'vitest'
 import { ParseError } from '../src/errors.js'
 import { parse } from '../src/index.js'
 import { listFixtures, runFixtureGroup, sidecarFailures } from './_helpers/fixture-group.js'
+import { categoryOf } from './_helpers/error-category.js'
 
 
 
@@ -101,7 +102,8 @@ describe('xx.hocon#130 fixture conformance (quoted-control)', () => {
       sidecarFailures(
         f,
         () => parse(f.text()).toObject(),
-        e => e instanceof Error && /unescaped control character/.test(e.message),
+        // the sidecar's category, from the lexer's own error
+        e => (e instanceof Error && /unescaped control character/.test(e.message) ? categoryOf(e) : undefined),
       ),
   })
 })
