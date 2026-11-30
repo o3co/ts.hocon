@@ -27,7 +27,6 @@ const under = <T>(fn: () => T, limit = CAP): T => withLimitsForTesting({ valueCo
 const message = (limit: number, origin = 'big.conf') => `${origin}: resolved value too large: more than ${limit} objects and lists`
 /** What `outcome` reports for the typed error at CAP. */
 const TOO_LARGE = `ResolveError ValueSizeError: ${message(CAP)}`
-const TOO_LARGE_RE = new RegExp(`^${message(CAP).replace(/\./g, '\\.')}$`)
 
 /** "loads, isResolved …", or the error: whether it is a ResolveError, its name and message. */
 const outcome = (fn: () => Config): string => {
@@ -130,6 +129,8 @@ describe.sequential('value size: at most MAX_VALUE_CONTAINERS objects and lists'
   })
 
   it('w_i far past the cap (N = 300: 90,902 containers, 90 times CAP) ends in the typed error', () => {
+    // A sanity check, not a bound: the old full-size case (N = 4,500 in a child
+    // with a raised stack) was about memory, which this suite does not measure.
     under(() => expect(outcome(() => parse(w(300), big))).toBe(TOO_LARGE))
   })
 })
@@ -198,7 +199,7 @@ describe.sequential('value size: what is counted is the returned value', () => {
     under(() => {
       const dropped = `\nu = \${missing}\nzz = [${refs(L2, 3)}, \${missing}]` // 334 dropped, not counted
       expect(outcome(() => unresolved(shared(100) + dropped).resolve({ allowUnresolved: true }))).toBe('loads, isResolved false')
-      expect(() => unresolved(shared(101) + dropped).resolve({ allowUnresolved: true })).toThrow(TOO_LARGE_RE)
+      expect(outcome(() => unresolved(shared(101) + dropped).resolve({ allowUnresolved: true }))).toBe(TOO_LARGE)
       // and resolveWith under allowUnresolved: filtered first, then stripped
       const au = (extra: string) => outcome(() => unresolved(recv(`u = \${missing}\nzz = [${L2}, \${missing}]\n${extra}`)).resolveWith(src3(), { allowUnresolved: true }))
       expect(au('')).toBe('loads, isResolved false')
@@ -267,7 +268,9 @@ describe.sequential('value size: the test hook', () => {
   })
 
   it('is not reachable through the package exports', async () => {
-    // Every subpath in package.json "exports", as its source module.
+    // Every subpath in package.json "exports", as its source module. The built
+    // dist/ is not checked here (it is built after the tests in CI); tsup bundles
+    // these same entries, so what they do not export, dist does not either.
     const pkg = (await import('../package.json', { with: { type: 'json' } })).default as { exports: Record<string, { import: { default: string } }> }
     const entries = Object.values(pkg.exports).map((e) => e.import.default.replace(/^\.\/dist\//, '../src/').replace(/\.js$/, '.ts'))
     expect(entries).toHaveLength(8)
