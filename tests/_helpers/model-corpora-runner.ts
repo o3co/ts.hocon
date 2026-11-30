@@ -14,7 +14,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
-import { ConfigError, NotResolvedError } from '../../src/errors.js'
+import { ConfigError } from '../../src/errors.js'
 import { parseStringWithOptions } from '../../src/parse.js'
 import { SubstitutionResolver } from '../../src/internal/resolver/substitution-resolver.js'
 import { Concat, Lst, Obj, Partial, Scalar, Subst, Unresolved, type Val } from '../../src/internal/resolver/values.js'
@@ -310,11 +310,15 @@ export function probeGetter(config: Config, path: string): Json {
   try {
     s = config.getString(path)
   } catch (e) {
-    if (e instanceof NotResolvedError) return new Map([['error', 'NotResolved']])
+    const category = categoryOf(e)
+    if (category === 'NotResolved') return new Map([['error', 'NotResolved']])
     if (e instanceof ConfigError && e.message.startsWith('path not found: ')) return new Map([['missing', true]])
-    // Lightbend's WrongType: the string getter rejects an object, a list, or
-    // a path below a scalar or a list. Any other error fails the check.
-    if (e instanceof ConfigError && /^expected scalar at /.test(e.message)) return new Map([['error', 'TypeError']])
+    // Lightbend's WrongType (the one mapping, error-category.ts), from the
+    // string getter: it rejects an object, a list, or a path below a scalar or
+    // a list. Any other error fails the check.
+    if (category === 'TypeError' && e instanceof Error && /^expected scalar at /.test(e.message)) {
+      return new Map([['error', 'TypeError']])
+    }
     throw e
   }
   const node = config.getValue(path)

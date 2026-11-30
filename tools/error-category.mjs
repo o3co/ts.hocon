@@ -33,7 +33,12 @@ export const CATEGORIES = Object.freeze([
 
 // ResolveErrors raised while loading (includes): §0's parse-error category
 // covers load-time failures, a missing required include among them.
-const LOAD_TIME = ['circular include: ', 'include depth limit exceeded', 'required include file not found: ']
+const LOAD_TIME = [
+  'circular include: ',
+  'include depth limit exceeded',
+  'required include file not found: ',
+  'include package(', // a package that cannot be looked up (Yarn PnP), as a PackageLookupError
+]
 
 /** @param {string} msg */
 function resolveCategory(msg) {
@@ -75,8 +80,10 @@ export function errorCategory(e, lib) {
   if (e instanceof Error && typeof (/** @type {{ syscall?: unknown }} */ (e)).syscall === 'string') return 'ParseError'
   if (e instanceof lib.ConfigError) {
     // An array-root document (S3.5) or a getter's value of another type:
-    // Lightbend's WrongType. A missing path (Lightbend's Missing) is none.
-    if (msg.includes('rather than object at file root') || msg.startsWith('expected ')) return 'TypeError'
+    // Lightbend's WrongType. A missing path (Lightbend's Missing) is none, and
+    // so is a null value (Lightbend's Null, a Missing).
+    if (msg.includes('rather than object at file root')) return 'TypeError'
+    if (msg.startsWith('expected ') && !msg.endsWith(', got null')) return 'TypeError'
   }
   return undefined
 }

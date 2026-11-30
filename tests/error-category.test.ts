@@ -5,10 +5,13 @@
 // error categories (resolution-model §0), on the errors ts.hocon raises: each
 // category, and errors that match none.
 
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { ConfigError, NotResolvedError, PackageLookupError, ParseError, ResolutionLimitError, ResolveError } from '../src/errors.js'
 import { parse, parseFile } from '../src/index.js'
-import { CATEGORIES, categoryOf } from './_helpers/error-category.js'
+import { CATEGORIES, categoryOf, sidecarCategory } from './_helpers/error-category.js'
 
 const thrown = (f: () => unknown): unknown => {
   try {
@@ -41,6 +44,7 @@ describe('categoryOf', () => {
 
   it.each([
     ['getter, missing path', thrown(() => parse('a = 1').getString('b'))],
+    ['getter, a null value (Lightbend Null, a Missing)', thrown(() => parse('a = null').getString('a'))],
     ['an internal error', new ResolveError('internal: circular substitution: ${a}', '', 0, 0)],
     ['an internal parse error', new ParseError('internal: subst token missing payload', 1, 1)],
     ['another ResolveError', new ResolveError('something else', '', 0, 0)],
@@ -53,5 +57,23 @@ describe('categoryOf', () => {
 
   it('names the six categories of resolution-model §0', () => {
     expect([...CATEGORIES].sort()).toEqual(['CycleError', 'NotResolved', 'ParseError', 'ResolutionLimit', 'ResolveError', 'TypeError'])
+  })
+})
+
+describe('sidecarCategory', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ts-hocon-category-'))
+  writeFileSync(join(dir, 'a.error'), 'Exception class: X\nCategory: CycleError\nMessage: m\n')
+  writeFileSync(join(dir, 'b-expected-error.json'), '{"error":true,"category":"ParseError"}')
+  writeFileSync(join(dir, 'c.error'), 'Exception class: X\nMessage: m\n')
+  writeFileSync(join(dir, 'd.error'), 'Exception class: X\nCategory: Overflow\nMessage: m\n')
+  writeFileSync(join(dir, 'e-expected-error.json'), '{"error":true}')
+
+  it('reads the Category line of an .error and the category of a legacy JSON', () => {
+    expect(sidecarCategory(dir, 'a')).toBe('CycleError')
+    expect(sidecarCategory(dir, 'b')).toBe('ParseError')
+  })
+
+  it.each(['c', 'd', 'e'])('%s: a missing or unknown category is a fault of the fixture', id => {
+    expect(() => sidecarCategory(dir, id)).toThrow(/names no error category/)
   })
 })
