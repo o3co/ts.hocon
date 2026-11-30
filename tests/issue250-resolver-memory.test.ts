@@ -152,7 +152,7 @@ describe.sequential('ts.hocon#250: the resolved value is capped at 5,000,000 obj
     let s = `x0 = [${refs('1', 2000)}]\n`
     for (let i = 1; i <= 16; i++) s += `x${i} = [\${x${i - 1}}, \${x${i - 1}}]\n`
     const t0 = performance.now()
-    parse(s)
+    parse(s, { env: {} })
     expect(performance.now() - t0).toBeLessThan(500)
   })
 
@@ -164,7 +164,7 @@ describe.sequential('ts.hocon#250: the resolved value is capped at 5,000,000 obj
     let s = 'x0 = [1]\n'
     for (let i = 1; i <= 26; i++) s += `x${i} = [\${x${i - 1}}, \${x${i - 1}}]\n`
     s += 'w = ${nope}\n'
-    const cfg = parse(s, { resolveSubstitutions: false })
+    const cfg = parse(s, { env: {}, resolveSubstitutions: false })
     const t0 = performance.now()
     expect(() => cfg.resolve({ allowUnresolved: true })).toThrow(ResolveError)
     expect(() => cfg.resolveWith(parse('q = 1', { env: {} }), { allowUnresolved: true })).toThrow(ResolveError)
@@ -204,7 +204,7 @@ describe('ts.hocon#250: toObject converts values of any depth', () => {
     for (let i = 0; i < n; i++) x = (x as unknown[])[0]
     return x
   }
-  const valueOf = (src: string): HoconValue => (parse(src) as unknown as { root: HoconValue }).root
+  const valueOf = (src: string): HoconValue => (parse(src, { env: {} }) as unknown as { root: HoconValue }).root
 
   for (const n of [0, 600]) {
     describe(`under ${n} lists`, () => {
@@ -289,7 +289,7 @@ describe('ts.hocon#250: toObject converts values of any depth', () => {
 
 describe('ts.hocon#250: the resolver cache is keyed by path segments', () => {
   it('keeps a quoted dotted key apart from the path it spells', () => {
-    const cfg = parse('"a.b" { c = 1 }\na { b { c = 2 } }\nx = ${"a.b".c}\ny = ${a.b.c}\n')
+    const cfg = parse('"a.b" { c = 1 }\na { b { c = 2 } }\nx = ${"a.b".c}\ny = ${a.b.c}\n', { env: {} })
     expect(cfg.getNumber('x')).toBe(1)
     expect(cfg.getNumber('y')).toBe(2)
   })
@@ -417,15 +417,17 @@ describe.sequential('ts.hocon#250: the resolver working set is capped at 8,000,0
   // error are tested at small limits, through an internal hook the package
   // does not export.
   const message = (limit: number) => `resolver working set too large: more than ${limit} cached paths`
-  const outcome = (limit: number, src: string, opts: { originDescription?: string } = {}): string =>
+  const outcomeOf = (limit: number, fn: () => unknown): string =>
     withLimitsForTesting({ cacheNodes: limit }, () => {
       try {
-        parse(src, { env: {}, ...opts })
+        fn()
         return 'loads'
       } catch (e) {
         return `${(e as Error).constructor.name}: ${(e as Error).message}`
       }
     })
+  const outcome = (limit: number, src: string, opts: { originDescription?: string } = {}): string =>
+    outcomeOf(limit, () => parse(src, { env: {}, ...opts }))
   // The smallest limit the document loads under: the paths it caches.
   const cachedPaths = (src: string, env: Record<string, string> = {}): number => {
     let lo = 0
@@ -495,7 +497,7 @@ describe.sequential('ts.hocon#250: the resolver working set is capped at 8,000,0
     expect(asyncMessage).toBe(`app.conf: ${message(10)}`)
     const target = parse(copies(9, 10), { env: {}, originDescription: 'app.conf', resolveSubstitutions: false })
     const source = parse('q = 1', { env: {}, originDescription: 'source.conf' })
-    expect(() => withLimitsForTesting({ cacheNodes: 10 }, () => target.resolveWith(source))).toThrow(`app.conf: ${message(10)}`)
+    expect(outcomeOf(10, () => target.resolveWith(source))).toBe(`ResolveError: app.conf: ${message(10)}`)
   })
 
   it('applies to parseAsync and to a deferred resolve() too', async () => {
@@ -510,8 +512,8 @@ describe.sequential('ts.hocon#250: the resolver working set is capped at 8,000,0
     })
     expect(asyncOutcome).toBe(message(109))
     const deferred = parse(src, { env: {}, resolveSubstitutions: false })
-    expect(() => withLimitsForTesting({ cacheNodes: 109 }, () => deferred.resolve())).toThrow(message(109))
-    expect(() => withLimitsForTesting({ cacheNodes: 110 }, () => deferred.resolve())).not.toThrow()
+    expect(outcomeOf(109, () => deferred.resolve())).toBe(`ResolveError: ${message(109)}`)
+    expect(outcomeOf(110, () => deferred.resolve())).toBe('loads')
   })
 
   it('restores the default limit after the hook, even when it throws', () => {
@@ -519,8 +521,37 @@ describe.sequential('ts.hocon#250: the resolver working set is capped at 8,000,0
     expect(() => parse(copies(9, 10), { env: {} })).not.toThrow()
   })
 
+  it('the hook restores both limits after a return, a throw, a fulfilled or rejected promise, and nested use', async () => {
+    const limits = () => [valueContainerLimit(), cacheNodeLimit()]
+    const defaults = [MAX_VALUE_CONTAINERS, MAX_CACHE_NODES]
+    expect(withLimitsForTesting({ valueContainers: 3, cacheNodes: 4 }, limits)).toEqual([3, 4])
+    expect(limits()).toEqual(defaults)
+    expect(() =>
+      withLimitsForTesting({ cacheNodes: 4 }, () => {
+        throw new Error('x')
+      }),
+    ).toThrow('x')
+    expect(limits()).toEqual(defaults)
+    await expect(withLimitsForTesting({ cacheNodes: 4 }, async () => {
+      await Promise.resolve()
+      return limits()
+    })).resolves.toEqual([MAX_VALUE_CONTAINERS, 4])
+    expect(limits()).toEqual(defaults)
+    await expect(withLimitsForTesting({ valueContainers: 3 }, () => Promise.reject(new Error('y')))).rejects.toThrow('y')
+    expect(limits()).toEqual(defaults)
+    const nested = withLimitsForTesting({ valueContainers: 3 }, () => {
+      const inner = withLimitsForTesting({ cacheNodes: 4 }, limits)
+      return [inner, limits()]
+    })
+    expect(nested).toEqual([[3, 4], [3, MAX_CACHE_NODES]])
+    expect(limits()).toEqual(defaults)
+  })
+
   it('is not reachable through the package exports', async () => {
-    const entries = ['../src/index.js', '../src/zod.js', '../src/adapters/properties.js', '../src/adapters/env.js', '../src/adapters/jsonc.js', '../src/adapters/json5.js', '../src/adapters/toml.js', '../src/adapters/yaml.js']
+    // Every subpath in package.json "exports", as its source module.
+    const pkg = (await import('../package.json', { with: { type: 'json' } })).default as { exports: Record<string, { import: { default: string } }> }
+    const entries = Object.values(pkg.exports).map(e => e.import.default.replace(/^\.\/dist\//, '../src/'))
+    expect(entries).toHaveLength(8)
     for (const entry of entries) {
       const mod = (await import(entry)) as Record<string, unknown>
       for (const name of ['withLimitsForTesting', 'MAX_CACHE_NODES', 'MAX_VALUE_CONTAINERS', 'valueContainerLimit', 'cacheNodeLimit']) {

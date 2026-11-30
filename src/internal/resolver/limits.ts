@@ -45,8 +45,10 @@ export function cacheNodeLimit(): number {
 
 /**
  * Tests only: runs `fn` with lower limits, until it returns or, if it returns
- * a promise, until that settles. Internal: not reachable through the
- * package's exports.
+ * a promise, until that settles. Each call restores the limits it found, so
+ * nested calls are fine, but async calls must not interleave: two settling
+ * out of order would leave one's limit in effect (the limit suites run
+ * sequentially). Internal: not reachable through the package's exports.
  */
 export function withLimitsForTesting<T>(limits: { valueContainers?: number; cacheNodes?: number }, fn: () => T): T {
   const previous = { valueContainers, cacheNodes }

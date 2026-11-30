@@ -25,7 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   included. Past that, `parse()`, `resolve()` and `resolveWith()` fail with
   `ResolveError` "resolved value too large: more than 5000000 objects and
   lists" (origin-prefixed), the same limit and message as later versions.
-  Before, such a value either built for minutes or ran out of memory.
+  Before, building such a value took minutes or ran out of memory; a value
+  whose lists are shared resolved without being built, and now fails too
+  (see below).
 - **The resolver's working set is limited to 8,000,000 cached paths**, as a
   `ResolveError` "resolver working set too large: more than 8000000 cached
   paths". This limit is specific to 1.14.x's resolver. It is a practical,
@@ -52,11 +54,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (or, for `toObject()`, convert). The limits can also reject configs 1.14.4
   loaded: the working-set limit is below 1.14.4's 2^24 ceiling (above), and
   the 5,000,000 limit counts a value whose lists are shared, which 1.14.4
-  resolved without building (`toObject()` would build it). Both limits are
-  definitions, tested at small values; the 5,000,000 limit also once at its
-  size. Reaching either limit takes up to about 2 GB of heap on the inputs
-  measured (Node's default is a quarter of memory, up to about 4 GB), so a
-  smaller heap can still run out of memory below them.
+  resolved without building (`toObject()` would build it). Reaching either
+  limit takes up to about 2 GB of heap on the inputs measured (Node's default
+  is a quarter of memory, up to about 4 GB), so a smaller heap can still run
+  out of memory below them.
 
 ## [1.14.4] - 2026-11-29
 
