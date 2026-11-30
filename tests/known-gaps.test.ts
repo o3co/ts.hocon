@@ -493,12 +493,12 @@ describe("the JSON comparison against Lightbend's -expected.json (synthetic scen
     expect(failures('dr94-differ.yaml')).toEqual(['json: wrong-value'])
   })
 
-  it('both, equal as values: the tree is compared once', () => {
+  it('both, equal as values (formatting differs): no conflict, no failure', () => {
     write('dr93-both.yaml', scenario('{"a":"1.0"}'), '{\n  "a" : "1.0"\n}\n')
     expect(failures('dr93-both.yaml')).toEqual([])
   })
 
-  it('both, different: the scenario fails naming both, whatever its gap', () => {
+  it('both, different: the scenario fails naming both', () => {
     write('dr92-conflict.yaml', scenario('{"a": "1.0"}'), '{"a": "1"}')
     expect(() => failures('dr92-conflict.yaml')).toThrow(
       'the fixture disagrees with itself (fix it in xx.hocon): Lightbend -expected.json is {"a":"1"}, expect.json is {"a":"1.0"}',
@@ -510,8 +510,8 @@ describe("the JSON comparison against Lightbend's -expected.json (synthetic scen
     expect(() => failures('dr91-neither.yaml')).toThrow(/no Lightbend -expected.json and no expect.json: nothing checks its tree/)
   })
 
-  it('a scenario that wants its result unresolved has no tree to compare', () => {
-    write('dr90-unresolved.yaml', `
+  /** `a = ${m}` resolved with allowUnresolved, so the result is unresolved; `isResolved` as given. */
+  const unresolved = (isResolved: string) => `
 description: synthetic unresolved scenario
 sources:
   receiver:
@@ -523,8 +523,20 @@ build:
   - { op: resolve, this: r0, allowUnresolved: true, useSystemEnvironment: false, as: result }
 expect:
   outcome: success
-  isResolved: false
-`)
+${isResolved}`
+
+  it('a scenario that wants its result unresolved is not compared, even with a tree', () => {
+    write('dr90-unresolved.yaml', unresolved('  isResolved: false'))
     expect(failures('dr90-unresolved.yaml')).toEqual([])
+    write('dr89-unresolved-tree.yaml', unresolved('  isResolved: false'), '{"a": "x"}')
+    expect(failures('dr89-unresolved-tree.yaml')).toEqual([])
+  })
+
+  it('an unresolved result where a tree is expected fails the comparison', () => {
+    // No isResolved in the YAML, so only the comparison can catch it.
+    write('dr88-unresolved-want-tree.yaml', unresolved(''), '{"a": "x"}')
+    expect(failures('dr88-unresolved-want-tree.yaml')).toEqual(['json: wrong-value'])
+    write('dr87-unresolved-no-tree.yaml', unresolved(''))
+    expect(failures('dr87-unresolved-no-tree.yaml')).toEqual([])
   })
 })

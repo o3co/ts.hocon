@@ -378,18 +378,27 @@ export function expectedTree(scenario: Scenario, lightbendJson: string | undefin
 /**
  * The failed checks of a success scenario's result: every getter assertion
  * (before the JSON comparison, so a gap's getters are checked whatever the
- * comparison finds), then, when the result is resolved and the scenario does
- * not want it unresolved, the JSON comparison against `expectedTree` (given the
- * text of the scenario's Lightbend `-expected.json`, if any).
+ * comparison finds), then, unless the scenario wants its result unresolved,
+ * the JSON comparison against `expectedTree` (given the text of the scenario's
+ * Lightbend `-expected.json`, if any): on a resolved result, and on an
+ * unresolved one when a tree is expected (which then fails).
  */
 export function successFailures(result: Config, scenario: Scenario, lightbendJson?: string): Failure[] {
   const out: Failure[] = []
   for (const ga of scenario.expect.getter ?? []) out.push(...getterFailures(result, ga))
-  if (result.isResolved() && scenario.expect.isResolved !== false) {
+  if (scenario.expect.isResolved === false) return out
+  const hasTree = lightbendJson !== undefined || scenario.expect.json !== undefined
+  if (result.isResolved() || hasTree) {
     const want = expectedTree(scenario, lightbendJson)
-    const got: unknown = JSON.parse(result._renderJSONForTest())
-    if (!isDeepStrictEqual(got, want)) {
-      out.push({ check: 'json', kind: 'wrong-value', detail: `want ${show(want)}, got ${show(got)}` })
+    if (!result.isResolved()) {
+      // A tree is expected, so the result must be resolved (whether or not the
+      // scenario says isResolved: true).
+      out.push({ check: 'json', kind: 'wrong-value', detail: `want ${show(want)}, got an unresolved result` })
+    } else {
+      const got: unknown = JSON.parse(result._renderJSONForTest())
+      if (!isDeepStrictEqual(got, want)) {
+        out.push({ check: 'json', kind: 'wrong-value', detail: `want ${show(want)}, got ${show(got)}` })
+      }
     }
   }
   return out
