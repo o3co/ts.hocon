@@ -33,4 +33,5 @@ docs/*
 # nothing under these paths is tracked here (see the Makefile).
 tests/lightbend/testdata/
 tests/testdata/emitter-roundtrip/
+tests/testdata/model-corpora/
 .xx-hocon-version

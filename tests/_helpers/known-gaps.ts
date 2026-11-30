@@ -25,9 +25,10 @@
  * - `threw`: a value was expected and the reader raised an error;
  * - `wrong-value`: the reader gave a value other than the expected one;
  * - `no-error`: an error was expected and the reader gave a value;
- * - `wrong-error`: an error was expected and the reader raised another kind.
+ * - `wrong-error`: an error was expected and the reader raised another kind;
+ * - `timed-out`: the check ran past its time budget and was stopped.
  */
-export type FailureKind = 'threw' | 'wrong-value' | 'no-error' | 'wrong-error'
+export type FailureKind = 'threw' | 'wrong-value' | 'no-error' | 'wrong-error' | 'timed-out'
 
 /**
  * One failed check. `check` names what was checked and with which reader

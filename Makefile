@@ -7,11 +7,13 @@ TESTDATA_REF  := main
 #   xx expected/hocon/             -> tests/lightbend/testdata/expected/
 #   xx testdata/format-ingestion/  -> tests/lightbend/testdata/format-ingestion/
 #   xx testdata/emitter-roundtrip/ -> tests/testdata/emitter-roundtrip/
+#   xx testdata/model-corpora/     -> tests/testdata/model-corpora/
 # Each entry is <xx source dir>:<local dir>.
 FETCHED := testdata/hocon:tests/lightbend/testdata/hocon \
            expected/hocon:tests/lightbend/testdata/expected \
            testdata/format-ingestion:tests/lightbend/testdata/format-ingestion \
-           testdata/emitter-roundtrip:tests/testdata/emitter-roundtrip
+           testdata/emitter-roundtrip:tests/testdata/emitter-roundtrip \
+           testdata/model-corpora:tests/testdata/model-corpora
 
 .PHONY: testdata test
 
