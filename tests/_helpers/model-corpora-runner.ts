@@ -317,7 +317,9 @@ export function probeGetter(config: Config, path: string): Json {
   } catch (e) {
     if (e instanceof NotResolvedError) return new Map([['error', 'NotResolved']])
     if (e instanceof ConfigError && /path not found/.test(e.message)) return new Map([['missing', true]])
-    if (e instanceof ConfigError) return new Map([['error', 'TypeError']])
+    // Lightbend's WrongType: the string getter rejects an object, a list, or
+    // a path below a scalar or a list. Any other error fails the check.
+    if (e instanceof ConfigError && /^expected scalar at /.test(e.message)) return new Map([['error', 'TypeError']])
     throw e
   }
   const node = config.getValue(path)
@@ -336,7 +338,10 @@ function resolveMode(document: string, allowUnresolved: boolean): Got {
     const config = parsed.resolve({ allowUnresolved, useSystemEnvironment: false })
     if (!allowUnresolved) return { kind: 'value', config }
     // The kept form and its weight are the resolver's own result, before
-    // conversion to public values (README "keptForm", "keptWeight").
+    // conversion to public values (README "keptForm", "keptWeight"): the
+    // same frozen tree, resolved with the options Config.resolve passes
+    // (Config.resolve has no others for a document with no includes). The
+    // weight is the §10.3 weigher the budget charges with.
     const tree = parsed._resObjRoot
     if (tree === undefined) throw new Error('internal: a document parsed unresolved has no tree')
     const resolver = new SubstitutionResolver(tree, {
@@ -400,7 +405,9 @@ export function recordFailures(record: CorpusRecord, budgetMs = RECORD_BUDGET_MS
     let failures: Failure[]
     try {
       // A vm timeout stops even synchronous code, so a record that would run
-      // without end fails here instead of hanging the suite.
+      // without end fails here instead of hanging the suite. A stopped
+      // resolve skips its `finally` blocks, so what runs after it in the same
+      // worker may report more failures: the timed-out record is named first.
       failures = runInNewContext('run()', {
         run: () => modeFailures(mode, record[mode], resolveMode(record.document, mode === 'allowUnresolved')),
       }, { timeout: budgetMs }) as Failure[]

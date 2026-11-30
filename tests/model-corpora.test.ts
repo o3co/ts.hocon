@@ -43,9 +43,17 @@ describe('model corpora', () => {
     const dir = join(ROOT, set)
     return setShards(dir).map(shard => ({ set, shard, records: shardRecords(set, dir, shard) }))
   })
-  const { missing } = planGapCases(shards.flatMap(s => s.records.map(r => r.name)), KNOWN_GAPS)
+  const names = shards.flatMap(s => s.records.map(r => r.name))
+  // A gap is keyed by record name across both sets, so a name is one record.
+  it('every record name is unique across the sets', () => {
+    const seen = new Set<string>()
+    expect(names.filter(n => seen.size === seen.add(n).size)).toEqual([])
+  })
+  // No PR adds a record here (`fixtureFrom` does not apply): a gap whose
+  // record is absent fails, whatever its entry says.
+  const { missing, unpublished } = planGapCases(names, KNOWN_GAPS)
   it('every known gap names a published record', () => {
-    expect(missing.map(({ name, gap }) => missingMessage(name, gap))).toEqual([])
+    expect([...missing, ...unpublished].map(({ name, gap }) => missingMessage(name, gap))).toEqual([])
   })
 
   for (const { set, shard, records } of shards) {
