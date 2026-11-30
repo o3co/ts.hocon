@@ -44,12 +44,14 @@ jobs:
           path: |
             tests/lightbend/testdata
             tests/testdata/emitter-roundtrip
+            tests/testdata/model-corpora
             .xx-hocon-version
-          # v3: every fixture is fetched (none is tracked). Keyed by the xx.hocon
-          # commit, so a new commit saves a new cache; `make testdata` refetches
-          # unless the restored copy is at that commit.
-          key: xx-hocon-testdata-v3-${{ steps.xx.outputs.sha }}
-          restore-keys: xx-hocon-testdata-v3-
+          # v4: every fixture is fetched (none is tracked), the model corpora
+          # too. Keyed by the xx.hocon commit, so a new commit saves a new
+          # cache; `make testdata` refetches unless the restored copy is at
+          # that commit.
+          key: xx-hocon-testdata-v4-${{ steps.xx.outputs.sha }}
+          restore-keys: xx-hocon-testdata-v4-
 
       - name: Fetch xx.hocon test data
         run: make testdata
