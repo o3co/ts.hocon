@@ -50,18 +50,61 @@ export const MAX_VALUE_DEPTH = 3000
 /**
  * The most objects and lists a resolved value may hold, counted once per
  * place while the resolver converts it to public values; past it the resolve
- * fails with a `ResolveError` ("resolved value too large"). Memory follows
- * containers (a public object costs about 225–450 B, a scalar far less), and
+ * fails with a `ResolveError` ("resolved value too large"). It is counted on
+ * the value each entry point returns: `parse`, `parseAsync` and
+ * `Config.resolve()` on the resolved root, `Config.resolveWith()` after the
+ * source-only keys are dropped, and under `allowUnresolved` after the
+ * unresolved fields are stripped (internal/resolver/resolver.ts passes
+ * {@link valueContainerLimit} to the conversion). Memory follows containers
+ * (a public object costs about 225–450 B, a scalar far less), and
  * substitutions can build a value whose size is quadratic in the document's
  * (`w_i = ${s_i} ${s_i}` / `s_i = {x = ${w_(i-1)}}` holds (N+1)(N+2)
- * containers), so the depth bound alone does not bound memory: this one stops
- * such a value at about 1–2 GB, below Node's default heap, instead of an
- * out-of-memory crash. Every pinned §10.3 "loads" row stays under it (the
- * largest, `ring_obj16_pad1000`, holds 2.23 M). The same value and message as
- * the 1.14.x patch (ts#250); xx.hocon#156 decides the cross-implementation
- * budget.
+ * containers), so the depth bound alone does not bound memory: at those costs
+ * this one theoretically stops such a value at about 1–2 GB, below Node's
+ * default heap, instead of an out-of-memory crash. Every pinned §10.3 "loads"
+ * row stays under it (the largest, `ring_obj16_pad1000`, holds 2.23 M). The
+ * same value and message as the 1.14.x patch (ts#250); xx.hocon#156 decides
+ * the cross-implementation budget.
+ *
+ * The value is a definition, not a measurement: its counting and its error
+ * are tested at small limits through {@link withLimitsForTesting}, which the
+ * package does not export (tests/value-size-cap.test.ts).
  */
 export const MAX_VALUE_CONTAINERS = 5_000_000
+
+let valueContainers = MAX_VALUE_CONTAINERS
+
+/** The value-size limit in effect: {@link MAX_VALUE_CONTAINERS}, except under the test hook. */
+export function valueContainerLimit(): number {
+  return valueContainers
+}
+
+/**
+ * Tests only: runs `fn` with a lower value-size limit, until it returns or,
+ * if it returns a promise, until that settles. Each call restores the limit it
+ * found, so nested calls are fine, but async calls must not interleave: two
+ * settling out of order would leave one's limit in effect (the suites that use
+ * it run sequentially). Internal: not reachable through the package's exports.
+ * The same hook, with the same name, as the 1.14.x line's
+ * internal/resolver/limits.ts.
+ */
+export function withLimitsForTesting<T>(limits: { valueContainers?: number }, fn: () => T): T {
+  const previous = valueContainers
+  const restore = (): void => {
+    valueContainers = previous
+  }
+  valueContainers = limits.valueContainers ?? valueContainers
+  let result: T
+  try {
+    result = fn()
+  } catch (e) {
+    restore()
+    throw e
+  }
+  if (result instanceof Promise) return result.finally(restore) as T
+  restore()
+  return result
+}
 
 /**
  * The message for a HOCON document nested past {@link MAX_VALUE_DEPTH}: the

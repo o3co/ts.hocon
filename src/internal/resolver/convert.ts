@@ -223,7 +223,7 @@ export function toHocon(root: Val, above = 0, conv?: Conversion): HoconValue {
       return b
     },
   )
-  if (conv !== undefined && result.kept > conv.maxReturned) throw new ValueSizeError()
+  if (conv !== undefined && result.kept > conv.maxReturned) throw new ValueSizeError(conv.maxReturned)
   if (tooDeep) throw new NestingError(undefined, 'value')
   return result.v
 }
