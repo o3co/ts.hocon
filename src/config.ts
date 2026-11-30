@@ -9,6 +9,7 @@ import {
   valContainsPlaceholders,
 } from './internal/resolver/resolver.js'
 import { isConcat, isResObj, isSubst, mergeUnresolved } from './internal/resolver/types.js'
+import { checkValueSize } from './internal/resolver/value-size.js'
 import type { ResObj, ResolveOptions as InternalResolveOptions } from './internal/resolver/types.js'
 import { renderHoconFromRoot } from './render-hocon.js'
 import { numericObjectToArray } from './value/numeric-array.js'
@@ -394,6 +395,7 @@ export class Config {
     // strip result correctly reflects whether unresolved placeholders remain.
     if (opts.allowUnresolved) {
       const { stripped, hadPlaceholders } = stripPlaceholderFields(resolved)
+      checkValueSize(stripped, this._originDescription)
       return new Config(stripped, {
         resolved: !hadPlaceholders,
         parseBaseDir: this._parseBaseDir,
@@ -404,6 +406,7 @@ export class Config {
       })
     }
 
+    checkValueSize(resolved, this._originDescription)
     return new Config(resolved as HoconValue & { kind: 'object' }, {
       resolved: true,
       parseBaseDir: this._parseBaseDir,
@@ -462,6 +465,7 @@ export class Config {
     // Strip them and track resolution status (same pattern as resolve()).
     if (opts.allowUnresolved) {
       const { stripped, hadPlaceholders } = stripPlaceholderFields(filtered)
+      checkValueSize(stripped, this._originDescription)
       return new Config(stripped, {
         resolved: !hadPlaceholders,
         parseBaseDir: this._parseBaseDir,
@@ -472,6 +476,7 @@ export class Config {
       })
     }
 
+    checkValueSize(filtered, this._originDescription)
     return new Config(filtered as HoconValue & { kind: 'object' }, {
       resolved: true,
       parseBaseDir: this._parseBaseDir,
@@ -693,32 +698,106 @@ function scalarToJs(raw: string, valueType: ScalarValueType): unknown {
   }
 }
 
-function hoconToJs(v: HoconValue, nullPrototype = false): unknown {
+/**
+ * Converts a value to plain JS. The first levels recurse, as they always did;
+ * a value nested deeper than that is converted by an explicit stack, so it
+ * converts like any other instead of throwing a RangeError once the engine's
+ * stack runs out (about 2,000 levels; ts.hocon#250).
+ */
+function hoconToJs(v: HoconValue, nullPrototype = false, depth = 0): unknown {
   switch (v.kind) {
     case 'scalar': return scalarToJs(v.raw, v.valueType)
-    case 'array': return v.items.map(item => hoconToJs(item, nullPrototype))
-    case 'object': {
-      // Copy with CreateDataProperty semantics (Object.fromEntries), never
-      // [[Set]]: Object.assign / plain assignment on a {} target would route a
-      // key literally named "__proto__" through the Object.prototype.__proto__
-      // setter — the key would vanish from the result and config data would
-      // choose the result's prototype. fromEntries defines every key as an own
-      // data property on a normal Object.prototype-backed object.
-      const entries = Array.from(v.fields, ([k, val]) => [k, hoconToJs(val, nullPrototype)] as const)
-      if (nullPrototype) {
-        // Opt-in hardening for handing the result to code that might copy it
-        // with Object.assign or a naive deep merge: with no prototype there is
-        // no __proto__ setter for those to trigger, so an own __proto__ key
-        // stays inert data.
-        const obj = Object.create(null) as Record<string, unknown>
-        for (const [k, val] of entries) Object.defineProperty(obj, k, {
-          value: val, writable: true, enumerable: true, configurable: true,
-        })
-        return obj
-      }
-      return Object.fromEntries(entries)
-    }
+    case 'array':
+      if (depth >= RECURSIVE_TO_JS_DEPTH) return deepHoconToJs(v, nullPrototype)
+      return v.items.map(item => hoconToJs(item, nullPrototype, depth + 1))
+    case 'object':
+      if (depth >= RECURSIVE_TO_JS_DEPTH) return deepHoconToJs(v, nullPrototype)
+      return entriesToJs(Array.from(v.fields, ([k, val]) => [k, hoconToJs(val, nullPrototype, depth + 1)] as const), nullPrototype)
   }
+}
+
+/**
+ * How deep hoconToJs recurses before it hands a subtree to deepHoconToJs:
+ * shallow enough for any stack, deep enough that ordinary values never leave
+ * the recursive path (which is the faster one for many small containers).
+ */
+const RECURSIVE_TO_JS_DEPTH = 64
+
+/**
+ * A container deepHoconToJs is converting: its children, the converted ones
+ * (a hole in a sparse array stays a hole), the next index, where the result
+ * goes in its parent, and the parent's frame. The frames link to their
+ * parents instead of sitting in an array, whose push would reach a setter
+ * inherited from Array.prototype.
+ */
+type ToJsFrame = {
+  v: HoconValue
+  kids: ReadonlyArray<HoconValue | undefined>
+  keys: string[] | undefined
+  out: unknown[]
+  i: number
+  at: number
+  up: ToJsFrame | undefined
+}
+
+/** hoconToJs for a list or object, with an explicit stack instead of recursion. */
+function deepHoconToJs(root: HoconValue & { kind: 'array' | 'object' }, nullPrototype: boolean): unknown {
+  // The containers being converted, root to top: a value that holds itself
+  // (only a hand-built Config can) would otherwise never finish.
+  const onPath = new Set<HoconValue>([root])
+  // The buffers are made with map(), as hoconToJs makes a list: an own data
+  // property at every index the source has (so assigning into one never
+  // reaches a setter inherited from Array.prototype) and a hole where it
+  // has one.
+  const open = (v: HoconValue, at: number, up: ToJsFrame | undefined): ToJsFrame => {
+    if (v.kind === 'array') return { v, kids: v.items, keys: undefined, out: v.items.map(() => undefined), i: 0, at, up }
+    const fields = (v as HoconValue & { kind: 'object' }).fields
+    const keys = Array.from(fields.keys())
+    return { v, kids: Array.from(fields.values()), keys, out: keys.map(() => undefined), i: 0, at, up }
+  }
+  let f = open(root, -1, undefined)
+  for (;;) {
+    if (f.i < f.kids.length) {
+      const at = f.i++
+      if (!(at in f.kids)) continue // a hole in a sparse array
+      const child = f.kids[at]!
+      if (child.kind === 'scalar') f.out[at] = scalarToJs(child.raw, child.valueType)
+      else if (child.kind === 'array' || child.kind === 'object') {
+        if (onPath.has(child)) throw new ConfigError('toObject: the value contains a cycle', '')
+        onPath.add(child)
+        f = open(child, at, f)
+      } else f.out[at] = undefined // not a value, as in hoconToJs
+      continue
+    }
+    const value = f.keys === undefined
+      ? f.out
+      : entriesToJs(f.keys.map((k, i) => [k, f.out[i]] as const), nullPrototype)
+    onPath.delete(f.v)
+    if (f.up === undefined) return value
+    f.up.out[f.at] = value
+    f = f.up
+  }
+}
+
+function entriesToJs(entries: ReadonlyArray<readonly [string, unknown]>, nullPrototype: boolean): unknown {
+  // Copy with CreateDataProperty semantics (Object.fromEntries), never
+  // [[Set]]: Object.assign / plain assignment on a {} target would route a
+  // key literally named "__proto__" through the Object.prototype.__proto__
+  // setter — the key would vanish from the result and config data would
+  // choose the result's prototype. fromEntries defines every key as an own
+  // data property on a normal Object.prototype-backed object.
+  if (nullPrototype) {
+    // Opt-in hardening for handing the result to code that might copy it
+    // with Object.assign or a naive deep merge: with no prototype there is
+    // no __proto__ setter for those to trigger, so an own __proto__ key
+    // stays inert data.
+    const obj = Object.create(null) as Record<string, unknown>
+    for (const [k, val] of entries) Object.defineProperty(obj, k, {
+      value: val, writable: true, enumerable: true, configurable: true,
+    })
+    return obj
+  }
+  return Object.fromEntries(entries)
 }
 
 /**
@@ -750,6 +829,7 @@ function resObjToKeyShape(tree: ResObj): HoconValue & { kind: 'object' } {
  */
 function stripPlaceholderFields(
   v: HoconValue & { kind: 'object' },
+  seen: Map<HoconValue, boolean> = new Map(),
 ): { stripped: HoconValue & { kind: 'object' }; hadPlaceholders: boolean } {
   const fields = new Map<string, HoconValue>()
   let hadPlaceholders = false
@@ -760,10 +840,10 @@ function stripPlaceholderFields(
       hadPlaceholders = true
       // Omit the field — getter will throw NotResolvedError.
     } else if (val.kind === 'object') {
-      const inner = stripPlaceholderFields(val)
+      const inner = stripPlaceholderFields(val, seen)
       if (inner.hadPlaceholders) hadPlaceholders = true
       fields.set(k, inner.stripped)
-    } else if (val.kind === 'array' && valContainsPlaceholders(val)) {
+    } else if (val.kind === 'array' && valContainsPlaceholders(val, seen)) {
       // A placeholder anywhere in an array (nested arrays and objects too):
       // omit the field, as a deferred parse does, so getList throws
       // NotResolvedError instead of reading the placeholder as null.

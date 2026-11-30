@@ -7,6 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — a small document could exhaust the heap ([#250](https://github.com/o3co/ts.hocon/issues/250))
+
+- **The resolver's cache no longer grows with the cube of the nesting
+  depth.** It cached every resolved value and each value below it under its
+  full dotted path, as a string, so `c_i = { v = ${c_(i-1)} {} }` written N
+  times held about N³/3 characters: N = 2,000 took 2.8 GB and 68 s, and
+  N = 3,000 ended in a fatal heap out-of-memory that callers cannot catch
+  (since 1.6.0). The cache is now keyed by path segments, with the same
+  entries and the same lookups, so every result is the same: N = 2,000 takes
+  0.5 GB and 4 s. A differential against 1.14.4 on 170,868 runs (the
+  fixtures, the xx testdata, the sibling set, 30,000 fuzz inputs and the
+  limit probes, strict and allowUnresolved, two environments; values,
+  toObject() and errors with their positions) found no difference.
+- **A resolved value may hold at most 5,000,000 objects and lists**, counted
+  once per place they appear (as `toObject()` builds them), the root
+  included. Past that, `parse()`, `resolve()` and `resolveWith()` fail with
+  `ResolveError` "resolved value too large: more than 5000000 objects and
+  lists" (origin-prefixed), the same limit and message as later versions.
+  Before, building such a value took minutes or ran out of memory; a value
+  whose lists are shared resolved without being built, and now fails too
+  (see below).
+- **The resolver's working set is limited to 8,000,000 cached paths**, as a
+  `ResolveError` "resolver working set too large: more than 8000000 cached
+  paths". This limit is specific to 1.14.x's resolver. It is a practical,
+  measured value: the worst input measured (the reproducer above) reaches it
+  in about 2 GB of heap. 1.14.4 had an implicit ceiling: its cache was one
+  `Map` keyed by dotted path strings, and past V8's limit of 2^24
+  (16,777,216) entries in a `Map` it threw an untyped `RangeError` "Map
+  maximum size exceeded". This limit is lower, so some configs 1.14.4
+  loaded now fail: from about 38,800 services built from a 200-key template
+  (38,834 fails; 1.14.4 loaded up to 81,441). It applies while resolving, so
+  an input past both limits can stop on it first; later versions report the
+  same `ResolveError` class as "resolved value too large" there.
+- **`toObject()` no longer runs out of stack.** It recursed through the
+  whole value, and threw an untyped `RangeError` from about 2,000 levels (900
+  on a 180 KB stack). It now recurses at most 64 levels and converts deeper
+  values with an explicit stack, so a value of any depth converts, at the
+  same speed as before. A value that contains itself, which only a
+  hand-built `Config` can hold, throws `ConfigError` instead of a
+  `RangeError`.
+
+  Every config that still loads reads the same as in 1.14.4. Inputs that ran
+  out of memory, threw a `RangeError` (from the cache's `Map` or from
+  `toObject()`), or build past either limit now fail with a `ResolveError`
+  (or, for `toObject()`, convert). The limits can also reject configs 1.14.4
+  loaded: the working-set limit is below 1.14.4's 2^24 ceiling (above), and
+  the 5,000,000 limit counts a value whose lists are shared, which 1.14.4
+  resolved without building (`toObject()` would build it). Reaching either
+  limit takes up to about 2 GB of heap on the inputs measured (Node's default
+  is a quarter of memory, up to about 4 GB), so a smaller heap can still run
+  out of memory below them.
+
 ## [1.14.4] - 2026-11-29
 
 **Patch.** A substitution cycle written twice (`a = ${?b}` / `b = ${?a}`,

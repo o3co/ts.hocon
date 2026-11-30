@@ -649,6 +649,28 @@ When parsing untrusted HOCON input, be aware of:
   `RangeError` — but the depth at which that happens depends on how deep the
   calling code already is, so validate size before parsing untrusted input (see
   above) rather than relying on a fixed level.
+- **Resolved value size:** a resolved value may hold at most 5,000,000
+  objects and lists, counted once per place they appear (as `toObject()`
+  builds them). Past that, `parse()`, `resolve()` and `resolveWith()` fail with
+  `ResolveError` "resolved value too large: more than 5000000 objects and
+  lists". A small document can expand far past its size, because a key that
+  copies another holds its own copy. In 1.14.x the resolver also limits its own
+  working set to 8,000,000 cached paths (`ResolveError` "resolver working set
+  too large"); that limit is specific to 1.14.x. It is a practical value,
+  chosen from measurements. It is below 1.14.4's implicit ceiling — V8's
+  limit of 2^24 (16,777,216) entries in one `Map`, past which 1.14.4's cache
+  threw an untyped `RangeError` — so some configs 1.14.4 loaded fail, for
+  example about 38,800 or more services built from a 200-key template. The
+  value limit can also reject a config 1.14.4 loaded: it counts shared lists
+  once per place, so a document whose lists are shared can fail it, although
+  1.14.4 resolved it without building it. The working-set limit applies while
+  resolving, so an input past both limits can stop on it first, where later
+  versions report "resolved value too large" — the same `ResolveError` class
+  with a different message. Reaching either limit takes up to about 2 GB of
+  heap on the inputs measured. Node's default heap is a quarter of the machine's (or
+  container's) memory, up to about 4 GB, so a process with less, or with a
+  smaller `--max-old-space-size`, can still run out of memory below the
+  limits: limit the size of untrusted input.
 - **Prototype pollution:** keys named `__proto__`, `constructor` or `prototype`
   are **kept as ordinary keys** — a `.properties` file or environment variable
   may legitimately use them, and dropping them would be silent data loss.

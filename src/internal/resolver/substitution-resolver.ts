@@ -13,6 +13,7 @@ import {
   separatorValues,
 } from './types.js'
 import { containsSubstByPath, stringSegmentsToKey } from './fold-self-ref.js'
+import { PathCache, type PathCacheNode } from './path-cache.js'
 import {
   deepMergeHoconValues,
   lookupPath,
@@ -22,7 +23,15 @@ import {
 
 export class SubstitutionResolver {
   private resolving = new Set<string>()
-  private cache = new Map<string, HoconValue>()
+  private cache = new PathCache(limit => {
+    throw new ResolveError(
+      this.originPrefix() +
+        `resolver working set too large: more than ${limit} cached paths`,
+      '',
+      0,
+      0,
+    )
+  })
   // Tracks ConcatPlaceholder nodes currently being iterated by resolveConcat.
   // Used by isSelfRef detection: fires only when found === a concat currently
   // mid-iteration (i.e. we are inside found's own resolution), preventing the
@@ -209,8 +218,9 @@ export class SubstitutionResolver {
       // prior of `nested` instead of the final tree.
       this.resolvingFieldPath.push(key)
       this.openFields++
-      const fullCacheKey = stringSegmentsToKey(this.resolvingFieldPath)
-      this.cache.delete(fullCacheKey)
+      const fullCachePath = [...this.resolvingFieldPath]
+      const fullCacheKeyLen = stringSegmentsToKey(this.resolvingFieldPath).length
+      this.cache.delete(fullCachePath)
       try {
         const resolved = this.resolveVal(val, obj)
         if (resolved !== undefined) {
@@ -228,13 +238,13 @@ export class SubstitutionResolver {
                   resolved as HoconValue & { kind: 'object' },
                 )
                 result.set(key, finalValue)
-                this.cacheValue(fullCacheKey, finalValue)
+                this.cacheValue(fullCachePath, fullCacheKeyLen, finalValue)
                 continue
               }
             }
           }
           result.set(key, resolved)
-          this.cacheValue(fullCacheKey, resolved)
+          this.cacheValue(fullCachePath, fullCacheKeyLen, resolved)
         } else {
           // Unresolved optional substitution: fall back to prior value per HOCON spec
           const prior = obj.priorValues.get(key)
@@ -242,7 +252,7 @@ export class SubstitutionResolver {
             const priorResolved = this.resolveVal(prior, obj)
             if (priorResolved !== undefined) {
               result.set(key, priorResolved)
-              this.cacheValue(fullCacheKey, priorResolved)
+              this.cacheValue(fullCachePath, fullCacheKeyLen, priorResolved)
             }
           }
         }
@@ -274,12 +284,52 @@ export class SubstitutionResolver {
    * under their own paths, deducting every entry's nodes from the value
    * budget (see VALUE_NODES_PER_SOURCE_NODE).
    */
-  private cacheValue(key: string, value: HoconValue): void {
-    this.chargeValueBudget(key, value, Math.floor(key.length / 16))
-    this.cache.set(key, value)
-    if (value.kind !== 'object') return
-    for (const [childKey, child] of value.fields) {
-      this.cacheValue(`${key}.${stringSegmentsToKey([childKey])}`, child)
+  private cacheValue(path: string[], keyLen: number, value: HoconValue): void {
+    this.cacheValueAt(this.cache.node(path), [...path], keyLen, value)
+  }
+
+  /**
+   * `cacheValue` below a node already found: `path` (mutated, restored) and
+   * `keyLen` are the entry's path and the length of its dotted key, which the
+   * value budget charges and its error names.
+   */
+  private cacheValueAt(node: PathCacheNode, path: string[], keyLen: number, value: HoconValue): void {
+    // Iterative, in the order a recursion takes: a value, then each of its
+    // fields in turn, each field's node made just before it is cached. One
+    // field iterator per object being walked, so scratch space follows the
+    // depth, not the width. `path` is the current value's path throughout.
+    type Frame = { node: PathCacheNode; keyLen: number; depth: number; fields: Iterator<[string, HoconValue]> }
+    const base = path.length
+    const frames: Frame[] = []
+    const enter = (n: PathCacheNode, len: number, v: HoconValue): void => {
+      this.chargeValueBudget(() => stringSegmentsToKey(path), v, Math.floor(len / 16))
+      PathCache.put(n, false, v)
+      if (v.kind === 'object') frames.push({ node: n, keyLen: len, depth: path.length, fields: v.fields.entries() })
+    }
+    try {
+      enter(node, keyLen, value)
+      while (frames.length > 0) {
+        const f = frames[frames.length - 1]!
+        const next = f.fields.next()
+        if (next.done) {
+          frames.pop()
+          continue
+        }
+        const [k, child] = next.value
+        const len = f.keyLen + 1 + stringSegmentsToKey([k]).length
+        path.length = f.depth
+        path.push(k)
+        if (child.kind === 'object') {
+          enter(this.cache.child(f.node, k), len, child)
+        } else {
+          // Nothing below it: cached as a bare value, in the same order.
+          this.cache.reserve(f.node, k)
+          this.chargeValueBudget(() => stringSegmentsToKey(path), child, Math.floor(len / 16))
+          this.cache.putLeaf(f.node, k, child)
+        }
+      }
+    } finally {
+      path.length = base
     }
   }
 
@@ -288,12 +338,13 @@ export class SubstitutionResolver {
    * has cut a cycle in the current computation (see cutFields); elsewhere,
    * nothing is charged.
    */
-  private chargeValueBudget(key: string, value: HoconValue, extra = 0): void {
+  private chargeValueBudget(keyOf: string | (() => string), value: HoconValue, extra = 0): void {
     if (!this.charging()) return
     // Stop counting once over the remaining budget: a shared array can be
     // exponentially large while cheap to build (ts review round 2, arr40).
     const n = extra + valueNodesUpTo(value, this.valueBudget - extra)
     if (n > this.valueBudget) {
+      const key = typeof keyOf === 'string' ? keyOf : keyOf()
       throw new ResolveError(
         this.originPrefix() +
           `resolved value too large: ${key} keeps growing (a cycle through nested objects?)`,
@@ -424,8 +475,9 @@ export class SubstitutionResolver {
     const key = s.listSuffix
       ? `${segmentsToKey(s.segments)}[]`
       : segmentsToKey(s.segments)
+    const cachePath = s.segments.map(seg => seg.text)
 
-    if (this.cache.has(key)) return this.cache.get(key)!
+    if (this.cache.has(cachePath, s.listSuffix)) return this.cache.get(cachePath, s.listSuffix)!
 
     if (this.resolving.has(key)) {
       // Cycle detected: try prior value for self-referential substitutions.
@@ -533,7 +585,7 @@ export class SubstitutionResolver {
           }
           if (prior !== undefined) {
             const result = this.resolveVal(prior, scope)
-            if (result !== undefined) this.cache.set(key, result)
+            if (result !== undefined) this.cache.set(cachePath, s.listSuffix, result)
             return result
           }
           // No prior: short-circuit (spec L841).
@@ -585,7 +637,7 @@ export class SubstitutionResolver {
             }
           }
         }
-        if (result !== undefined) this.cache.set(key, result)
+        if (result !== undefined) this.cache.set(cachePath, s.listSuffix, result)
         return result
       }
 
@@ -628,7 +680,7 @@ export class SubstitutionResolver {
               }
             }
           }
-          if (result !== undefined) this.cache.set(key, result)
+          if (result !== undefined) this.cache.set(cachePath, s.listSuffix, result)
           return result
         }
       }
@@ -637,7 +689,7 @@ export class SubstitutionResolver {
       if (s.listSuffix && this.opts.useSystemEnvironment !== false) {
         const result = this.resolveEnvList(s)
         if (result !== undefined) {
-          this.cache.set(key, result)
+          this.cache.set(cachePath, s.listSuffix, result)
           return result
         }
         // No _0 found in any candidate base — do NOT fall through to scalar fallback.
@@ -675,7 +727,7 @@ export class SubstitutionResolver {
             : undefined)
         if (envVal !== undefined) {
           const result: HoconValue = { kind: 'scalar', raw: envVal, valueType: 'string' }
-          this.cache.set(key, result)
+          this.cache.set(cachePath, s.listSuffix, result)
           return result
         }
       }

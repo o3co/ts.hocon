@@ -2,6 +2,7 @@ import type { HoconValue } from '../../value.js'
 import type { AstNode } from '../parser/ast.js'
 import { StructureBuilder } from './structure-builder.js'
 import { SubstitutionResolver } from './substitution-resolver.js'
+import { checkValueSize } from './value-size.js'
 import {
   type ResolveOptions,
   type ResObj,
@@ -52,19 +53,34 @@ export function containsPlaceholders(tree: ResObj): boolean {
   return false
 }
 
-export function valContainsPlaceholders(v: unknown): boolean {
+/**
+ * `seen`, when given, remembers the answer for each list and object checked,
+ * so a value the resolver shares is checked once, not once per place
+ * (ts.hocon#250: a chain of lists that each hold the previous one twice was
+ * checked 2^n times).
+ */
+export function valContainsPlaceholders(v: unknown, seen?: Map<HoconValue, boolean>): boolean {
   const rv = v as import('./types.js').ResolverValue
   if (isSubst(rv) || isConcat(rv)) return true
   if (isResObj(rv)) return containsPlaceholders(rv)
   const hv = v as HoconValue
-  if (hv?.kind === 'array') {
-    return hv.items.some((item) => valContainsPlaceholders(item))
+  if (hv?.kind !== 'array' && hv?.kind !== 'object') return false
+  const known = seen?.get(hv)
+  if (known !== undefined) return known
+  let found = false
+  if (hv.kind === 'array') {
+    found = hv.items.some((item) => valContainsPlaceholders(item, seen))
+  } else {
+    // An object inside an array is a HoconValue, not a ResObj.
+    for (const field of hv.fields.values()) {
+      if (valContainsPlaceholders(field, seen)) {
+        found = true
+        break
+      }
+    }
   }
-  // An object inside an array is a HoconValue, not a ResObj.
-  if (hv?.kind === 'object') {
-    for (const field of hv.fields.values()) if (valContainsPlaceholders(field)) return true
-  }
-  return false
+  seen?.set(hv, found)
+  return found
 }
 
 /**
@@ -130,7 +146,9 @@ export function hoconValueToResObj(value: HoconValue & { kind: 'object' }): ResO
  */
 export function resolve(ast: AstNode, opts: ResolveOptions): HoconValue {
   const tree = buildTree(ast, opts)
-  return resolveTree(tree, { ...opts, useSystemEnvironment: true, allowUnresolved: false })
+  const value = resolveTree(tree, { ...opts, useSystemEnvironment: true, allowUnresolved: false })
+  checkValueSize(value, opts.originDescription)
+  return value
 }
 
 /**
@@ -141,5 +159,7 @@ export async function resolveAsync(
   opts: ResolveOptions,
 ): Promise<HoconValue> {
   const root = await buildTreeAsync(ast, opts)
-  return resolveTree(root, { ...opts, useSystemEnvironment: true, allowUnresolved: false })
+  const value = resolveTree(root, { ...opts, useSystemEnvironment: true, allowUnresolved: false })
+  checkValueSize(value, opts.originDescription)
+  return value
 }
