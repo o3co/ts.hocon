@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.14.5] - 2026-11-30
+
+**Patch.** A small document could make the resolver use memory far out of
+proportion to its size and end in a fatal heap out-of-memory that callers
+cannot catch (since 1.6.0;
+[#250](https://github.com/o3co/ts.hocon/issues/250)). The resolver's cache
+is now keyed by path segments. Resolution is bounded by two limits, both
+reported as the existing `ResolveError`: 5,000,000 objects and lists in a
+resolved value (the same limit and message as later versions) and 8,000,000
+cached paths in the resolver's working set (1.14.x only). `toObject()` no
+longer runs out of stack. Every config that still loads reads the same as in
+1.14.4: a differential against 1.14.4 on 170,868 runs found no difference.
+Configs past either limit now fail with a `ResolveError`, including some
+that 1.14.4 loaded (see below). No new export, error class or option.
+
 ### Fixed — a small document could exhaust the heap ([#250](https://github.com/o3co/ts.hocon/issues/250))
 
 - **The resolver's cache no longer grows with the cube of the nesting
