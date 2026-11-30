@@ -42,6 +42,10 @@ describe('a cycle written twice (go.hocon#218 / rs.hocon#199)', () => {
     ['through a concatenation', 'a = ${?b}x\nb = ${?a}y\na = ${?b}x\nb = ${?a}y\n', { a: 'yxyx', b: 'yxy' }],
     ['u00187', 'a = 5\na.a += { a = ${?a} }\na.a += ${?b.a}\n', { a: { a: [] } }],
     ['t19411', 'o.x = ${?o.y}\no.y = ${?o}\no.y.z = [${?o.y}]\n', { o: { x: { z: [] }, y: { z: [] } } }],
+    // E23 rule 1 (§6.3): the re-entry passes the required `${a}` that closes
+    // the cycle and is caught by `${?x.y}` further out (the reference
+    // model's value; before rule 1, an error).
+    ['c1', 'x = ${a}\nx = ${a}\na = ${?x.y}\na = ${?a}ok\n', { x: 'ok', a: 'ok' }],
   ]
   for (const [name, src, want] of cases) {
     it(`${name}: ${JSON.stringify(want)}`, () => {
@@ -56,7 +60,6 @@ describe('a cycle written twice (go.hocon#218 / rs.hocon#199)', () => {
     ['mixed twice', 'a = ${?b}\nb = ${a}\na = ${?b}\nb = ${a}\n'],
     ['prefix self-reference over a cycle', 'o = ${?k}z\no.y = ${?o.y}\nk = ${?o.x}\nk = ${k}z\n'],
     ['prefix self-reference over a cycle, deeper', 'o = ${?k}z\no.y.z = ${?o.y.z}\nk = ${?o.x}\nk = ${k}z\n'],
-    ['c1', 'x = ${a}\nx = ${a}\na = ${?x.y}\na = ${?a}ok\n'],
     ['h03845', 'o.y.z = { y += 7, z = ${?o.x} ${p.q} }\np.q += ${?p}\no.y.z = { y += 7, z = ${?o.x} ${p.q} }\np.q += ${?p}\n'],
   ] as const) {
     it(`${name}: a ResolveError`, () => {
@@ -66,11 +69,12 @@ describe('a cycle written twice (go.hocon#218 / rs.hocon#199)', () => {
 
   // Lightbend 1.4.10 gives {a: [[3]], o: {x: 5, y: [[3]]}} here only for
   // these key names: with `o` renamed to `p` it errors (key-hash order). The
-  // contract resolves in document order whatever the names (E23, §11), and
-  // gives the error in both.
-  it('o.y read through a field written before its += : a cycle, whatever the key names', () => {
+  // contract resolves in document order whatever the names (E23, §11). Under
+  // E23 rule 1 (§6.3) the required `${o.y}` that closes the cycle passes the
+  // re-entry to `${?a}`, so both give that value (before rule 1, both errored).
+  it('o.y read through a field written before its += : the same value, whatever the key names', () => {
     for (const k of ['o', 'p']) {
-      expect(() => load(`${k} = { y = \${?a} }\na = \${${k}.y}\n${k}.x = 5\n${k}.y += [3]\n`)).toThrow(/is part of a cycle/)
+      expect(load(`${k} = { y = \${?a} }\na = \${${k}.y}\n${k}.x = 5\n${k}.y += [3]\n`)).toEqual({ a: [[3]], [k]: { x: 5, y: [[3]] } })
     }
   })
 

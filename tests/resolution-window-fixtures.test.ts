@@ -22,9 +22,10 @@
  *   UnresolvedSubstitution (undefined or cyclic), WrongType (a concatenation
  *   type error), ResolutionLimit (§10.3; every `o3co-limit` case), NotResolved.
  *   An internal error never matches.
- * - `pending-step-b` cases (rv121) are skipped until window step (b): their
- *   expected file is the E23 final value. The interim value is pinned in
- *   resolution-model.test.ts.
+ * - `pending-step-b` cases are skipped by name. xx.hocon main still has
+ *   rv121-e23-x5-pending-step-b; o3co/xx.hocon#188 (window step (b))
+ *   renames it rv121-e23-x5, an ordinary case. Its value is also pinned in
+ *   resolution-model.test.ts, so it is checked in both states.
  * - `*-inner.conf` files are include targets, not cases.
  */
 import { describe, expect, it } from 'vitest'
@@ -39,10 +40,23 @@ const root = fileURLToPath(new URL('./lightbend/testdata/', import.meta.url))
 
 const GROUPS = ['resolution-model', 'resolve-memo', 'stack-override', 'subst-removed-target', 'include-optional-prior']
 
-/** Cases whose expected file needs window step (b) (E23 rule 1); skipped per the runner contract. */
+/**
+ * Cases named `-pending-step-b`, skipped per the runner contract. Pre-#188
+ * state: remove the entry once o3co/xx.hocon#188 merges (the name is then gone).
+ */
 const PENDING_STEP_B: Record<string, string> = {
   'rv121-e23-x5-pending-step-b':
-    'pending E23 window step (b) (resolution-model §6.3); the interim error is pinned in resolution-model.test.ts',
+    'pending E23 window step (b) (resolution-model §6.3); E23 rule 1 is implemented, its value is pinned in resolution-model.test.ts',
+}
+
+/**
+ * Cases an open xx.hocon PR publishes, by group. While a case is absent it is
+ * "not yet published": a skipped test, neither a pass nor a fail. Once
+ * `make testdata` fetches it, it runs as any other case (and the runner warns
+ * until the entry is removed).
+ */
+const FROM_OPEN_PR: Record<string, Record<string, string>> = {
+  'resolution-model': { 'rv121-e23-x5': 'o3co/xx.hocon#188' },
 }
 
 type Category = 'UnresolvedSubstitution' | 'WrongType' | 'ResolutionLimit' | 'NotResolved'
@@ -107,6 +121,10 @@ for (const group of GROUPS) {
     it('has cases', () => {
       expect(cases.length).toBeGreaterThan(0)
     })
+    for (const [name, pr] of Object.entries(FROM_OPEN_PR[group] ?? {})) {
+      if (!cases.includes(`${name}.conf`)) it.skip(`${name}: not yet published (${pr})`, () => {})
+      else console.warn(`${group}/${name}: published, but FROM_OPEN_PR still names ${pr}; remove the entry`)
+    }
     for (const f of cases) {
       const name = f.slice(0, -'.conf'.length)
       const pending = PENDING_STEP_B[name]

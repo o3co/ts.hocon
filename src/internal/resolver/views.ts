@@ -40,6 +40,7 @@ export type Substitute = Stack | Empty
 export class Below {
   readonly id = newId()
   private _value: Substitute | undefined
+  private _owned: ReadonlySet<Subst> | undefined
 
   constructor(
     private readonly st: Stack,
@@ -50,6 +51,16 @@ export class Below {
   /** Whether this substitute is EMPTY (nothing below), known without folding. */
   get empty(): boolean {
     return this.start >= this.st.length
+  }
+
+  /**
+   * The {@link Subst} occurrences written inside the entry this substitute
+   * stands under (`st[start - 1]`): the ones its look-back answers (E23
+   * rule 1, §6.3). Computed once.
+   */
+  get owned(): ReadonlySet<Subst> {
+    this._owned ??= new Set(substsIn(this.st[this.start - 1]!))
+    return this._owned
   }
 
   /** EMPTY when there are no entries, the entry itself when there is one, else their fold (computed once). */
@@ -130,6 +141,11 @@ export class View {
   mappingOf(slot: Slot): Below | undefined {
     if (this.m.size === 0) return undefined
     return this.m.get(mappingKey(slot))?.sub
+  }
+
+  /** Every mapping's slot path, with its substitute. */
+  *mappings(): Generator<{ readonly path: Path; readonly sub: Below }> {
+    for (const e of this.m.values()) yield { path: e.path, sub: e.sub }
   }
 
   /** The paths of the slots the view maps to EMPTY (§4.3), with their substitutes. */
@@ -221,9 +237,11 @@ function substsIn(v: Val): Subst[] {
   while (todo.length > 0) {
     const x = todo.pop()!
     if (x instanceof Subst) out.push(x)
-    else if (x instanceof Concat) todo.push(...x.pieces)
-    else if (x instanceof Lst) todo.push(...x.items)
-    else if (x instanceof Obj) for (const s of x.fields.values()) todo.push(...s.stack)
+    // One push per element: a spread is one call argument per element, which
+    // has an engine limit.
+    else if (x instanceof Concat) for (const p of x.pieces) todo.push(p)
+    else if (x instanceof Lst) for (const i of x.items) todo.push(i)
+    else if (x instanceof Obj) for (const s of x.fields.values()) for (const e of s.stack) todo.push(e)
   }
   return out
 }
