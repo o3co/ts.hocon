@@ -3,23 +3,24 @@
 //
 // tests/known-gaps.test.ts
 // The typed known-gap mechanism (tests/_helpers/known-gaps.ts) and the
-// deferred-resolution runner's key check, on synthetic fixtures: a gap whose
-// fixture is absent is "not yet published" (neither a pass nor a fail), and
-// becomes an ordinary typed gap once the fixture is there.
+// deferred-resolution runner's key check and JSON comparison, on synthetic
+// fixtures: a gap whose fixture is absent is "not yet published" (neither a
+// pass nor a fail), and becomes an ordinary typed gap once the fixture is there.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { load as loadYaml } from 'js-yaml'
 import type { Scenario } from './_helpers/yaml-scenario.js'
-import { executeOps, getterFailures, matchesCategory, scenarioKeyProblems, successFailures } from './_helpers/deferred-resolution-runner.js'
+import { executeOps, getterFailures, matchesCategory, readLightbendJson, scenarioKeyProblems, successFailures } from './_helpers/deferred-resolution-runner.js'
 import { ParseError, ResolveError } from '../src/errors.js'
 import { parse, parseStringWithOptions } from '../src/parse.js'
 import { gapVerdict, missingMessage, planGapCases, staleMarkerWarning, unpublishedTitle, warnIfStaleMarker } from './_helpers/known-gaps.js'
 import type { Failure, KnownGap } from './_helpers/known-gaps.js'
 
-// A number string read with the typed number getters, as dr62–dr72 do.
+// A number string read with the typed number getters, as dr62–dr72 do. Its
+// tree is the YAML expect.json (dr62–dr72 have Lightbend's -expected.json).
 const numberScenario = (value: string): string => `
 description: synthetic number-string scenario
 sources:
@@ -32,6 +33,7 @@ build:
 expect:
   outcome: success
   isResolved: true
+  json: ${JSON.stringify(JSON.stringify({ a: value }))}
   getter:
     - { path: "a", expectInt: 1 }
     - { path: "a", expectDouble: 1.0 }
@@ -435,5 +437,94 @@ describe('the runner on malformed scenarios and the other readers', () => {
     expect(matchesCategory(new ResolveError('cannot concatenate', 'a', 1, 1), 'TypeError')).toBe(true)
     expect(matchesCategory(new ParseError('cannot concatenate', 1, 1), 'TypeError')).toBe(true)
     expect(matchesCategory(new Error('cannot concatenate'), 'TypeError')).toBe(false)
+  })
+})
+
+describe("the JSON comparison against Lightbend's -expected.json (synthetic scenario dir)", () => {
+  let root: string
+  let scenarios: string
+  let expected: string
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'ts-hocon-dr-expected-'))
+    scenarios = join(root, 'hocon')
+    expected = join(root, 'expected')
+    mkdirSync(scenarios)
+    mkdirSync(expected)
+  })
+  afterEach(() => rmSync(root, { recursive: true, force: true }))
+
+  /** numberScenario('1.0') (tree {"a":"1.0"}) with this expect.json, or none. */
+  const scenario = (json: string | undefined): string => {
+    const s = loadYaml(numberScenario('1.0')) as Scenario
+    if (json === undefined) delete s.expect.json
+    else s.expect.json = json
+    return JSON.stringify(s)
+  }
+  const write = (name: string, yamlText: string, lightbend?: string) => {
+    writeFileSync(join(scenarios, name), yamlText)
+    if (lightbend !== undefined) writeFileSync(join(expected, `${name.slice(0, -'.yaml'.length)}-expected.json`), lightbend)
+  }
+  /** The checks the runner fails for the scenario `name`, as the fixture test reads it. */
+  const failures = (name: string): string[] => {
+    const s = loadYaml(readFileSync(join(scenarios, name), 'utf-8')) as Scenario
+    const { result, error } = executeOps(s.build, s.sources)
+    expect(error).toBeNull()
+    return successFailures(result, s, readLightbendJson(expected, name)).map(f => `${f.check}: ${f.kind}`)
+  }
+
+  it('the file is found by the whole scenario stem', () => {
+    writeFileSync(join(expected, 'dr98-a-b-expected.json'), '{}')
+    expect(readLightbendJson(expected, 'dr98-a.yaml')).toBeUndefined()
+    expect(readLightbendJson(expected, 'dr98-a-b.yaml')).toBe('{}')
+  })
+
+  it('a scenario with only the Lightbend file is compared against it', () => {
+    write('dr97-match.yaml', scenario(undefined), '{"a": "1.0"}')
+    write('dr96-differ.yaml', scenario(undefined), '{"a": "2.0"}')
+    expect(failures('dr97-match.yaml')).toEqual([])
+    expect(failures('dr96-differ.yaml')).toEqual(['json: wrong-value'])
+  })
+
+  it('with no Lightbend file, the YAML expect.json is compared', () => {
+    write('dr95-match.yaml', scenario('{"a": "1.0"}'))
+    write('dr94-differ.yaml', scenario('{"a": "2.0"}'))
+    expect(failures('dr95-match.yaml')).toEqual([])
+    expect(failures('dr94-differ.yaml')).toEqual(['json: wrong-value'])
+  })
+
+  it('both, equal as values: the tree is compared once', () => {
+    write('dr93-both.yaml', scenario('{"a":"1.0"}'), '{\n  "a" : "1.0"\n}\n')
+    expect(failures('dr93-both.yaml')).toEqual([])
+  })
+
+  it('both, different: the scenario fails naming both, whatever its gap', () => {
+    write('dr92-conflict.yaml', scenario('{"a": "1.0"}'), '{"a": "1"}')
+    expect(() => failures('dr92-conflict.yaml')).toThrow(
+      'the fixture disagrees with itself (fix it in xx.hocon): Lightbend -expected.json is {"a":"1"}, expect.json is {"a":"1.0"}',
+    )
+  })
+
+  it('neither, on a resolved result: the scenario fails, nothing checks its tree', () => {
+    write('dr91-neither.yaml', scenario(undefined))
+    expect(() => failures('dr91-neither.yaml')).toThrow(/no Lightbend -expected.json and no expect.json: nothing checks its tree/)
+  })
+
+  it('a scenario that wants its result unresolved has no tree to compare', () => {
+    write('dr90-unresolved.yaml', `
+description: synthetic unresolved scenario
+sources:
+  receiver:
+    parseString: |
+      a = \${m}
+    parseOptions: { resolveSubstitutions: false }
+build:
+  - { op: take, source: receiver, as: r0 }
+  - { op: resolve, this: r0, allowUnresolved: true, useSystemEnvironment: false, as: result }
+expect:
+  outcome: success
+  isResolved: false
+`)
+    expect(failures('dr90-unresolved.yaml')).toEqual([])
   })
 })

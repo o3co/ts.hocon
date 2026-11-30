@@ -7,6 +7,8 @@
 // result, rejects keys it does not know, and turns the getter assertions and
 // the JSON comparison into Failures for tests/_helpers/known-gaps.ts.
 
+import { existsSync, readFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import type { ZodType } from 'zod'
@@ -340,15 +342,51 @@ export function getterFailures(config: Config, ga: GetterAssert): Failure[] {
 }
 
 /**
+ * The text of the scenario's Lightbend `<stem>-expected.json` in `expectedDir`
+ * (the scenario file name without `.yaml`, matched whole), or undefined when
+ * xx.hocon generated none for it.
+ */
+export function readLightbendJson(expectedDir: string, filename: string): string | undefined {
+  const path = join(expectedDir, `${basename(filename, '.yaml')}-expected.json`)
+  return existsSync(path) ? readFileSync(path, 'utf-8') : undefined
+}
+
+/**
+ * The tree a resolved success scenario must render (xx.hocon
+ * deferred-resolution README): Lightbend's `-expected.json` when xx.hocon
+ * generated one, else the YAML `expect.json`. Neither, or both with different
+ * values, is a fault of the fixture in xx.hocon, not a gap of ts: it throws, so
+ * no KNOWN_GAPS entry can accept it.
+ */
+export function expectedTree(scenario: Scenario, lightbendJson: string | undefined): unknown {
+  const fromYaml: unknown = scenario.expect.json === undefined ? undefined : JSON.parse(scenario.expect.json)
+  if (lightbendJson === undefined) {
+    if (fromYaml === undefined) {
+      throw new Error('a resolved success scenario with no Lightbend -expected.json and no expect.json: nothing checks its tree')
+    }
+    return fromYaml
+  }
+  const fromLightbend: unknown = JSON.parse(lightbendJson)
+  if (fromYaml !== undefined && !isDeepStrictEqual(fromLightbend, fromYaml)) {
+    throw new Error(
+      `the fixture disagrees with itself (fix it in xx.hocon): Lightbend -expected.json is ${show(fromLightbend)}, expect.json is ${show(fromYaml)}`,
+    )
+  }
+  return fromLightbend
+}
+
+/**
  * The failed checks of a success scenario's result: every getter assertion
  * (before the JSON comparison, so a gap's getters are checked whatever the
- * comparison finds), then the JSON comparison against `expect.json`.
+ * comparison finds), then, when the result is resolved and the scenario does
+ * not want it unresolved, the JSON comparison against `expectedTree` (given the
+ * text of the scenario's Lightbend `-expected.json`, if any).
  */
-export function successFailures(result: Config, scenario: Scenario): Failure[] {
+export function successFailures(result: Config, scenario: Scenario, lightbendJson?: string): Failure[] {
   const out: Failure[] = []
   for (const ga of scenario.expect.getter ?? []) out.push(...getterFailures(result, ga))
-  if (scenario.expect.json !== undefined) {
-    const want: unknown = JSON.parse(scenario.expect.json)
+  if (result.isResolved() && scenario.expect.isResolved !== false) {
+    const want = expectedTree(scenario, lightbendJson)
     const got: unknown = JSON.parse(result._renderJSONForTest())
     if (!isDeepStrictEqual(got, want)) {
       out.push({ check: 'json', kind: 'wrong-value', detail: `want ${show(want)}, got ${show(got)}` })
