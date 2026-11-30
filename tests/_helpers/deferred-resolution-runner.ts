@@ -16,7 +16,8 @@ import type { Scenario, Source, BuildOp, GetterAssert } from './yaml-scenario.js
 import type { Failure } from './known-gaps.js'
 import { empty, fromMap } from '../../src/value-factory.js'
 import { parse, parseStringWithOptions } from '../../src/parse.js'
-import { NotResolvedError, ParseError, ResolutionLimitError, ResolveError, ConfigError } from '../../src/errors.js'
+import { NotResolvedError, ConfigError } from '../../src/errors.js'
+import { categoryOf } from './error-category.js'
 import { getValidated } from '../../src/zod.js'
 import type { Config } from '../../src/config.js'
 
@@ -259,8 +260,9 @@ function errorCheck(check: string, read: () => unknown, want: string, matches: (
 const isMissing = (e: unknown): boolean =>
   e instanceof ConfigError && !(e instanceof NotResolvedError) && /path not found/.test((e as Error).message)
 
-const isWrongType = (e: unknown): boolean =>
-  e instanceof ConfigError && !(e instanceof NotResolvedError) && !/path not found/.test((e as Error).message)
+const isWrongType = (e: unknown): boolean => categoryOf(e) === 'TypeError'
+
+const isNotResolved = (e: unknown): boolean => categoryOf(e) === 'NotResolved'
 
 
 // The typed number readers (xx.hocon#171): ts has no integer getter, so the
@@ -294,15 +296,15 @@ export function getterFailures(config: Config, ga: GetterAssert): Failure[] {
     const typeErr = e === 'TypeError' || e === 'WrongType'
     if (ga.probe === undefined) {
       out.push(errorCheck(name(`expectError=${e}`, 'getString'), () => config.getString(p), e,
-        typeErr ? isWrongType : x => x instanceof NotResolvedError))
+        typeErr ? isWrongType : isNotResolved))
     } else {
       const { label, schema } = NUMBER_SCHEMA[ga.probe]
       out.push(errorCheck(name(`expectError=${e}`, 'getNumber'), () => config.getNumber(p), e,
-        typeErr ? isWrongType : x => x instanceof NotResolvedError))
+        typeErr ? isWrongType : isNotResolved))
       out.push(errorCheck(name(`expectError=${e}`, label), () => getValidated(config, p, schema()), e,
         // A missing path reaches the schema as undefined, which it rejects as
         // well: that is not a WrongType.
-        typeErr ? x => x instanceof z.ZodError && config.has(p) : x => x instanceof NotResolvedError))
+        typeErr ? x => x instanceof z.ZodError && config.has(p) : isNotResolved))
     }
     return out.filter(f => f !== undefined)
   }
@@ -406,22 +408,11 @@ export function successFailures(result: Config, scenario: Scenario, lightbendJso
 
 // ── Error category matcher ────────────────────────────────────────────────────
 
+/**
+ * Whether `err` is of the scenario's `errorCategory`, through the one mapping
+ * (error-category.ts). An unknown category, and an error of no category (an
+ * internal error), never match.
+ */
 export function matchesCategory(err: unknown, category: string): boolean {
-  // Each category is told apart from the others and from an internal error:
-  // a fixture that pins one kind of error fails on any other.
-  const msg = err instanceof Error ? err.message : ''
-  const plainResolve = err instanceof ResolveError && !(err instanceof ResolutionLimitError) && !/internal:/.test(msg)
-  // Lightbend UnresolvedSubstitution: an undefined required substitution.
-  if (category === 'ResolveError') return plainResolve && /could not resolve substitution/.test(msg)
-  // ts.hocon raises a cycle as a ResolveError (no separate CycleError class).
-  if (category === 'CycleError') return plainResolve && /circular substitution|part of a cycle/.test(msg)
-  if (category === 'NotResolved') return err instanceof NotResolvedError
-  // A WrongType (Lightbend ConfigException.WrongType): ts raises a value
-  // concatenation of mismatched kinds (S10) as a ResolveError or ParseError
-  // saying "cannot concatenate".
-  if (category === 'TypeError') {
-    return (err instanceof ResolveError || err instanceof ParseError) && /cannot concatenate/.test(msg)
-  }
-  if (category === 'ParseError') return err instanceof ParseError
-  return false // an unknown category never matches
+  return categoryOf(err) === category
 }

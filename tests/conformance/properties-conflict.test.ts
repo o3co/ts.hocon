@@ -23,7 +23,7 @@ describe('S23.4 conformance — properties-conflict fixtures', () => {
   runFixtureGroup({
     group: 'properties-conflict',
     fixtures: listFixtures('properties-conflict', { ext: ['.properties'] }),
-    check: f => sidecarFailures(f, () => parseProperties(f.text()), () => true),
+    check: f => sidecarFailures(f, () => parseProperties(f.text())),
     title: f => `${f.file} — object wins, matches expected JSON`,
   })
 })

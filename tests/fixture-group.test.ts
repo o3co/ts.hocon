@@ -64,8 +64,8 @@ describe('listFixtures', () => {
     'g1/a4.properties': '{}',
     'g1/a5-inner.conf': '{}',
     'expected/g1/a1-expected.json': '{"a":1}',
-    'expected/g1/a2.error': 'x',
-    'expected/g1/a3-expected-error.json': '{}',
+    'expected/g1/a2.error': 'Exception class: X\nCategory: CycleError\nMessage: m\n',
+    'expected/g1/a3-expected-error.json': '{"category":"TypeError"}',
   })
   mkdirSync(join(dir, 'sub.conf'), { recursive: true }) // a directory named like a fixture
 
@@ -77,6 +77,8 @@ describe('listFixtures', () => {
       ['a3', 'error'],
     ])
     expect(fs[0]!.expectedJson()).toEqual({ a: 1 })
+    expect(fs[1]!.expectedCategory()).toBe('CycleError')
+    expect(fs[2]!.expectedCategory()).toBe('TypeError')
   })
 
   it('takes other extensions, and drops the files without a sidecar when asked', () => {
@@ -90,7 +92,7 @@ describe('listFixtures', () => {
 })
 
 describe('sidecarFailures', () => {
-  const fx = (sidecar: Fixture['sidecar'], text: string, want: unknown = { a: 1 }): Fixture => ({
+  const fx = (sidecar: Fixture['sidecar'], text: string, want: unknown = { a: 1 }, category = 'ParseError'): Fixture => ({
     id: 'x',
     file: 'x.conf',
     path: '/x.conf',
@@ -98,23 +100,38 @@ describe('sidecarFailures', () => {
     sidecar,
     text: () => text,
     expectedJson: () => want,
+    expectedCategory: () => {
+      if (category === 'none') throw new Error('x: the sidecar names no error category')
+      return category
+    },
   })
-  const kinds = (f: Fixture, isError: (e: unknown) => boolean = () => true) =>
-    sidecarFailures(f, read(f), isError).map(x => `${x.kind}: ${x.detail}`)
+  // Every error is a ParseError unless the test says otherwise.
+  const kinds = (f: Fixture, category: (e: unknown) => string | undefined = () => 'ParseError') =>
+    sidecarFailures(f, read(f), category).map(x => `${x.check}: ${x.kind}: ${x.detail}`)
 
   it('a json sidecar wants the value, compared by entries', () => {
     expect(kinds(fx('json', '{"a":1}'))).toEqual([])
-    expect(kinds(fx('json', '[{"a":[1]}]'), () => true)).toEqual(['wrong-value: want {"a":1}, got [{"a":[1]}]'])
-    expect(kinds(fx('json', 'boom'))).toEqual(['threw: Error: boom'])
+    expect(kinds(fx('json', '[{"a":[1]}]'))).toEqual(['parse: wrong-value: want {"a":1}, got [{"a":[1]}]'])
+    expect(kinds(fx('json', 'boom'))).toEqual(['parse: threw: Error: boom'])
     const nullProto = Object.assign(Object.create(null) as object, { a: 1 })
-    expect(sidecarFailures(fx('json', ''), () => nullProto, () => true)).toEqual([])
+    expect(sidecarFailures(fx('json', ''), () => nullProto)).toEqual([])
   })
 
-  it('an error sidecar wants an error the group accepts', () => {
+  it('an error sidecar wants an error of its category, and names both on a mismatch', () => {
     expect(kinds(fx('error', 'boom'))).toEqual([])
-    expect(kinds(fx('error', 'boom'), () => false)).toEqual(['wrong-error: Error: boom'])
-    expect(kinds(fx('error', 'raw'), () => false)).toEqual(['wrong-error: raw'])
-    expect(kinds(fx('error', '{"a":1}'))).toEqual(['no-error: parsed to {"a":1}'])
+    expect(kinds(fx('error', 'boom', undefined, 'CycleError'))).toEqual([
+      'parse (want CycleError, got ParseError): wrong-error: Error: boom',
+    ])
+    expect(kinds(fx('error', 'raw'), () => undefined)).toEqual([
+      'parse (want ParseError, got no category): wrong-error: raw',
+    ])
+    expect(kinds(fx('error', '{"a":1}'))).toEqual(['parse: no-error: parsed to {"a":1}'])
+  })
+
+  it('an error sidecar without a category is a fault of the fixture: it throws before the read', () => {
+    let ran = false
+    expect(() => sidecarFailures(fx('error', 'boom', undefined, 'none'), () => (ran = true))).toThrow(/names no error category/)
+    expect(ran).toBe(false)
   })
 
   it('no sidecar, nothing to check', () => {
@@ -147,7 +164,7 @@ describe('runFixtureGroup', () => {
     'g2/b6.conf': '{"a":6}',
     'expected/g2/b1-expected.json': '{"a":1}',
     'expected/g2/b2-expected.json': '{"a":0}',
-    'expected/g2/b3.error': 'x',
+    'expected/g2/b3.error': 'Exception class: X\nCategory: ParseError\nMessage: m\n',
     'expected/g2/b6-expected.json': '{"a":6}',
   })
   const fixtures = listFixtures('g2', { roots })
@@ -165,7 +182,7 @@ describe('runFixtureGroup', () => {
         dir: join(roots.hocon, 'g2'),
         expectedDir: join(roots.expected, 'g2'),
         fixtures,
-        check: f => sidecarFailures(f, read(f), e => (e as Error).message === 'boom'),
+        check: f => sidecarFailures(f, read(f), e => ((e as Error).message === 'boom' ? 'ParseError' : undefined)),
         overrides: { b4: f => expect(read(f)()).toEqual({ a: 4 }) },
         notRun: { b5: 'not for ts' },
         gaps: new Map([['b2', gap()]]),

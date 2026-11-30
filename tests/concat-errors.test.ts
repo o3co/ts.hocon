@@ -19,7 +19,7 @@ describe('S10 concat type-check — concat-errors fixture conformance', () => {
     group: 'concat-errors',
     minFixtures: 15,
     fixtures: listFixtures('concat-errors'),
-    check: f => sidecarFailures(f, () => parse(f.text()).toObject(), e => e instanceof ResolveError),
+    check: f => sidecarFailures(f, () => parse(f.text()).toObject()),
   })
 })
 

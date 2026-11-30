@@ -130,7 +130,7 @@ describe('xx.hocon#68 fixture conformance (path-empty-segment, unquoted-forbidde
   // sidecar means parse throws, an `-expected.json` that toObject() matches it.
   const pe = listFixtures('path-empty-segment')
   const uf = listFixtures('unquoted-forbidden')
-  const check = (f: Fixture) => sidecarFailures(f, () => parse(f.text()).toObject(), () => true)
+  const check = (f: Fixture) => sidecarFailures(f, () => parse(f.text()).toObject())
 
   // Lower bounds, not exact counts, so a fixture xx.hocon adds needs no edit.
   it('discovered the error fixtures and the success guards (pe07, uf04)', () => {

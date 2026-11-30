@@ -17,60 +17,24 @@
  * HERMETIC_NO_ENV_GROUPS; resolution-model "Runner contract").
  *
  * Runner contract (fixture-conventions.md "resolution-model/"):
- * - `-expected.json`: equality; `.error`: an error of the category the file
- *   pins (Lightbend's exception class, or the reference model's error kind):
- *   UnresolvedSubstitution (undefined or cyclic), WrongType (a concatenation
- *   type error), ResolutionLimit (§10.3; every `o3co-limit` case), NotResolved.
- *   An internal error never matches.
+ * - `-expected.json`: equality; `.error`: an error of the category its
+ *   `Category:` line names (resolution-model §0: CycleError and ResolveError
+ *   apart, TypeError, NotResolved, ResolutionLimit, the latter for every
+ *   `o3co-limit` case), through the one mapping (tests/_helpers/error-category.ts).
+ *   An error that maps to no category (an internal error) never matches.
  * - `*-inner.conf` files are include targets, not cases.
  */
 import { describe, expect, it } from 'vitest'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { NotResolvedError, ParseError, ResolutionLimitError, ResolveError } from '../src/errors.js'
 import { parseFile } from '../src/index.js'
+import { categoryOf, sidecarCategory } from './_helpers/error-category.js'
 import { guardFixtureDir } from './_helpers/fixture-group.js'
 
 const root = fileURLToPath(new URL('./lightbend/testdata/', import.meta.url))
 
 const GROUPS = ['resolution-model', 'resolve-memo', 'stack-override', 'subst-removed-target', 'include-optional-prior']
-
-type Category = 'UnresolvedSubstitution' | 'WrongType' | 'ResolutionLimit' | 'NotResolved'
-
-/**
- * The category an `.error` file pins: Lightbend's exception class, or the
- * reference model's error kind (the first word of its message).
- */
-function errorCategory(text: string): Category {
-  const cls = /^Exception class: \S*ConfigException\$(\w+)/m.exec(text)?.[1]
-  const kind = cls ?? /^Message: (\w+):/m.exec(text)?.[1]
-  if (kind === 'UnresolvedSubstitution' || kind === 'WrongType' || kind === 'ResolutionLimit' || kind === 'NotResolved') {
-    return kind
-  }
-  throw new Error(`unknown error category in expected file: ${text.slice(0, 120)}`)
-}
-
-/** Whether ts's error is of the pinned category, and not an internal error. */
-function matchesCategory(err: unknown, want: Category): boolean {
-  const msg = err instanceof Error ? err.message : ''
-  if (/internal:/.test(msg)) return false
-  switch (want) {
-    case 'ResolutionLimit':
-      return err instanceof ResolutionLimitError
-    case 'NotResolved':
-      return err instanceof NotResolvedError
-    case 'WrongType':
-      return (err instanceof ResolveError || err instanceof ParseError) && /cannot concatenate/.test(msg)
-    case 'UnresolvedSubstitution':
-      // An undefined required substitution, or one that is part of a cycle.
-      return (
-        err instanceof ResolveError &&
-        !(err instanceof ResolutionLimitError) &&
-        /could not resolve substitution|circular substitution/.test(msg)
-      )
-  }
-}
 
 // A §10.3 limit fixture runs the resolver up to its lookup or weight limit:
 // about 0.2–0.7 s alone, but past the 5 s default when the suite shares the
@@ -110,7 +74,8 @@ for (const group of GROUPS) {
         })
       } else if (existsSync(errorPath)) {
         it(`${name} (error)`, budget, () => {
-          const want = errorCategory(readFileSync(errorPath, 'utf8'))
+          // read first: a sidecar without a category is a fault of the fixture
+          const want = sidecarCategory(expDir, name)
           if (sidecarKind(dir, name) === 'o3co-limit') expect(want).toBe('ResolutionLimit')
           let err: unknown
           try {
@@ -119,7 +84,7 @@ for (const group of GROUPS) {
             err = e
           }
           expect(err, 'expected an error').toBeDefined()
-          expect(matchesCategory(err, want), `expected a ${want} error, got ${String(err)}`).toBe(true)
+          expect(categoryOf(err), `expected a ${want} error, got ${String(err)}`).toBe(want)
         })
       } else {
         it(`${name} has an expected file`, () => {

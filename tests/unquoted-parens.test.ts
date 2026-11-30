@@ -26,6 +26,6 @@ describe('unquoted-parens — fixture conformance (xx.hocon#34)', () => {
     group: 'unquoted-parens',
     minFixtures: 6,
     fixtures: listFixtures('unquoted-parens'),
-    check: f => sidecarFailures(f, () => parse(f.text()).toObject(), () => true),
+    check: f => sidecarFailures(f, () => parse(f.text()).toObject()),
   })
 })

@@ -14,13 +14,14 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
-import { ConfigError, NotResolvedError, ParseError, ResolutionLimitError, ResolveError } from '../../src/errors.js'
+import { ConfigError } from '../../src/errors.js'
 import { parseStringWithOptions } from '../../src/parse.js'
 import { SubstitutionResolver } from '../../src/internal/resolver/substitution-resolver.js'
 import { Concat, Lst, Obj, Partial, Scalar, Subst, Unresolved, type Val } from '../../src/internal/resolver/values.js'
 import type { Config } from '../../src/config.js'
 import type { ReadonlyHoconValue } from '../../src/value.js'
 import type { Failure } from './known-gaps.js'
+import { categoryOf } from './error-category.js'
 
 // ── Order-preserving JSON ─────────────────────────────────────────────────────
 // The order of a value's keys is an outcome (resolution-model §8.3), and a JS
@@ -291,22 +292,14 @@ export function keptForm(v: Val): Json {
   return new Map([['$other', (v as object).constructor.name]])
 }
 
-/** A ts.hocon error as a corpora category (resolution-model §0), or undefined when it is none of them. */
+/**
+ * A ts.hocon error as a corpora category (resolution-model §0, through the one
+ * mapping, error-category.ts; the corpora spell the parse-error category
+ * `parse`), or undefined when it is none of them.
+ */
 export function errorCategory(e: unknown): string | undefined {
-  const msg = e instanceof Error ? e.message : ''
-  if (e instanceof ParseError) return 'parse'
-  if (e instanceof ResolutionLimitError) return 'ResolutionLimit'
-  if (e instanceof NotResolvedError) return 'NotResolved'
-  if (e instanceof ResolveError) {
-    // ts.hocon raises an undefined substitution, a cycle and a concatenation
-    // of mismatched kinds (Lightbend's WrongType) all as a ResolveError. They
-    // are told apart by the start of the message: the rest holds the
-    // document's own keys (the documents are parsed with no origin).
-    if (msg.startsWith('circular substitution: ${')) return 'CycleError'
-    if (msg.startsWith('could not resolve substitution: ${')) return 'ResolveError'
-    if (msg.startsWith('cannot concatenate ')) return 'TypeError'
-  }
-  return undefined
+  const c = categoryOf(e)
+  return c === 'ParseError' ? 'parse' : c
 }
 
 const errText = (e: unknown): string => (e instanceof Error ? `${e.constructor.name}: ${e.message}` : String(e))
@@ -317,11 +310,15 @@ export function probeGetter(config: Config, path: string): Json {
   try {
     s = config.getString(path)
   } catch (e) {
-    if (e instanceof NotResolvedError) return new Map([['error', 'NotResolved']])
+    const category = categoryOf(e)
+    if (category === 'NotResolved') return new Map([['error', 'NotResolved']])
     if (e instanceof ConfigError && e.message.startsWith('path not found: ')) return new Map([['missing', true]])
-    // Lightbend's WrongType: the string getter rejects an object, a list, or
-    // a path below a scalar or a list. Any other error fails the check.
-    if (e instanceof ConfigError && /^expected scalar at /.test(e.message)) return new Map([['error', 'TypeError']])
+    // Lightbend's WrongType (the one mapping, error-category.ts), from the
+    // string getter: it rejects an object, a list, or a path below a scalar or
+    // a list. Any other error fails the check.
+    if (category === 'TypeError' && e instanceof Error && /^expected scalar at /.test(e.message)) {
+      return new Map([['error', 'TypeError']])
+    }
     throw e
   }
   const node = config.getValue(path)
