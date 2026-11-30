@@ -1,7 +1,9 @@
 /**
- * The resolver's size limits (ts.hocon#250), as definitions. Neither is
- * tested at its size: the tests check the counting and the errors at small
- * limits through withLimitsForTesting, which the package does not export.
+ * The resolver's size limits (ts.hocon#250), as definitions. Their counting
+ * and their errors are tested at small limits through withLimitsForTesting,
+ * which the package does not export; only the value limit also has a test at
+ * its own size (a document whose lists are shared, so it fails in
+ * milliseconds).
  */
 
 /**
@@ -19,15 +21,15 @@ export const MAX_VALUE_CONTAINERS = 5_000_000
  * only: the cache is this resolver's, so the limit has no counterpart in
  * other versions. See path-cache.ts.
  *
- * 2^24 is a theoretical value: V8's limit on the entries of one Map, which
- * 1.14.4's cache (a Map keyed by dotted path strings) already hit, throwing
- * a RangeError "Map maximum size exceeded" past it. On the shapes measured,
- * this limit stops at the same size (16,759 copies of a 1,000-key object;
- * 81,441 services built from a 200-key template). That is evidence, not a
- * guarantee: this cache also counts the paths above a cached one, and keeps
- * a path and its `[]` form in one node.
+ * A practical value, measured: the worst input measured (ts.hocon#250's
+ * `c_i = { v = ${c_(i-1)} {} }`) reaches it in about 2 GB of heap. It is
+ * below 1.14.4's own ceiling, V8's limit of 2^24 entries in one Map (1.14.4
+ * cached by dotted path strings in a Map, and threw an untyped RangeError
+ * "Map maximum size exceeded" past it), so it rejects some inputs 1.14.4
+ * loaded: 38,834 or more services built from a 200-key template, where
+ * 1.14.4 loaded up to 81,441.
  */
-export const MAX_CACHE_NODES = 2 ** 24
+export const MAX_CACHE_NODES = 8_000_000
 
 let valueContainers = MAX_VALUE_CONTAINERS
 let cacheNodes = MAX_CACHE_NODES

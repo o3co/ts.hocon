@@ -11,18 +11,19 @@
  *   levels.
  *
  * 1.14.5 keys the cache by path segments (same entries, same lookups), caps
- * it at 2^24 cached paths, caps the resolved value at 5,000,000 objects and
- * lists counted once per place, and converts with recursion for the first 64
- * levels and an explicit stack below them.
+ * it at 8,000,000 cached paths, caps the resolved value at 5,000,000 objects
+ * and lists counted once per place, and converts with recursion for the first
+ * 64 levels and an explicit stack below them.
  *
- * The two caps are definitions (internal/resolver/limits.ts) and are not run
- * at their size here: their counting and their errors are tested at small
- * limits, through withLimitsForTesting, which the package does not export.
+ * The two caps are definitions (internal/resolver/limits.ts). Their counting
+ * and their errors are tested at small limits, through withLimitsForTesting,
+ * which the package does not export; the tests also pin the limits in effect
+ * without the hook, and the value cap has one cheap test at its own size.
  */
 import { describe, expect, it, vi } from 'vitest'
 import { Config, ConfigError, fromMap, parse, parseAsync, ResolveError } from '../src/index.js'
 import type { HoconValue } from '../src/value.js'
-import { MAX_CACHE_NODES, MAX_VALUE_CONTAINERS, withLimitsForTesting } from '../src/internal/resolver/limits.js'
+import { cacheNodeLimit, MAX_CACHE_NODES, MAX_VALUE_CONTAINERS, valueContainerLimit, withLimitsForTesting } from '../src/internal/resolver/limits.js'
 import { PathCache } from '../src/internal/resolver/path-cache.js'
 
 const refs = (ref: string, n: number) => Array(n).fill(ref).join(', ')
@@ -77,10 +78,15 @@ describe.sequential('ts.hocon#250: the resolved value is capped at 5,000,000 obj
     expect(outcome(count - 1, p(src))).toBe(`ResolveError: ${message(count - 1)}`)
   })
 
-  it('prefixes the origin description', () => {
-    expect(outcome(123, () => parse(sharedLists, { env: {}, originDescription: 'app.conf' }))).toBe(
-      `ResolveError: app.conf: ${message(123)}`,
-    )
+  it('prefixes the origin description, from parse, parseAsync and resolveWith', async () => {
+    const origin = { env: {}, originDescription: 'app.conf' }
+    expect(outcome(123, () => parse(sharedLists, origin))).toBe(`ResolveError: app.conf: ${message(123)}`)
+    const asyncMessage = await under(123, () => parseAsync(sharedLists, origin).then(() => 'loads', (e: Error) => e.message))
+    expect(asyncMessage).toBe(`app.conf: ${message(123)}`)
+    // resolveWith names the config it resolves, not the source.
+    const target = parse('x = ${out}\n', { ...origin, resolveSubstitutions: false })
+    const source = parse(sharedLists, { env: {}, originDescription: 'source.conf' })
+    expect(outcome(111, () => target.resolveWith(source))).toBe(`ResolveError: app.conf: ${message(111)}`)
   })
 
   it('applies to parseAsync and to a deferred resolve() too', async () => {
@@ -126,6 +132,7 @@ describe.sequential('ts.hocon#250: the resolved value is capped at 5,000,000 obj
     // 1 + 3 × 1,001,001, pad 1 + 993 × 1,001, pad2 1 + 998: 5,000,001. The
     // lists are shared, so this takes milliseconds, not the memory it names.
     expect(MAX_VALUE_CONTAINERS).toBe(5_000_000)
+    expect(valueContainerLimit()).toBe(5_000_000)
     const src = [
       'e = {}',
       `l1 = [${refs('${e}', 1000)}]`,
@@ -333,6 +340,25 @@ describe('ts.hocon#250: the resolver cache is keyed by path segments', () => {
     expect(nodes()).toBe(1)
   })
 
+  it('PathCache: a bare value made a node is not counted again', () => {
+    const cache = new PathCache(() => {
+      throw new Error('limit')
+    })
+    const one = { kind: 'scalar', raw: '1', valueType: 'number' } as const
+    const nodes = () => (cache as unknown as { nodes: number }).nodes
+    const root = cache.node([])
+    cache.reserve(root, 'a')
+    cache.putLeaf(root, 'a', one)
+    expect(nodes()).toBe(1)
+    const a = cache.child(root, 'a')
+    expect(nodes()).toBe(1)
+    expect(a.value).toBe(one)
+    cache.set(['a'], true, one)
+    expect(nodes()).toBe(1)
+    cache.set(['a', 'b'], false, one)
+    expect(nodes()).toBe(2)
+  })
+
   // The counts the recursive cache walk made (1.14.5 before review round 3),
   // so the explicit-stack walk visits, charges and counts the same paths.
   it.each([
@@ -386,10 +412,10 @@ describe('ts.hocon#250: the resolver cache is keyed by path segments', () => {
 })
 
 // Sequential: the hook lowers the limit for the whole module while it runs.
-describe.sequential('ts.hocon#250: the resolver working set is capped at 2^24 cached paths', () => {
-  // 2^24 is V8's limit on one Map's entries, which 1.14.4's cache hit; it is
-  // not tested at that size. The counting and the error are tested at small
-  // limits, through an internal hook the package does not export.
+describe.sequential('ts.hocon#250: the resolver working set is capped at 8,000,000 cached paths', () => {
+  // The limit is a definition, not run at its size: the counting and the
+  // error are tested at small limits, through an internal hook the package
+  // does not export.
   const message = (limit: number) => `resolver working set too large: more than ${limit} cached paths`
   const outcome = (limit: number, src: string, opts: { originDescription?: string } = {}): string =>
     withLimitsForTesting({ cacheNodes: limit }, () => {
@@ -428,8 +454,14 @@ describe.sequential('ts.hocon#250: the resolver working set is capped at 2^24 ca
     `defaults { ${keys(k)}, nested { a = 1, b = [1, 2] } }\n` +
     Array.from({ length: n }, (_, i) => `svc${i} = \${defaults} { name = s${i}, port = ${8000 + i} }`).join('\n')
 
-  it('is 2^24 by default', () => {
-    expect(MAX_CACHE_NODES).toBe(16_777_216)
+  it('is 8,000,000 by default, and in effect without the hook', () => {
+    expect(MAX_CACHE_NODES).toBe(8_000_000)
+    expect(cacheNodeLimit()).toBe(8_000_000)
+    // A cache made outside the hook carries it.
+    const cache = new PathCache(() => {
+      throw new Error('limit')
+    })
+    expect((cache as unknown as { limit: number }).limit).toBe(8_000_000)
   })
 
   it.each([
@@ -455,8 +487,15 @@ describe.sequential('ts.hocon#250: the resolver working set is capped at 2^24 ca
     expect(cachedPaths('a = ${?L}\nb = ${?L[]}', env)).toBe(cachedPaths('a = ${?L}\nb = ${?L}', env))
   })
 
-  it('prefixes the origin description', () => {
+  it('prefixes the origin description, from parse, parseAsync and resolveWith', async () => {
     expect(outcome(10, copies(9, 10), { originDescription: 'app.conf' })).toBe(`ResolveError: app.conf: ${message(10)}`)
+    const asyncMessage = await withLimitsForTesting({ cacheNodes: 10 }, () =>
+      parseAsync(copies(9, 10), { env: {}, originDescription: 'app.conf' }).then(() => 'loads', (e: Error) => e.message),
+    )
+    expect(asyncMessage).toBe(`app.conf: ${message(10)}`)
+    const target = parse(copies(9, 10), { env: {}, originDescription: 'app.conf', resolveSubstitutions: false })
+    const source = parse('q = 1', { env: {}, originDescription: 'source.conf' })
+    expect(() => withLimitsForTesting({ cacheNodes: 10 }, () => target.resolveWith(source))).toThrow(`app.conf: ${message(10)}`)
   })
 
   it('applies to parseAsync and to a deferred resolve() too', async () => {
