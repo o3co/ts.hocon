@@ -727,7 +727,7 @@ export class SubstitutionResolver {
    */
   private rule0Answered(s: Subst, view: View): boolean {
     for (const { path, sub } of view.mappings()) {
-      if (sub.empty || !sub.owned.has(s)) continue
+      if (sub.empty) continue
       const n = Math.min(s.path.length, path.length)
       let related = true
       for (let i = 0; i < n; i++) {
@@ -736,7 +736,8 @@ export class SubstitutionResolver {
           break
         }
       }
-      if (related) return true
+      // `owned` walks the entry, so it is asked last, only of a related field.
+      if (related && sub.owned.has(s)) return true
     }
     return false
   }

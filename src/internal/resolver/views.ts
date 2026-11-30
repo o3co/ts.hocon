@@ -237,9 +237,11 @@ function substsIn(v: Val): Subst[] {
   while (todo.length > 0) {
     const x = todo.pop()!
     if (x instanceof Subst) out.push(x)
-    else if (x instanceof Concat) todo.push(...x.pieces)
-    else if (x instanceof Lst) todo.push(...x.items)
-    else if (x instanceof Obj) for (const s of x.fields.values()) todo.push(...s.stack)
+    // One push per element: a spread is one call argument per element, which
+    // has an engine limit.
+    else if (x instanceof Concat) for (const p of x.pieces) todo.push(p)
+    else if (x instanceof Lst) for (const i of x.items) todo.push(i)
+    else if (x instanceof Obj) for (const s of x.fields.values()) for (const e of s.stack) todo.push(e)
   }
   return out
 }
