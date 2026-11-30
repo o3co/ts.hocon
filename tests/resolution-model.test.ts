@@ -3,11 +3,10 @@
  * window). The fixture groups cover the hermetic cases
  * (resolution-window-fixtures.test.ts); this file holds what a fixture cannot:
  *
- * - **§6.3 interim values.** Until window step (b) adds E23 rule 1, a cycle is
- *   broken by the innermost active substitution (Lightbend's rule). The spec
- *   pins the interim value of each #128 row; every implementation must give
- *   exactly these. The E23 final values are expected failures, so step (b)
- *   turns them into failures to flip.
+ * - **§6.3 values (E23 rule 1).** A re-entry passes from the closing frame
+ *   out through the cycle's frames, and the first optional one that is not a
+ *   self-reference answered by rule 0 gives MISSING. The spec pins the value
+ *   of each #128 row; every implementation must give exactly these.
  * - **Environment cases.** The fixture groups are hermetic, so the own-path
  *   environment fallback (§4.4), J5 and J2 with the environment set are
  *   checked here. Values are the reference model's (window corpus), the same
@@ -41,40 +40,61 @@ function outcome(src: string, env: Record<string, string> = {}): unknown {
 const deferred = (src: string) => parseStringWithOptions(src, { resolveSubstitutions: false })
 const PARTIAL = { allowUnresolved: true, useSystemEnvironment: false } as const
 
-// (zig-hocon row, source, interim value, E23 final value) — §6.3 "Pinned
-// interim values". The rows' text is the zig-hocon conformance suite's.
-const INTERIM_ROWS: ReadonlyArray<readonly [string, string, unknown, unknown]> = [
-  ['024', 'e += ${?c}\ne += ${?c}\nc = ${e}', ERR, { e: [[]], c: [] }],
-  ['025', 'c = ${e}\ne += ${?c}\ne += ${?c}', ERR, { e: [[]], c: [] }],
-  ['026', 'a += ${?b}\nb += ${?a}', { a: [[]], b: [] }, { a: [[]], b: [] }],
-  ['027', 'b += ${?a}\na += ${?b}', { b: [[]], a: [] }, { b: [[]], a: [] }],
-  ['039', 'v { x = ${?r} }\nr = ${v}', ERR, { v: {}, r: {} }],
-  ['045', 'd = yes${?c}\nc = ${d}', ERR, { d: 'yes', c: 'yes' }],
-  ['046', 'e += ${?c}\nc = ${e}', ERR, { e: [], c: [] }],
-  ['057', 'b = [${?a}]\na = [${?b}]', { b: [[]], a: [] }, { b: [[]], a: [] }],
-  ['063', 'd = [${?c}]\nc = ${?d}', { d: [] }, { d: [] }],
-  ['064', 'c = ${?d}\nd = [${?c}]', { c: [], d: [] }, { c: [], d: [] }],
-  ['065', 'e = x${?c}\ne = ${e}y${?c}\nc = ${e}', ERR, { e: 'xyx', c: 'x' }],
-  ['066', 'c = ${e}\ne = x${?c}\ne = ${e}y${?c}', ERR, { e: 'xyx', c: 'x' }],
+// (zig-hocon row, source, value) — the §6.3 table of the #128 rows. The rows'
+// text is the zig-hocon conformance suite's.
+const RULE1_ROWS: ReadonlyArray<readonly [string, string, unknown]> = [
+  ['024', 'e += ${?c}\ne += ${?c}\nc = ${e}', { e: [[]], c: [] }],
+  ['025', 'c = ${e}\ne += ${?c}\ne += ${?c}', { e: [[]], c: [] }],
+  ['026', 'a += ${?b}\nb += ${?a}', { a: [[]], b: [] }],
+  ['027', 'b += ${?a}\na += ${?b}', { b: [[]], a: [] }],
+  ['039', 'v { x = ${?r} }\nr = ${v}', { v: {}, r: {} }],
+  ['045', 'd = yes${?c}\nc = ${d}', { d: 'yes', c: 'yes' }],
+  ['046', 'e += ${?c}\nc = ${e}', { e: [], c: [] }],
+  ['057', 'b = [${?a}]\na = [${?b}]', { b: [[]], a: [] }],
+  ['063', 'd = [${?c}]\nc = ${?d}', { d: [] }],
+  ['064', 'c = ${?d}\nd = [${?c}]', { c: [], d: [] }],
+  ['065', 'e = x${?c}\ne = ${e}y${?c}\nc = ${e}', { e: 'xyx', c: 'x' }],
+  ['066', 'c = ${e}\ne = x${?c}\ne = ${e}y${?c}', { e: 'xyx', c: 'x' }],
   // #127 rows 022 / 023 need no cycle break in this model.
-  ['022', 'b.c += ${y}\nb.c += 2\ny = [1, ${?b}]', { b: { c: [[1], 2] }, y: [1] }, undefined],
-  ['023', 'y = [1, ${?b}]\nb.c += ${y}\nb.c += 2', { b: { c: [[1], 2] }, y: [1] }, undefined],
-  // rv121 (resolution-model/rv121-e23-x5-pending-step-b): E23's own example.
-  ['rv121', 'a = ${?b} {y = 1}\nb = ${a.y}', ERR, { a: { y: 1 }, b: 1 }],
+  ['022', 'b.c += ${y}\nb.c += 2\ny = [1, ${?b}]', { b: { c: [[1], 2] }, y: [1] }],
+  ['023', 'y = [1, ${?b}]\nb.c += ${y}\nb.c += 2', { b: { c: [[1], 2] }, y: [1] }],
+  // rv121 (resolution-model/rv121-e23-x5): E23's own example.
+  ['rv121', 'a = ${?b} {y = 1}\nb = ${a.y}', { a: { y: 1 }, b: 1 }],
 ]
 
-describe('§6.3 interim values (pinned until window step (b))', () => {
-  for (const [row, src, interim] of INTERIM_ROWS) {
-    it(`${row}: ${JSON.stringify(interim)}`, () => {
-      expect(outcome(src)).toEqual(interim)
+describe('§6.3 values (E23 rule 1)', () => {
+  for (const [row, src, want] of RULE1_ROWS) {
+    it(`${row}: ${JSON.stringify(want)}`, () => {
+      expect(outcome(src)).toEqual(want)
     })
   }
-  for (const [row, src, interim, final] of INTERIM_ROWS) {
-    if (final === undefined || JSON.stringify(final) === JSON.stringify(interim)) continue
-    it.fails(`${row}: E23 final value ${JSON.stringify(final)} (pending step (b), E23 rule 1)`, () => {
-      expect(outcome(src)).toEqual(final)
-    })
-  }
+})
+
+// Which frame catches a re-entry (§6.3). Values are the reference model's
+// (xx.hocon f9442e3).
+describe('§6.3 which frame catches a re-entry (E23 rule 1)', () => {
+  it('a self re-entry is caught by its own optional frame', () => {
+    // `${?a}` meets its own marker with no other frame between: a one-member
+    // cycle, MISSING. Required, nothing catches it.
+    expect(outcome('a = { b = ${?a} }')).toEqual({ a: {} })
+    expect(outcome('a = { b = ${a} }')).toBe(ERR)
+  })
+  it('case (a): a required closing frame passes the re-entry to the re-entered optional', () => {
+    // rv121: `${a.y}` needs `${?b}` again; it is required, so the re-entry
+    // passes out to `${?b}`, which gives MISSING. Lightbend errors here.
+    expect(outcome('a = ${?b} {y = 1}\nb = ${a.y}')).toEqual({ a: { y: 1 }, b: 1 })
+  })
+  it('case (b): a required closing frame passes the re-entry to the optional written in the EMPTY\'s entry', () => {
+    // `${a}` reaches a's EMPTY below `${?b}` (nothing in the environment): it
+    // is required, so `${?b}`, written in that bottom entry, gives MISSING.
+    expect(outcome('a : ${?b}\na : {k : 1}\nb = ${a}')).toEqual({ a: { k: 1 }, b: { k: 1 } })
+    // With `${b}` required too, the cycle ends there: an error.
+    expect(outcome('a : ${b}\na : {k : 1}\nb = ${a}')).toBe(ERR)
+  })
+  it('no member catches: the cycle is an error, and no optional outside it absorbs it', () => {
+    expect(outcome('a = ${b}\nb = ${c}\nc = ${a}')).toBe(ERR)
+    expect(outcome('o = ${?a}\na = ${b}\nb = ${a}')).toBe(ERR)
+  })
 })
 
 // (case, source, env, value) — the window corpus' environment cases.
@@ -682,6 +702,16 @@ describe('§10.3 arming and region (counts)', () => {
   })
   it('a self re-entry arms nothing', () => {
     expect(counts('x = ${?x}\nb = ${?c}\nc = 1\n')).toEqual([0, 0])
+    // Inside an outer frame too: `${?d}` meets only its own marker.
+    expect(counts('o = ${d}\nd = yes${?d}\n')).toEqual([0, 0])
+  })
+  it('a break that rule 1 makes further out arms', () => {
+    // The re-entry passes the required `${d}` in c and is caught by `${?c}`:
+    // the region runs until `${d}` in o finishes, so d's join (1 + 1) is
+    // charged there.
+    expect(counts('o = ${d}\nd = yes${?c}\nc = ${d}\n')).toEqual([0, 2])
+    // Also when the catching frame is the re-entered one (rv121 inside `${b}`).
+    expect(counts('o = ${b}\na = ${?b} {y = 1}\nb = ${a.y}\n')).toEqual([0, 3])
   })
   const auCounts = (src: string) => {
     const opts = {

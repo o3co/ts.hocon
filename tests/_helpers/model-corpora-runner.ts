@@ -11,6 +11,7 @@
 // tests/_helpers/known-gaps.ts. The vocabulary of ts.hocon (its error classes,
 // its model values) is mapped to the corpora's here, at the boundary.
 
+import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
@@ -202,6 +203,16 @@ export function readRecord(set: string, family: string, line: string): { record?
     },
     problems,
   }
+}
+
+/**
+ * A record's digest: its compared fields (name, family, document and both
+ * modes' expected outcomes, keys in order), never `lbStatus`. It pins which
+ * form of a record the fetched corpus holds.
+ */
+export function recordDigest(r: CorpusRecord): string {
+  const text = showJson([r.name, r.family, r.document, r.strict, r.allowUnresolved])
+  return createHash('sha256').update(text).digest('hex').slice(0, 16)
 }
 
 /** A set's shards (`<family>.jsonl`), sorted; a set with none (or no directory) throws. */

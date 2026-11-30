@@ -2,7 +2,7 @@
  * Phase 2: resolve the model tree, top down and lazily.
  *
  * xx.hocon `docs/resolution-model.md` §3 (walking stacks, lookup, restricted
- * resolution), §6 (cycles, with the interim rule of §6.3) and §7.2 (lookup
+ * resolution), §6 (cycles, with E23 rule 1 in §6.3) and §7.2 (lookup
  * order and the environment). Views are in views.ts, the memo in memo.ts, the
  * merge rules in merge.ts and the §10.3 limits in limits.ts; this module only
  * decides *where* each of them is consulted and *what* is done with the
@@ -51,22 +51,29 @@ import {
 import { type Below, Empty, ROOT_VIEW, type Substitute, Substitutes, type View } from './views.js'
 
 /**
- * §6.2: a re-entry, caught by the innermost active substitution frame (§6.3).
- * `kind` is `marker` for an active `(Subst, View)` needed again (case a) and
- * `empty` for a lookup that reached EMPTY (case b). `marker` is, in case (a),
- * the pair needed again (§10.3: when it is the catching frame's own, the break
- * is a self re-entry). Not an Error: it never leaves the resolver, and a
- * dense web of optional cycles throws it often, so it carries no stack trace.
+ * §6.2: a re-entry, on its way out through the cycle's frames (§6.3, E23
+ * rule 1). `kind` is `marker` for an active `(Subst, View)` needed again
+ * (case a) and `empty` for a lookup that reached EMPTY (case b). `marker` is,
+ * in case (a), the pair needed again; `empty` is, in case (b), the EMPTY
+ * reached (its `owned`: the frames that end the cycle). `closing` is the
+ * closing substitution, the first frame to see it, and `hops` the frames it
+ * has passed outward (§10.3: none, with its own marker, is a self re-entry).
+ * Not an Error: it never leaves the resolver, and a dense web of optional
+ * cycles throws it often, so it carries no stack trace.
  */
 class ReEntry {
+  closing: Subst | undefined
+  hops = 0
+
   constructor(
     readonly kind: 'marker' | 'empty',
     readonly marker?: string,
+    readonly empty?: Empty,
   ) {}
 }
 
-/** What `find` gives: the leaf slot, and whether the walk reached EMPTY (§4.4). */
-type Found = { slot: Slot | undefined; reachedEmpty: boolean }
+/** What `find` gives: the leaf slot, and the EMPTY the walk reached as a re-entry (§4.4), if any. */
+type Found = { slot: Slot | undefined; empty: Empty | undefined }
 
 // Identities of stacks (plain arrays) for memo keys.
 const stackIds = new WeakMap<Stack, number>()
@@ -529,8 +536,8 @@ export class SubstitutionResolver {
   // ---------------------------------------------------------- §3.3 lookup
 
   /**
-   * `find(path, view)`: the leaf slot, or undefined. `reachedEmpty` is true
-   * when the walk reached an EMPTY slot that counts as a re-entry (§4.4).
+   * `find(path, view)`: the leaf slot, or undefined. `empty` is the EMPTY
+   * substitute the walk reached when that counts as a re-entry (§4.4).
    */
   private *find(path: Path, view: View, s: Subst): Task<Found> {
     // J1 (v5): a path the peek gave up on in this view stays not found
@@ -538,7 +545,7 @@ export class SubstitutionResolver {
     // view), never a value, and journalled like the memos (§5.3, §5.4). J7's
     // second descent keeps its own entries.
     const key = `${pathKey(path)}|${view.key}|${this.raw > 0 ? 1 : 0}`
-    if (this.memo.notFound(key)) return { slot: undefined, reachedEmpty: false }
+    if (this.memo.notFound(key)) return { slot: undefined, empty: undefined }
     this.peekGaveUp = false
     let found: Found
     try {
@@ -555,21 +562,21 @@ export class SubstitutionResolver {
 
   private *descend(path: Path, view: View, s: Subst): Task<Found> {
     let slot = this.root.getField(path[0]!)
-    if (slot === undefined) return { slot: undefined, reachedEmpty: false }
+    if (slot === undefined) return { slot: undefined, empty: undefined }
     for (let j = 0; ; j++) {
       const st = this.stackOf(slot, view)
       if (st instanceof Empty) {
         // §4.4 own-path exception: the slot's own reference, written in the
         // bottom entry, is simply not found.
-        if (st.owned.has(s) && pathKey(s.path) === pathKey(slot.path)) return { slot: undefined, reachedEmpty: false }
+        if (st.owned.has(s) && pathKey(s.path) === pathKey(slot.path)) return { slot: undefined, empty: undefined }
         // j5au (§4.4 / §8.2): under allowUnresolved a lookup that finds
         // nothing here is the undefined case §8.2 keeps (a required Subst
         // stays itself, an optional one is MISSING), not a re-entry
         // [LB ResolveSource.java:90-136].
-        if (this.allowUnresolved) return { slot: undefined, reachedEmpty: false }
-        return { slot: undefined, reachedEmpty: true }
+        if (this.allowUnresolved) return { slot: undefined, empty: undefined }
+        return { slot: undefined, empty: st }
       }
-      if (j === path.length - 1) return { slot, reachedEmpty: false }
+      if (j === path.length - 1) return { slot, empty: undefined }
       // Only the ancestors are resolved, each restricted to the rest.
       const v: Result = yield this.valueOf(slot, view, this.restrictions.of(path, j + 1))
       if (this.raw === 0 && isKeptPartial(v)) {
@@ -584,13 +591,13 @@ export class SubstitutionResolver {
           this.raw--
         }
       }
-      if (v instanceof Missing) return { slot: undefined, reachedEmpty: false }
+      if (v instanceof Missing) return { slot: undefined, empty: undefined }
       const nxt = SubstitutionResolver.child(v, path[j + 1]!, slot.pathSource, path)
       if (nxt === GAVE_UP) {
         this.peekGaveUp = true
-        return { slot: undefined, reachedEmpty: false }
+        return { slot: undefined, empty: undefined }
       }
-      if (nxt === undefined) return { slot: undefined, reachedEmpty: false }
+      if (nxt === undefined) return { slot: undefined, empty: undefined }
       slot = nxt
     }
   }
@@ -636,18 +643,18 @@ export class SubstitutionResolver {
     try {
       // §7.2 steps 1–2: the full path, then (only if not found) the path as
       // written in an included file.
-      let { slot, reachedEmpty }: Found = yield this.find(s.path, view, s)
+      let { slot, empty }: Found = yield this.find(s.path, view, s)
       if (slot === undefined && s.prefixLen > 0) {
         const second: Found = yield this.find(s.path.slice(s.prefixLen), view, s)
         slot = second.slot
-        reachedEmpty = reachedEmpty || second.reachedEmpty
+        empty = empty ?? second.empty // §6.3: when both reach an EMPTY, the full path's
       }
       // §5.4: what find memoized is kept if the leaf's resolution re-enters.
       mark = this.memo.mark()
       if (slot === undefined) {
         const env = this.fromEnv(s) // step 3
         if (env !== undefined) r = env
-        else if (reachedEmpty) throw new ReEntry('empty') // §6.2 (b)
+        else if (empty !== undefined) throw new ReEntry('empty', undefined, empty) // §6.2 (b)
         else r = this.undefinedSubst(s) // step 4
       } else {
         // The leaf resolves under the caller's restriction (§3.3). Found means
@@ -669,15 +676,32 @@ export class SubstitutionResolver {
       if (restrict === undefined && !(r instanceof Missing)) this.limits.lookedUp(r, s) // §10.3: what an unrestricted lookup built
     } catch (e) {
       if (!(e instanceof ReEntry)) throw e
-      // §6.3 [interim]: the innermost active frame catches. Work done since
-      // the frame's mark is abandoned (§5.4).
+      // Work done since the frame's mark is abandoned (§5.4), whether this
+      // frame catches the re-entry or passes it on.
       this.memo.rollback(mark)
-      if (!s.optional) throw this.error(s, 'circular substitution', 'is part of a cycle')
+      e.closing ??= s
+      // §6.3, E23 rule 1: the re-entry goes out through the cycle's frames,
+      // from the closing one, and the first optional one that is not a
+      // self-reference answered by rule 0 gives MISSING. A self re-entry (its
+      // own marker, no other frame between: a one-member cycle) is caught by
+      // its own optional frame, whether or not rule 0 answered it.
+      const selfReentry = e.kind === 'marker' && e.marker === marker && e.hops === 0
+      if (!s.optional || (!selfReentry && this.rule0Answered(s, view))) {
+        // The cycle ends at the frame that first left the re-entered field:
+        // in case (a) the re-entered substitution's own frame, in case (b) a
+        // substitution written in the entry the EMPTY stands under, or else
+        // the outermost frame (this one, when it is the only one active).
+        if ((e.kind === 'marker' && e.marker === marker) || e.empty?.owned.has(s) === true || this.active.size === 1) {
+          throw this.error(e.closing, 'circular substitution', 'is part of a cycle')
+        }
+        e.hops++
+        throw e
+      }
       r = MISSING
       cycleBreak = e.kind === 'marker'
-      // §10.3: an optional break arms the limits, unless the substitution met
-      // only itself (`x = ${?x}`).
-      this.limits.cycleBreak(e.kind === 'marker' && e.marker === marker)
+      // §10.3: an optional break arms the limits, unless it is a self
+      // re-entry (`x = ${?x}`); a break further out arms.
+      this.limits.cycleBreak(selfReentry)
     } finally {
       this.active.delete(marker)
       this.limits.frameFinished() // the outermost frame closes the region
@@ -693,6 +717,28 @@ export class SubstitutionResolver {
       if (!(r instanceof Missing) || cycleBreak) this.memo.putSubst(s, r, view)
     }
     return r
+  }
+
+  /**
+   * §6.3: whether `s` is a self-reference answered by rule 0, which rule 1
+   * never drops: `s` refers to a field (its own path, an ancestor's or a path
+   * inside it) that `view` maps to the non-EMPTY substitute below the very
+   * entry `s` is written in. Dropping it would drop the field's history.
+   */
+  private rule0Answered(s: Subst, view: View): boolean {
+    for (const { path, sub } of view.mappings()) {
+      if (sub.empty || !sub.owned.has(s)) continue
+      const n = Math.min(s.path.length, path.length)
+      let related = true
+      for (let i = 0; i < n; i++) {
+        if (s.path[i] !== path[i]) {
+          related = false
+          break
+        }
+      }
+      if (related) return true
+    }
+    return false
   }
 
   /** §5.5, once per (value, substitution): a rebuilt merged leaf then has the same entries (§3.5). */

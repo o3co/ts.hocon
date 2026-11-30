@@ -37,11 +37,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     that reads its own field (`foo : [${foo.a}]` over a later
     `foo : { b : 2 }`): a list entry gets no look-back, so it reads the
     final value (#127). **Workaround**: `${?foo.a}`.
-  - A cycle that only an optional substitution closes, where the
-    substitution that re-enters it is required (`d = yes${?c}`,
-    `c = ${d}`; `e += ${?c}`, `c = ${e}`): `${d} is part of a cycle` (#128).
-    This is the interim rule; window step (b) (E23 rule 1) turns these into
-    values. **Workaround**: make the re-entering substitution optional too.
   - `+=` inside a list value (also inside an object that is a list element,
     and inside the value of another `+=`), and an `include` of a file with
     substitutions inside a list or a `+=` value: a `ParseError`
@@ -54,6 +49,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - An object substituted over a field's earlier assignments no longer hides
     them (below), so they are evaluated: `r = null`, `r = { y = 1 }`,
     `a = { x = ${missing} }`, `a = ${r}` is an error.
+
+  **Cycle breaks follow E23 rule 1** (window step (b),
+  [xx.hocon#188](https://github.com/o3co/xx.hocon/pull/188); resolution-model
+  §6.3). A re-entry no longer stops at the innermost substitution (Lightbend's
+  rule): it passes out through the cycle's substitutions, from the one that
+  closed it, and the first optional one that is not a self-reference answered
+  by look-back gives nothing. So a cycle closed by a required substitution
+  loads when an optional one further out breaks it: `d = yes${?c}` /
+  `c = ${d}` gives `d = c = "yes"`, and `a = ${?b} {y = 1}` / `b = ${a.y}`
+  gives `{a: {y: 1}, b: 1}`, where Lightbend errors. A cycle with no such
+  optional is still an error. Such a break arms the §10.3 limits; a
+  substitution that meets only itself (`x = ${?x}`) still does not.
 
   **Wrong values corrected** (now Lightbend's):
   - A stack of three or more assignments no longer loses its bottom layer,
