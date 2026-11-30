@@ -339,6 +339,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   triple-quoted, which the parser rejects as a key, so the output did not
   parse back.
 
+## [1.14.5] - 2026-11-30
+
+Patch release from the 1.14.x line; later versions do not contain its code
+and fix the same issue themselves. A small document could exhaust the heap in
+the 1.14.x resolver ([#250](https://github.com/o3co/ts.hocon/issues/250)).
+1.14.5 keys that resolver's cache by path segments, limits a resolved value
+to 5,000,000 objects and lists (the same limit and message as later
+versions), limits the 1.14.x resolver's working set to 8,000,000 cached
+paths, and makes `toObject()` stack-safe. Configs past either limit now fail
+with a `ResolveError`, including some that 1.14.4 loaded. See the
+[1.14.5 notes](https://github.com/o3co/ts.hocon/blob/v1.14.5/CHANGELOG.md).
+
+## [1.14.4] - 2026-11-29
+
+Patch release from the 1.14.x line. A substitution cycle written twice
+(`a = ${?b}` / `b = ${?a}`, twice) resolves as in Lightbend instead of
+failing with the recursion-limit `ParseError` (o3co/go.hocon#218,
+o3co/rs.hocon#199). The same cycle through string concatenation
+(`a = ${?b}x` / `b = ${?a}y`) stops failing but does not give Lightbend's
+value. `ResolveError` does not
+extend `ParseError`, so code that caught that failure as `ParseError` must
+also catch `ResolveError`. Later versions fix the same cycle in their own
+resolver. See the
+[1.14.4 notes](https://github.com/o3co/ts.hocon/blob/v1.14.4/CHANGELOG.md).
+
 ## [1.14.3] - 2026-10-16
 
 This patch release adds an opt-in option; no schema, config or getter reads
