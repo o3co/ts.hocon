@@ -11,13 +11,15 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { RECORD_FIELDS, errorCategory, keptForm, parseOrderedJson, readRecord, recordFailures, setShards, shardRecords, showJson } from './_helpers/model-corpora-runner.js'
 import { Concat, Missing, Partial, Scalar } from '../src/internal/resolver/values.js'
+import { ResolveError } from '../src/errors.js'
 import type { Val } from '../src/internal/resolver/values.js'
 import { gapVerdict, missingMessage, planGapCases } from './_helpers/known-gaps.js'
 import type { KnownGap } from './_helpers/known-gaps.js'
 
-const ROOT = new URL('./testdata/model-corpora', import.meta.url).pathname
+const ROOT = fileURLToPath(new URL('./testdata/model-corpora', import.meta.url))
 
 // ── Per-impl known gaps ───────────────────────────────────────────────────────
 // Typed known gaps (tests/_helpers/known-gaps.ts), by record name: a listed
@@ -159,6 +161,9 @@ describe('model corpora runner guards', () => {
     expect(keptForm(new Concat([new Scalar('true', 'boolean', false)], []))).toEqual(new Map([['$concat', [true]]]))
     expect(keptForm(new Missing() as unknown as Val)).toEqual(new Map([['$other', 'Missing']]))
     expect(errorCategory(new Error('other'))).toBeUndefined()
+    // The category is read from the start of the message, never from the keys in it.
+    expect(errorCategory(new ResolveError('could not resolve substitution: ${"part of a cycle"}', 'k', 1, 1))).toBe('ResolveError')
+    expect(errorCategory(new ResolveError('internal: circular substitution: ${a}', 'k', 1, 1))).toBeUndefined()
     const err = readRecord('concat-join-set', 'f', record({ document: 'a = {\n', strict: { outcome: 'error', category: 'ResolveError' } })).record!
     expect(recordFailures(err).map(f => `${f.check}: ${f.kind}: ${f.detail.split(' (')[0]}`)).toEqual([
       'strict category: wrong-error: want ResolveError, got parse',

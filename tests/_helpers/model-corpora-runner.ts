@@ -297,12 +297,14 @@ export function errorCategory(e: unknown): string | undefined {
   if (e instanceof ParseError) return 'parse'
   if (e instanceof ResolutionLimitError) return 'ResolutionLimit'
   if (e instanceof NotResolvedError) return 'NotResolved'
-  if (e instanceof ResolveError && !/internal:/.test(msg)) {
+  if (e instanceof ResolveError) {
     // ts.hocon raises an undefined substitution, a cycle and a concatenation
-    // of mismatched kinds (Lightbend's WrongType) all as a ResolveError.
-    if (/circular substitution|part of a cycle/.test(msg)) return 'CycleError'
-    if (/could not resolve substitution/.test(msg)) return 'ResolveError'
-    if (/cannot concatenate/.test(msg)) return 'TypeError'
+    // of mismatched kinds (Lightbend's WrongType) all as a ResolveError. They
+    // are told apart by the start of the message: the rest holds the
+    // document's own keys (the documents are parsed with no origin).
+    if (msg.startsWith('circular substitution: ${')) return 'CycleError'
+    if (msg.startsWith('could not resolve substitution: ${')) return 'ResolveError'
+    if (msg.startsWith('cannot concatenate ')) return 'TypeError'
   }
   return undefined
 }
@@ -316,7 +318,7 @@ export function probeGetter(config: Config, path: string): Json {
     s = config.getString(path)
   } catch (e) {
     if (e instanceof NotResolvedError) return new Map([['error', 'NotResolved']])
-    if (e instanceof ConfigError && /path not found/.test(e.message)) return new Map([['missing', true]])
+    if (e instanceof ConfigError && e.message.startsWith('path not found: ')) return new Map([['missing', true]])
     // Lightbend's WrongType: the string getter rejects an object, a list, or
     // a path below a scalar or a list. Any other error fails the check.
     if (e instanceof ConfigError && /^expected scalar at /.test(e.message)) return new Map([['error', 'TypeError']])
