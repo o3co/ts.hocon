@@ -6,7 +6,7 @@
 // error-vs-success behaviour uniformly across go/rs/ts and the Lightbend oracle.
 // `category` is the error category of xx.hocon resolution-model §0, mapped by
 // tools/error-category.mjs (the mapping the fixture runners use), or null when
-// the error has none; the driver compares it exactly.
+// the error has none, for the driver to compare exactly (xx.hocon#153).
 //
 // Usage: node tools/hocon-json.mjs <conf-file>   (after `pnpm build`)
 //
@@ -47,7 +47,10 @@ async function categoryOf(e) {
   try {
     const [{ errorCategory }, lib] = await Promise.all([import('./error-category.mjs'), import('../dist/index.js')])
     return errorCategory(e, lib) ?? null
-  } catch {
+  } catch (bad) {
+    // still a record, but say why it has no category: a wiring fault, not an
+    // error the mapping leaves out
+    console.error(`hocon-json: no category, the mapping failed: ${String(bad)}`)
     return null
   }
 }

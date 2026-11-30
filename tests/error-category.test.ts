@@ -7,7 +7,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { ConfigError, NotResolvedError, PackageLookupError, ParseError, ResolutionLimitError, ResolveError } from '../src/errors.js'
-import { parse } from '../src/index.js'
+import { parse, parseFile } from '../src/index.js'
 import { CATEGORIES, categoryOf } from './_helpers/error-category.js'
 
 const thrown = (f: () => unknown): unknown => {
@@ -33,6 +33,8 @@ describe('categoryOf', () => {
     ['missing required include', resolveErr('include required("nope-xx153.conf")'), 'ParseError'],
     ['package lookup', new PackageLookupError('module not found', 'p', 'f', 0, 0), 'ParseError'],
     ['after an origin description', new ResolveError('in.conf: could not resolve substitution: ${a}', 'a', 1, 1), 'ResolveError'],
+    ['after an origin with `: ` in it', new ResolveError('svc: app.conf: circular substitution: ${a} is part of a cycle', 'a', 1, 1), 'CycleError'],
+    ['a top-level file that is not there', thrown(() => parseFile('/nonexistent/xx153.conf')), 'ParseError'],
   ])('%s', (_, e, want) => {
     expect(categoryOf(e)).toBe(want)
   })

@@ -16,9 +16,10 @@
 // ts.hocon raises an undefined substitution, a cycle, a concatenation of
 // mismatched kinds (Lightbend's WrongType) and some load-time failures all as a
 // ResolveError. They are told apart by the start of the message, after the
-// origin description when one is set (`<origin>: `, deferred-resolution dr12).
-// An error that matches no category gives undefined, which equals no expected
-// category.
+// origin description when one is set (`<origin>: `, deferred-resolution dr12;
+// the origin may itself contain `: `). A top-level file that cannot be read is
+// a load-time failure. An error that matches no category gives undefined,
+// which equals no expected category.
 
 /** The §0 categories, as the sidecars and scenarios spell them. */
 export const CATEGORIES = Object.freeze([
@@ -61,11 +62,17 @@ export function errorCategory(e, lib) {
   if (e instanceof lib.NotResolvedError) return 'NotResolved'
   if (e instanceof lib.PackageLookupError) return 'ParseError'
   if (e instanceof lib.ResolveError) {
-    const c = resolveCategory(msg)
-    // `<origin>: <message>` when the parse set an origin description
-    if (c === undefined && msg.includes(': ')) return resolveCategory(msg.slice(msg.indexOf(': ') + 2))
-    return c
+    // The message, or what follows `<origin>: ` when the parse set an origin
+    // description: the first start that names a category.
+    for (let i = 0; i !== -1; i = msg.indexOf(': ', i + 1)) {
+      const c = resolveCategory(i === 0 ? msg : msg.slice(i + 2))
+      if (c !== undefined) return c
+    }
+    return undefined
   }
+  // Node's error for a file it cannot read (ENOENT, EACCES, EISDIR): the
+  // top-level file, a load-time failure (Lightbend's IO)
+  if (e instanceof Error && typeof (/** @type {{ syscall?: unknown }} */ (e)).syscall === 'string') return 'ParseError'
   if (e instanceof lib.ConfigError) {
     // An array-root document (S3.5) or a getter's value of another type:
     // Lightbend's WrongType. A missing path (Lightbend's Missing) is none.
