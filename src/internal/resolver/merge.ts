@@ -33,6 +33,7 @@ import {
   carriesStack,
   enterLazy,
   fieldResolved,
+  inertTask,
   isResolved,
   lazyRead,
   leaveLazy,
@@ -135,7 +136,11 @@ function mergeInto(e: Obj, t: Obj): void {
 
 /** `t` with the flag set (F6), sharing nothing a later write could change. */
 function flagged(t: Obj): Obj {
-  if (t instanceof Overlay) return new Overlay([...t.layers], true)
+  if (t instanceof Overlay) {
+    const copy = new Overlay([...t.layers], true)
+    copy.chain = t.chain // the same fields: a concatenation's are folded join by join
+    return copy
+  }
   return new Obj(new Map(t.fields), true, t.frozen)
 }
 
@@ -224,9 +229,20 @@ function mergeObj(t0: Obj, e0: Obj, receiverFirst: boolean): Obj {
  * that layer's slot; any other key is a synthesized slot (§3.5). The key set
  * and {@link fields} are built only when the object is iterated. The flag is
  * the bottom layer's (F5), unless set (F6).
+ *
+ * A {@link chain} overlay holds the objects one concatenation joined
+ * ({@link consolidate}); its fields are folded join by join instead.
  */
 export class Overlay extends Obj {
   private cache = new Map<string, Slot | undefined>()
+
+  /**
+   * True for the overlay one concatenation's object joins build (§1.3 rule 1,
+   * {@link consolidate}): each join folds the new object over the result so
+   * far, as an overlay per join would (§10.2 item 1). A walk's overlay (§3.2
+   * W5) folds its layers as one.
+   */
+  chain = false
 
   constructor(
     readonly layers: Obj[],
@@ -285,6 +301,11 @@ export class Overlay extends Obj {
   override *fieldTask(k: string): Task<Slot | undefined> {
     if (this._fields !== undefined) return this._fields.get(k)
     if (this.cache.has(k)) return this.cache.get(k)
+    if (this.chain) {
+      const r = (yield* this.chainField(k)) as Slot | undefined
+      this.cache.set(k, r)
+      return r
+    }
     let first: Slot | undefined
     let st: Stack = []
     let owned = false
@@ -316,6 +337,76 @@ export class Overlay extends Obj {
     const r = first === undefined ? undefined : !owned ? first : new Slot(k, st, first.pathSource, true)
     this.cache.set(k, r)
     return r
+  }
+
+  /**
+   * A {@link chain} overlay's fold of `k` (§1.3, §10.2 item 1). The layers are
+   * the joined objects, top first, and the join of q_j onto the result so far
+   * R_(j-1) is the two-layer fold [q_j, R_(j-1)]: the slots are collected down
+   * to the first whose stack ignores fallbacks (F2: no layer below it is
+   * asked), then folded bottom up, item 9's skip judged against the joining
+   * object's own entries only. Judged against everything folded from the
+   * layers above (one flat fold), the same object joined twice loses its later
+   * join and keys come out in another order.
+   *
+   * The result is the reference model's `chain_field`. Its entries are kept
+   * bottom first in a private list that each join extends in place (F3/F4),
+   * with the set of its distinct entries beside it, so a join costs its own
+   * slot's entries, not the result's.
+   */
+  private *chainField(k: string): Task<Slot | undefined> {
+    const found: Slot[] = []
+    for (const layer of this.layers) {
+      const f: Slot | undefined = layer.lazy ? yield layer.fieldTask(k) : layer.getField(k)
+      if (f === undefined) continue
+      found.push(f)
+      if (stackIgnoresFallbacks(f.stack)) break
+    }
+    if (found.length <= 1) return found[0]
+    // R, the result so far: a joined object's own slot (`slot`), or the
+    // entries a fold made, bottom first (`rev`). `held` is R's distinct entries.
+    let slot: Slot | undefined = found[found.length - 1]!
+    let rev: Val[] = []
+    let held = new Set<Val>(slot.stack)
+    let path = slot.pathSource
+    for (let i = found.length - 2; i >= 0; i--) {
+      const f = found[i]!
+      const fs = f.stack
+      // §10.2 item 9: R holds only inert entries of q_j's own (by identity),
+      // and q_j keeps nothing unresolved, so folding R under q_j adds nothing.
+      if (held.size <= fs.length && !fs.some((x) => x instanceof Unresolved)) {
+        const mine = new Set<Val>(fs)
+        let adds = false
+        for (const x of held) {
+          if (!mine.has(x) || !((yield* inertTask(x)) as boolean)) {
+            adds = true
+            break
+          }
+        }
+        if (!adds) {
+          slot = f
+          held = mine
+          continue
+        }
+      }
+      // foldInto([...fs], R): F3/F4 put q_j's entries on top of R's; otherwise
+      // both are one entry and fallback() merges them.
+      const n = slot !== undefined ? slot.stack.length : rev.length
+      const top = slot !== undefined ? slot.stack[0]! : rev[rev.length - 1]!
+      if (fs.length > 1 || n > 1 || isPending(top) || isPending(fs[0]!)) {
+        if (slot !== undefined) rev = [...slot.stack].reverse()
+        for (let j = fs.length - 1; j >= 0; j--) {
+          rev.push(fs[j]!)
+          held.add(fs[j]!)
+        }
+      } else {
+        rev = [...fallback(fs, [top], true)].reverse()
+        held = new Set(rev)
+      }
+      slot = undefined
+      path = f.pathSource
+    }
+    return slot ?? new Slot(k, rev.reverse(), path, true)
   }
 
   // §10.2 item 6: the key list, computed once; or, for a nested overlay that
@@ -637,6 +728,7 @@ export function consolidate(pieces: Val[], atParse: boolean, line = 0, col = 0):
         // just built (not an operand) is ours.
         const fresh = made !== q
         own = !atParse && made instanceof Overlay && fresh ? made : undefined
+        if (own !== undefined) own.chain = true // its fields are folded join by join
       }
     }
   }
