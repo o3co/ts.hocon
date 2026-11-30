@@ -62,6 +62,11 @@ own types, shares the root's classes (`instanceof`), and the CJS output names no
 `__filename` / `__dirname` / `import.meta`. CI runs it on every pull request
 and push to develop / main, and before each release.
 
+The Test workflow also runs nightly on `develop` (schedule), so a change to
+xx.hocon `main` that breaks this package shows up within a day. GitHub disables
+scheduled workflows after 60 days without repository activity; if the nightly
+stops, re-enable it in the Actions tab.
+
 ## Code Style
 
 - TypeScript strict mode throughout — no `any` unless unavoidable
