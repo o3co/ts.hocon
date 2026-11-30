@@ -354,8 +354,11 @@ with a `ResolveError`, including some that 1.14.4 loaded. See the
 ## [1.14.4] - 2026-11-29
 
 Patch release from the 1.14.x line. A substitution cycle written twice
-resolves as in Lightbend instead of failing with the recursion-limit
-`ParseError` (o3co/go.hocon#218, o3co/rs.hocon#199). `ResolveError` does not
+(`a = ${?b}` / `b = ${?a}`, twice) resolves as in Lightbend instead of
+failing with the recursion-limit `ParseError` (o3co/go.hocon#218,
+o3co/rs.hocon#199). The same cycle through string concatenation
+(`a = ${?b}x` / `b = ${?a}y`) stops failing but does not give Lightbend's
+value. `ResolveError` does not
 extend `ParseError`, so code that caught that failure as `ParseError` must
 also catch `ResolveError`. Later versions fix the same cycle in their own
 resolver. See the
