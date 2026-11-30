@@ -6,7 +6,8 @@
 // join and keys came out in another order.
 //
 // The expected values are the reference model's (xx.hocon#178, 3f7edcc), key
-// order included. The documents are #178's ring and the smallest documents of
+// order included; the model gives the same value in both modes on each one
+// (xx main 46d013d). The documents are #178's ring and the smallest documents of
 // its concat-join gate families that develop got wrong (duplicate, armed, and
 // flagged, the last over a scalar, a boolean and a list). Key order is read by
 // walking the values' `fields` Maps (`_renderJSONForTest` sorts keys).
@@ -162,8 +163,8 @@ describe("item 9's skip is judged against the joining object's entries (#273)", 
 
 // The fold against the reference model's chain_field written out plainly
 // (each join copies the result so far), on small hand-made chains that reach
-// each step: an append (F3/F4), a merge (F5, F7), a skip after a fold, a fold
-// after a skip, a kept entry, and the F2 stop.
+// each step: an append (F3/F4), a merge (F5), a skip after an F7 fold, a fold
+// after a skip, a skip over a duplicate entry, a kept entry, and the F2 stop.
 
 function modelChainField(k: string, layers: Obj[]): Slot | undefined {
   const found: Slot[] = []
@@ -204,6 +205,7 @@ describe("a concatenation's fold is the model's chain_field (#273)", () => {
   const o1 = child()
   const o2 = child()
   const raw = new Lst([new Subst(['r'], false)]) // a document list: inert, and it does not ignore fallbacks
+  const raw2 = new Lst([new Subst(['r2'], false)])
   const shared = holding(raw)
   // layers top first, and the entries the fold gives (0: the top layer's own slot)
   const chains: Record<string, readonly [() => Obj[], number]> = {
@@ -212,6 +214,9 @@ describe("a concatenation's fold is the model's chain_field (#273)", () => {
     'skip after a fold': [() => [holding(o1, raw), holding(raw), holding(o1)], 0],
     'fold after a skip': [() => [holding(s2), holding(o1, raw), holding(raw), holding(o1)], 3],
     'one object joined three times': [() => [shared, shared, holding(s1), shared], 4],
+    // R = [raw2, raw] holds raw twice after the next join, [raw, raw2, raw]:
+    // two distinct entries, both the top's own, so the top join is skipped
+    'skip over a duplicate': [() => [holding(raw, raw2), holding(raw), holding(raw2), holding(raw)], 0],
     kept: [() => [holding(o1, new Unresolved(s1)), holding(o1)], 3],
     'F2 stop': [() => [holding(s1), holding(new Scalar('1', 'number', false)), holding(s2)], 2],
   }

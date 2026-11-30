@@ -390,7 +390,7 @@ export class Overlay extends Obj {
         }
       }
       // foldInto([...fs], R): F3/F4 put q_j's entries on top of R's; otherwise
-      // both are one entry and fallback() merges them.
+      // both are one entry and fallback() combines them (F5-F7).
       const n = slot !== undefined ? slot.stack.length : rev.length
       const top = slot !== undefined ? slot.stack[0]! : rev[rev.length - 1]!
       if (fs.length > 1 || n > 1 || isPending(top) || isPending(fs[0]!)) {
