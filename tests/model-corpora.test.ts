@@ -49,11 +49,13 @@ describe('model corpora', () => {
     const seen = new Set<string>()
     expect(names.filter(n => seen.size === seen.add(n).size)).toEqual([])
   })
-  // No PR adds a record here (`fixtureFrom` does not apply): a gap whose
-  // record is absent fails, whatever its entry says.
-  const { missing, unpublished } = planGapCases(names, KNOWN_GAPS)
-  it('every known gap names a published record', () => {
-    expect([...missing, ...unpublished].map(({ name, gap }) => missingMessage(name, gap))).toEqual([])
+  // No PR adds a record here, so a gap never sets `fixtureFrom`, and a gap
+  // whose record is absent fails.
+  const { missing } = planGapCases(names, KNOWN_GAPS)
+  it('every known gap names a published record and no PR', () => {
+    expect([...KNOWN_GAPS].filter(([, gap]) => gap.fixtureFrom !== undefined)
+      .map(([name, gap]) => `${name}: fixtureFrom ${gap.fixtureFrom} does not apply to the model corpora — remove it`)).toEqual([])
+    expect(missing.map(({ name, gap }) => missingMessage(name, gap))).toEqual([])
   })
 
   for (const { set, shard, records } of shards) {
