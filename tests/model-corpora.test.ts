@@ -11,7 +11,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { RECORD_FIELDS, readRecord, recordFailures, setShards, shardRecords } from './_helpers/model-corpora-runner.js'
+import { RECORD_FIELDS, errorCategory, keptForm, parseOrderedJson, readRecord, recordFailures, setShards, shardRecords, showJson } from './_helpers/model-corpora-runner.js'
+import { Concat, Missing, Partial, Scalar } from '../src/internal/resolver/values.js'
+import type { Val } from '../src/internal/resolver/values.js'
 import { gapVerdict, missingMessage, planGapCases } from './_helpers/known-gaps.js'
 import type { KnownGap } from './_helpers/known-gaps.js'
 
@@ -94,6 +96,12 @@ describe('model corpora runner guards', () => {
     expect(() => setShards(dir)).toThrow(/no <family>.jsonl shard/)
   })
 
+  it('a README that does not say how many families fails', () => {
+    writeFileSync(join(dir, 'README.md'), 'no count\n')
+    writeFileSync(join(dir, 'f.jsonl'), `${record({})}\n`)
+    expect(() => setShards(dir)).toThrow(/does not say how many families/)
+  })
+
   it('a shard short of the README fails', () => {
     readme(2)
     writeFileSync(join(dir, 'f.jsonl'), `${record({})}\n`)
@@ -118,6 +126,52 @@ describe('model corpora runner guards', () => {
     expect(readRecord('concat-join-set', 'g', record({})).problems).toEqual(['family "f" is not its shard\'s (g)'])
     writeFileSync(join(dir, 'f.jsonl'), `${record({})}\n${record({ name: 'f_0002', extra: 1 })}\n`)
     expect(() => shardRecords('concat-join-set', dir, 'f.jsonl')).toThrow(/f.jsonl line 2: unknown field "extra"/)
+  })
+
+  it('reads JSON strictly: keys in order, nothing malformed', () => {
+    expect(showJson(parseOrderedJson(' {"b": [1, {}, []], "0": "\\u0041", "a": {"x": null, "y": true}} '))).toBe('{"b":[1,{},[]],"0":"A","a":{"x":null,"y":true}}')
+    for (const [bad, why] of [
+      ['{1: 2}', 'expected a key'], ['{"a" 1}', 'expected ":"'], ['{"a": 1, "a": 2}', 'duplicate key "a"'],
+      ['{"a": 1 "b"}', 'expected "," or "}"'], ['[1 2]', 'expected "," or "]"'], ['[nope]', 'unexpected token'],
+      ['"open', 'unterminated string'], ['1 2', 'trailing text'],
+    ] as const) expect(() => parseOrderedJson(bad), bad).toThrow(why)
+  })
+
+  it('a record or mode of the wrong shape fails, saying what is wrong', () => {
+    const problems = (fields: Record<string, unknown>, set = 'concat-join-set') => readRecord(set, 'f', record(fields)).problems
+    const au = (o: Record<string, unknown>) => problems({ allowUnresolved: { outcome: 'value', isResolved: true, getters: {}, keptForm: {}, keptWeight: 1, ...o } })
+    expect(readRecord('concat-join-set', 'f', '{').problems[0]).toMatch(/^not JSON/)
+    expect(readRecord('concat-join-set', 'f', '[]').problems).toEqual(['not a JSON object'])
+    expect(problems({}, 'other-set')).toEqual(['unknown set other-set'])
+    expect(problems({}, 'sibling-set')).toEqual(['missing field "lbStatus"'])
+    expect(problems({ name: 1, document: 2 })).toEqual(['name is not a string', 'document is not a string'])
+    expect(problems({ strict: 1 })).toEqual(['strict is not an object'])
+    expect(problems({ strict: { outcome: 'error' } })).toEqual(['strict: an error has fields ["outcome"], not outcome and category'])
+    expect(problems({ strict: { outcome: 'maybe' } })).toEqual(['strict: unknown outcome "maybe"'])
+    expect(problems({ allowUnresolved: { outcome: 'value' } })[0]).toMatch(/^allowUnresolved: a value has fields \["outcome"\]/)
+    expect(au({ isResolved: 1, keptWeight: 1.5 })).toEqual(['allowUnresolved: isResolved is not a boolean', 'allowUnresolved: keptWeight is not an integer'])
+    expect(au({ getters: [] })).toEqual(['allowUnresolved: getters is not an object'])
+    expect(au({ getters: { a: { error: 'Missing' }, b: { missing: false }, c: { value: 1, missing: true } } })).toHaveLength(3)
+  })
+
+  it('maps ts.hocon to the corpora at the boundary', () => {
+    expect(keptForm(new Partial([new Scalar('1', 'number', false), new Scalar('null', 'null', false)]))).toEqual(new Map([['$merge', [1, null]]]))
+    expect(keptForm(new Concat([new Scalar('true', 'boolean', false)], []))).toEqual(new Map([['$concat', [true]]]))
+    expect(keptForm(new Missing() as unknown as Val)).toEqual(new Map([['$other', 'Missing']]))
+    expect(errorCategory(new Error('other'))).toBeUndefined()
+    const err = readRecord('concat-join-set', 'f', record({ document: 'a = {\n', strict: { outcome: 'error', category: 'ResolveError' } })).record!
+    expect(recordFailures(err).map(f => `${f.check}: ${f.kind}: ${f.detail.split(' (')[0]}`)).toEqual([
+      'strict category: wrong-error: want ResolveError, got parse',
+      'allowUnresolved outcome: threw: want a value, got parse',
+    ])
+    const value = readRecord('concat-join-set', 'f', record({ strict: { outcome: 'error', category: 'ResolveError' } })).record!
+    expect(recordFailures(value).map(f => `${f.check}: ${f.kind}`)).toEqual(['strict outcome: no-error'])
+    // A getter on a null: the string getter's error is none of the probe's outcomes.
+    const nul = readRecord('concat-join-set', 'f', record({
+      document: 'a = null\n', strict: { outcome: 'value', value: { a: null } },
+      allowUnresolved: { outcome: 'value', isResolved: true, getters: { a: { value: null } }, keptForm: { a: null }, keptWeight: 2 },
+    })).record!
+    expect(recordFailures(nul).map(f => `${f.check}: ${f.kind}`)).toEqual(['allowUnresolved getter a: threw'])
   })
 
   it('a record matching the model passes; one that does not fails with typed checks', () => {
