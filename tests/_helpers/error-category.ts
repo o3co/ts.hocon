@@ -23,9 +23,12 @@ export { CATEGORIES }
 
 const LIB = { ConfigError, NotResolvedError, PackageLookupError, ParseError, ResolutionLimitError, ResolveError }
 
-/** The §0 category of a ts.hocon error, or undefined when it is none of them. */
-export function categoryOf(e: unknown): string | undefined {
-  return errorCategory(e, LIB) as string | undefined
+/**
+ * The §0 category of a ts.hocon error, or undefined when it is none of them.
+ * `origins` are the origin descriptions the parses behind `e` were given.
+ */
+export function categoryOf(e: unknown, origins: readonly string[] = []): string | undefined {
+  return errorCategory(e, LIB, origins) as string | undefined
 }
 
 /**

@@ -15,11 +15,13 @@
 //
 // ts.hocon raises an undefined substitution, a cycle, a concatenation of
 // mismatched kinds (Lightbend's WrongType) and some load-time failures all as a
-// ResolveError. They are told apart by the start of the message, after the
-// origin description when one is set (`<origin>: `, deferred-resolution dr12;
-// the origin may itself contain `: `). A top-level file that cannot be read is
-// a load-time failure. An error that matches no category gives undefined,
-// which equals no expected category.
+// ResolveError. They are told apart by the start of the message. When the
+// parse was given an origin description, the message starts with
+// `<origin>: ` (deferred-resolution dr12). The caller passes the origins it
+// gave, and only those are taken off: an origin can contain `: ` or read like a
+// category, so the message alone cannot say where the origin ends. A top-level
+// file that cannot be read is a load-time failure. An error that matches no
+// category gives undefined, which equals no expected category.
 
 /** The §0 categories, as the sidecars and scenarios spell them. */
 export const CATEGORIES = Object.freeze([
@@ -49,6 +51,25 @@ function resolveCategory(msg) {
   return undefined
 }
 
+// The array-root document error (S3.5): `<origin>: <line>:<col>: document has
+// type array ...`, the origin being `input` when the parse was given none.
+const ARRAY_ROOT = /^\d+:\d+: document has type array rather than object at file root /
+
+/**
+ * `msg` without the longest of `origins` that leads it as `<origin>: `, or
+ * `msg` itself when none does.
+ *
+ * @param {string} msg
+ * @param {readonly string[]} origins
+ */
+function withoutOrigin(msg, origins) {
+  let best = ''
+  for (const o of origins) {
+    if (o.length > best.length && msg.startsWith(`${o}: `)) best = o
+  }
+  return best === '' ? msg : msg.slice(best.length + 2)
+}
+
 /**
  * The §0 category of an error a parse, a resolve or a getter raises.
  *
@@ -56,34 +77,30 @@ function resolveCategory(msg) {
  * @param {{ ParseError: Function, ResolveError: Function, ResolutionLimitError: Function,
  *           PackageLookupError: Function, ConfigError: Function, NotResolvedError: Function }} lib
  *   ts.hocon's error classes
+ * @param {readonly string[]} [origins] the origin descriptions the parses
+ *   behind `e` were given
  * @returns {string | undefined}
  */
-export function errorCategory(e, lib) {
+export function errorCategory(e, lib, origins = []) {
   const msg = e instanceof Error ? e.message : ''
+  const detail = withoutOrigin(msg, origins)
   // an internal error (ts.hocon's own invariant) is none, whatever its class
-  if (msg.startsWith('internal:')) return undefined
+  if (detail.startsWith('internal:')) return undefined
   if (e instanceof lib.ResolutionLimitError) return 'ResolutionLimit'
   if (e instanceof lib.ParseError) return 'ParseError'
   if (e instanceof lib.NotResolvedError) return 'NotResolved'
   if (e instanceof lib.PackageLookupError) return 'ParseError'
-  if (e instanceof lib.ResolveError) {
-    // The message, or what follows `<origin>: ` when the parse set an origin
-    // description: the first start that names a category.
-    for (let i = 0; i !== -1; i = msg.indexOf(': ', i + 1)) {
-      const c = resolveCategory(i === 0 ? msg : msg.slice(i + 2))
-      if (c !== undefined) return c
-    }
-    return undefined
-  }
+  if (e instanceof lib.ResolveError) return resolveCategory(detail)
   // Node's error for a file it cannot read (ENOENT, EACCES, EISDIR): the
   // top-level file, a load-time failure (Lightbend's IO)
   if (e instanceof Error && typeof (/** @type {{ syscall?: unknown }} */ (e)).syscall === 'string') return 'ParseError'
   if (e instanceof lib.ConfigError) {
-    // An array-root document (S3.5) or a getter's value of another type:
-    // Lightbend's WrongType. A missing path (Lightbend's Missing) is none, and
-    // so is a null value (Lightbend's Null, a Missing).
-    if (msg.includes('rather than object at file root')) return 'TypeError'
-    if (msg.startsWith('expected ') && !msg.endsWith(', got null')) return 'TypeError'
+    // An array-root document (S3.5), which has no path, or a getter's value of
+    // another type: Lightbend's WrongType. A missing path (Lightbend's Missing)
+    // is none, and so is a null value (Lightbend's Null, a Missing).
+    const path = /** @type {{ path?: unknown }} */ (e).path
+    if (path === '' && ARRAY_ROOT.test(withoutOrigin(msg, [...origins, 'input']))) return 'TypeError'
+    if (detail.startsWith('expected ') && !detail.endsWith(', got null')) return 'TypeError'
   }
   return undefined
 }

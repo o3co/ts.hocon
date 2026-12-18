@@ -130,13 +130,24 @@ export function scenarioKeyProblems(scenario: Scenario): string[] {
 
 // ── Source builder ────────────────────────────────────────────────────────────
 
+/** The origin description `buildSource` gives the parse of `src`, if any. */
+function originOf(src: Source): string | undefined {
+  if (!('parseString' in src)) return undefined
+  const opts = src.parseOptions ?? {}
+  return opts.resolveSubstitutions === false ? opts.originDescription : undefined
+}
+
+/** The origin descriptions the parses of a scenario's sources are given. */
+export function originsOf(sources: Record<string, Source>): string[] {
+  return Object.values(sources).map(originOf).filter((o): o is string => o !== undefined)
+}
+
 function buildSource(src: Source): Config {
   if ('parseString' in src) {
-    const opts = src.parseOptions ?? {}
-    if (opts.resolveSubstitutions === false) {
+    if (src.parseOptions?.resolveSubstitutions === false) {
       return parseStringWithOptions(src.parseString, {
         resolveSubstitutions: false,
-        originDescription: opts.originDescription,
+        originDescription: originOf(src),
       })
     }
     return parse(src.parseString)
@@ -260,9 +271,9 @@ function errorCheck(check: string, read: () => unknown, want: string, matches: (
 const isMissing = (e: unknown): boolean =>
   e instanceof ConfigError && !(e instanceof NotResolvedError) && /path not found/.test((e as Error).message)
 
-const isWrongType = (e: unknown): boolean => categoryOf(e) === 'TypeError'
+const isWrongType = (origins: readonly string[]) => (e: unknown): boolean => categoryOf(e, origins) === 'TypeError'
 
-const isNotResolved = (e: unknown): boolean => categoryOf(e) === 'NotResolved'
+const isNotResolved = (origins: readonly string[]) => (e: unknown): boolean => categoryOf(e, origins) === 'NotResolved'
 
 
 // The typed number readers (xx.hocon#171): ts has no integer getter, so the
@@ -274,8 +285,11 @@ const NUMBER_SCHEMA: Record<'int' | 'double', { label: string; schema: () => Zod
   double: { label: 'zod z.number()', schema: () => z.number() },
 }
 
-/** The failed checks of one getter assertion (keys already validated). */
-export function getterFailures(config: Config, ga: GetterAssert): Failure[] {
+/**
+ * The failed checks of one getter assertion (keys already validated).
+ * `origins` are the origin descriptions the parses behind `config` were given.
+ */
+export function getterFailures(config: Config, ga: GetterAssert, origins: readonly string[] = []): Failure[] {
   const out: Array<Failure | undefined> = []
   const p = ga.path
   const name = (k: string, reader: string) => `${p} ${k}${ga.probe !== undefined ? ` probe=${ga.probe}` : ''} via ${reader}`
@@ -296,15 +310,15 @@ export function getterFailures(config: Config, ga: GetterAssert): Failure[] {
     const typeErr = e === 'TypeError' || e === 'WrongType'
     if (ga.probe === undefined) {
       out.push(errorCheck(name(`expectError=${e}`, 'getString'), () => config.getString(p), e,
-        typeErr ? isWrongType : isNotResolved))
+        typeErr ? isWrongType(origins) : isNotResolved(origins)))
     } else {
       const { label, schema } = NUMBER_SCHEMA[ga.probe]
       out.push(errorCheck(name(`expectError=${e}`, 'getNumber'), () => config.getNumber(p), e,
-        typeErr ? isWrongType : isNotResolved))
+        typeErr ? isWrongType(origins) : isNotResolved(origins)))
       out.push(errorCheck(name(`expectError=${e}`, label), () => getValidated(config, p, schema()), e,
         // A missing path reaches the schema as undefined, which it rejects as
         // well: that is not a WrongType.
-        typeErr ? x => x instanceof z.ZodError && config.has(p) : isNotResolved))
+        typeErr ? x => x instanceof z.ZodError && config.has(p) : isNotResolved(origins)))
     }
     return out.filter(f => f !== undefined)
   }
@@ -387,7 +401,7 @@ export function expectedTree(scenario: Scenario, lightbendJson: string | undefin
  */
 export function successFailures(result: Config, scenario: Scenario, lightbendJson?: string): Failure[] {
   const out: Failure[] = []
-  for (const ga of scenario.expect.getter ?? []) out.push(...getterFailures(result, ga))
+  for (const ga of scenario.expect.getter ?? []) out.push(...getterFailures(result, ga, originsOf(scenario.sources)))
   if (scenario.expect.isResolved === false) return out
   const hasTree = lightbendJson !== undefined || scenario.expect.json !== undefined
   if (result.isResolved() || hasTree) {
@@ -413,6 +427,6 @@ export function successFailures(result: Config, scenario: Scenario, lightbendJso
  * (error-category.ts). An unknown category, and an error of no category (an
  * internal error), never match.
  */
-export function matchesCategory(err: unknown, category: string): boolean {
-  return categoryOf(err) === category
+export function matchesCategory(err: unknown, category: string, origins: readonly string[] = []): boolean {
+  return categoryOf(err, origins) === category
 }
