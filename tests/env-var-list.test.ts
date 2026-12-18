@@ -27,7 +27,6 @@ describe('S13c — env-var list expansion conformance (env-var-list)', () => {
         f,
         // ev11 uses include — baseDir is the fixture directory.
         () => parse(f.text(), { env: parseEnvSidecar(join(f.dir, `${f.id}.env`)), baseDir: f.dir }).toObject(),
-        e => e instanceof ResolveError,
       ),
   })
 

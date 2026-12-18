@@ -33,7 +33,7 @@ describe('S21.4 conformance — byte-single-letter fixtures', () => {
     group: 'byte-single-letter',
     minFixtures: 9,
     fixtures: listFixtures('byte-single-letter'),
-    check: f => sidecarFailures(f, () => parse(f.text()).toObject(), () => true),
+    check: f => sidecarFailures(f, () => parse(f.text()).toObject()),
     overrides: {
       'bsl01-1K': bytes(1024), // 2^10, K = kibibyte
       'bsl02-1k': bytes(1024), // lowercase k

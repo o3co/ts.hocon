@@ -12,6 +12,6 @@ describe('subst-tokenize conformance', () => {
     group: 'subst-tokenize',
     minFixtures: 31,
     fixtures: listFixtures('subst-tokenize'),
-    check: f => sidecarFailures(f, () => parse(f.text()).toObject(), () => true),
+    check: f => sidecarFailures(f, () => parse(f.text()).toObject()),
   })
 })

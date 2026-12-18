@@ -25,7 +25,7 @@ describe('S3.1 conformance — empty-file fixtures parse to {}', () => {
     group: 'empty-file',
     minFixtures: 6,
     fixtures: listFixtures('empty-file'),
-    check: f => sidecarFailures(f, () => parse(f.text()).toObject(), () => true),
+    check: f => sidecarFailures(f, () => parse(f.text()).toObject()),
     title: f => `${f.file} — empty/whitespace/comment-only document parses to {}`,
   })
 })

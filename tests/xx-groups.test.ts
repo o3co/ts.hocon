@@ -29,7 +29,7 @@ for (const group of GENERIC_GROUPS) {
     runFixtureGroup({
       group,
       fixtures: listFixtures(group, { skipFile: file => file.endsWith('-inner.conf') }),
-      check: f => sidecarFailures(f, () => parseFile(f.path, { env: {} }).toObject(), () => true),
+      check: f => sidecarFailures(f, () => parseFile(f.path, { env: {} }).toObject()),
     })
   })
 }

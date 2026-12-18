@@ -9,7 +9,7 @@
 // A group runner reads every fixture in the group's directory, so a fixture
 // xx.hocon adds runs here as soon as it is fetched:
 // - a fixture with a `.error` or `-expected.json` sidecar is checked against
-//   it (the group says which error it expects);
+//   it: an error must be of the sidecar's category (tests/_helpers/error-category.ts);
 // - ts-specific assertions are overrides keyed by fixture ID, run on top of
 //   the sidecar check (or in its place, for a group without sidecars);
 // - a fixture with neither a sidecar nor an override fails: nothing checks it;
@@ -23,6 +23,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { expect, it } from 'vitest'
+import { categoryOf, sidecarCategory } from './error-category.js'
 import { gapVerdict, missingMessage, planGapCases, unpublishedTitle, warnIfStaleMarker } from './known-gaps.js'
 import type { Failure, KnownGap } from './known-gaps.js'
 
@@ -71,6 +72,11 @@ export interface Fixture {
   text(): string
   /** The parsed `-expected.json` (only for `sidecar: 'json'`). */
   expectedJson(): unknown
+  /**
+   * The error category the sidecar names (only for `sidecar: 'error'`); throws
+   * when it names none, a fault of the fixture.
+   */
+  expectedCategory(): string
 }
 
 export interface ListOptions {
@@ -114,6 +120,7 @@ export function listFixtures(group: string, options: ListOptions = {}): Fixture[
         sidecar,
         text: () => readFileSync(path, 'utf-8'),
         expectedJson: () => JSON.parse(readFileSync(jsonPath, 'utf-8')) as unknown,
+        expectedCategory: () => sidecarCategory(expectedDir, id),
       }
     })
     .filter(f => !(options.sidecarOnly === true && f.sidecar === 'none'))
@@ -133,27 +140,39 @@ const describeError = (e: unknown): string => (e instanceof Error ? `${e.constru
 
 /**
  * The failures of a fixture against its sidecar: with `.error`, `read` must
- * raise an error `isError` accepts; with `-expected.json`, `read` must give a
- * value deep-equal to it. `read` parses the fixture and returns its value.
+ * raise an error of the sidecar's category; with `-expected.json`, `read` must
+ * give a value deep-equal to it. `read` parses the fixture and returns its
+ * value. `category` maps an error to its category (default: the one mapping,
+ * error-category.ts). A wrong category's check names both categories, so a
+ * known gap holds for exactly that pair. A sidecar without a category throws
+ * before `read` runs: a fault of the fixture, which no gap accepts.
  */
-export function sidecarFailures(fixture: Fixture, read: () => unknown, isError: (e: unknown) => boolean): Failure[] {
+export function sidecarFailures(
+  fixture: Fixture,
+  read: () => unknown,
+  category: (e: unknown) => string | undefined = categoryOf,
+): Failure[] {
   if (fixture.sidecar === 'none') return []
+  const want = fixture.sidecar === 'error' ? fixture.expectedCategory() : undefined
   let got: unknown
   try {
     got = read()
   } catch (e) {
-    if (fixture.sidecar === 'error') {
-      return isError(e) ? [] : [{ check: 'parse', kind: 'wrong-error', detail: describeError(e) }]
+    if (want !== undefined) {
+      const have = category(e)
+      return have === want
+        ? []
+        : [{ check: `parse (want ${want}, got ${have ?? 'no category'})`, kind: 'wrong-error', detail: describeError(e) }]
     }
     return [{ check: 'parse', kind: 'threw', detail: describeError(e) }]
   }
   if (fixture.sidecar === 'error') {
     return [{ check: 'parse', kind: 'no-error', detail: `parsed to ${JSON.stringify(got)}` }]
   }
-  const want = fixture.expectedJson()
-  return isDeepStrictEqual(plain(got), plain(want))
+  const wantJson = fixture.expectedJson()
+  return isDeepStrictEqual(plain(got), plain(wantJson))
     ? []
-    : [{ check: 'parse', kind: 'wrong-value', detail: `want ${JSON.stringify(want)}, got ${JSON.stringify(got)}` }]
+    : [{ check: 'parse', kind: 'wrong-value', detail: `want ${JSON.stringify(wantJson)}, got ${JSON.stringify(got)}` }]
 }
 
 export interface GroupRun {

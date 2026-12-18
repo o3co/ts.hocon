@@ -26,7 +26,7 @@ describe('S12.5 include-reservation — fixture conformance', () => {
     group: 'include-reservation',
     minFixtures: 14,
     fixtures: listFixtures('include-reservation', { skipFile: file => file.endsWith('-inner.conf') }),
-    check: f => sidecarFailures(f, () => parse(f.text(), { baseDir: f.dir }).toObject(), e => e instanceof ParseError),
+    check: f => sidecarFailures(f, () => parse(f.text(), { baseDir: f.dir }).toObject()),
     overrides: {
       'ir03-include-dot-foo-equals': strictReject,
       'ir04-include-nested-object': strictReject,

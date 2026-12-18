@@ -16,6 +16,7 @@
 import { describe } from 'vitest'
 import { parseFile } from '../../src/index.js'
 import { listFixtures, runFixtureGroup, sidecarFailures } from '../_helpers/fixture-group.js'
+import { categoryOf } from '../_helpers/error-category.js'
 
 describe('S3.5 conformance — array-root fixtures must error', () => {
   // Every fixture in testdata/hocon/array-root/ (tests/_helpers/fixture-group.ts):
@@ -29,7 +30,8 @@ describe('S3.5 conformance — array-root fixtures must error', () => {
       sidecarFailures(
         f,
         () => parseFile(f.path).toObject(),
-        e => e instanceof Error && /array (at|rather than object at) file root/i.test(e.message),
+        // the sidecar's category, from the array-root error itself
+        e => (e instanceof Error && /array (at|rather than object at) file root/i.test(e.message) ? categoryOf(e) : undefined),
       ),
     title: f => `${f.file} — array-at-file-root document errors (type error, not syntax)`,
   })

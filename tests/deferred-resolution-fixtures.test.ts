@@ -13,7 +13,7 @@ import { readFileSync, readdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { load as loadYaml } from 'js-yaml'
 import type { Scenario } from './_helpers/yaml-scenario.js'
-import { executeOps, matchesCategory, readLightbendJson, scenarioKeyProblems, successFailures } from './_helpers/deferred-resolution-runner.js'
+import { executeOps, matchesCategory, originsOf, readLightbendJson, scenarioKeyProblems, successFailures } from './_helpers/deferred-resolution-runner.js'
 import { gapVerdict, missingMessage, planGapCases, unpublishedTitle, warnIfStaleMarker } from './_helpers/known-gaps.js'
 import { EXPECTED_DIR, guardFixtureDir } from './_helpers/fixture-group.js'
 import type { FailureKind, KnownGap } from './_helpers/known-gaps.js'
@@ -128,7 +128,7 @@ if (existsSync(FIXTURE_DIR)) {
           // Every pinned error names its category, and it is compared.
           expect(scenario.expect.errorCategory, 'an error scenario must name its errorCategory').toBeDefined()
           expect(
-            matchesCategory(error, scenario.expect.errorCategory!),
+            matchesCategory(error, scenario.expect.errorCategory!, originsOf(scenario.sources)),
             `Expected error category ${scenario.expect.errorCategory}, got ${String(error)}`
           ).toBe(true)
 

@@ -25,7 +25,7 @@ describe('S23.5/S23.6 conformance — properties-syntax fixtures', () => {
   runFixtureGroup({
     group: 'properties-syntax',
     fixtures: listFixtures('properties-syntax', { ext: ['.properties'] }),
-    check: f => sidecarFailures(f, () => parseProperties(f.text()), () => true),
+    check: f => sidecarFailures(f, () => parseProperties(f.text())),
     title: f => `${f.file} — matches the Lightbend oracle`,
   })
 })

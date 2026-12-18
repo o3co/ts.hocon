@@ -34,7 +34,7 @@ describe('unquoted-starts fixtures (xx.hocon#110)', () => {
     group: 'unquoted-starts',
     minFixtures: 67,
     fixtures: listFixtures('unquoted-starts'),
-    check: f => sidecarFailures(f, () => parse(f.text()).toObject(), e => e instanceof ParseError),
+    check: f => sidecarFailures(f, () => parse(f.text()).toObject()),
     overrides: {
       // us15 (`a = 1e+x`), E8 step 4: a number-lex run that contains `+` and
       // does not parse as a number is a reserved-character error, with no

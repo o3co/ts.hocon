@@ -16,7 +16,8 @@ import type { Scenario, Source, BuildOp, GetterAssert } from './yaml-scenario.js
 import type { Failure } from './known-gaps.js'
 import { empty, fromMap } from '../../src/value-factory.js'
 import { parse, parseStringWithOptions } from '../../src/parse.js'
-import { NotResolvedError, ParseError, ResolutionLimitError, ResolveError, ConfigError } from '../../src/errors.js'
+import { NotResolvedError, ConfigError } from '../../src/errors.js'
+import { categoryOf } from './error-category.js'
 import { getValidated } from '../../src/zod.js'
 import type { Config } from '../../src/config.js'
 
@@ -129,13 +130,24 @@ export function scenarioKeyProblems(scenario: Scenario): string[] {
 
 // ── Source builder ────────────────────────────────────────────────────────────
 
+/** The origin description `buildSource` gives the parse of `src`, if any. */
+function originOf(src: Source): string | undefined {
+  if (!('parseString' in src)) return undefined
+  const opts = src.parseOptions ?? {}
+  return opts.resolveSubstitutions === false ? opts.originDescription : undefined
+}
+
+/** The origin descriptions the parses of a scenario's sources are given. */
+export function originsOf(sources: Record<string, Source>): string[] {
+  return Object.values(sources).map(originOf).filter((o): o is string => o !== undefined)
+}
+
 function buildSource(src: Source): Config {
   if ('parseString' in src) {
-    const opts = src.parseOptions ?? {}
-    if (opts.resolveSubstitutions === false) {
+    if (src.parseOptions?.resolveSubstitutions === false) {
       return parseStringWithOptions(src.parseString, {
         resolveSubstitutions: false,
-        originDescription: opts.originDescription,
+        originDescription: originOf(src),
       })
     }
     return parse(src.parseString)
@@ -259,8 +271,9 @@ function errorCheck(check: string, read: () => unknown, want: string, matches: (
 const isMissing = (e: unknown): boolean =>
   e instanceof ConfigError && !(e instanceof NotResolvedError) && /path not found/.test((e as Error).message)
 
-const isWrongType = (e: unknown): boolean =>
-  e instanceof ConfigError && !(e instanceof NotResolvedError) && !/path not found/.test((e as Error).message)
+const isWrongType = (origins: readonly string[]) => (e: unknown): boolean => categoryOf(e, origins) === 'TypeError'
+
+const isNotResolved = (origins: readonly string[]) => (e: unknown): boolean => categoryOf(e, origins) === 'NotResolved'
 
 
 // The typed number readers (xx.hocon#171): ts has no integer getter, so the
@@ -272,8 +285,11 @@ const NUMBER_SCHEMA: Record<'int' | 'double', { label: string; schema: () => Zod
   double: { label: 'zod z.number()', schema: () => z.number() },
 }
 
-/** The failed checks of one getter assertion (keys already validated). */
-export function getterFailures(config: Config, ga: GetterAssert): Failure[] {
+/**
+ * The failed checks of one getter assertion (keys already validated).
+ * `origins` are the origin descriptions the parses behind `config` were given.
+ */
+export function getterFailures(config: Config, ga: GetterAssert, origins: readonly string[] = []): Failure[] {
   const out: Array<Failure | undefined> = []
   const p = ga.path
   const name = (k: string, reader: string) => `${p} ${k}${ga.probe !== undefined ? ` probe=${ga.probe}` : ''} via ${reader}`
@@ -294,15 +310,15 @@ export function getterFailures(config: Config, ga: GetterAssert): Failure[] {
     const typeErr = e === 'TypeError' || e === 'WrongType'
     if (ga.probe === undefined) {
       out.push(errorCheck(name(`expectError=${e}`, 'getString'), () => config.getString(p), e,
-        typeErr ? isWrongType : x => x instanceof NotResolvedError))
+        typeErr ? isWrongType(origins) : isNotResolved(origins)))
     } else {
       const { label, schema } = NUMBER_SCHEMA[ga.probe]
       out.push(errorCheck(name(`expectError=${e}`, 'getNumber'), () => config.getNumber(p), e,
-        typeErr ? isWrongType : x => x instanceof NotResolvedError))
+        typeErr ? isWrongType(origins) : isNotResolved(origins)))
       out.push(errorCheck(name(`expectError=${e}`, label), () => getValidated(config, p, schema()), e,
         // A missing path reaches the schema as undefined, which it rejects as
         // well: that is not a WrongType.
-        typeErr ? x => x instanceof z.ZodError && config.has(p) : x => x instanceof NotResolvedError))
+        typeErr ? x => x instanceof z.ZodError && config.has(p) : isNotResolved(origins)))
     }
     return out.filter(f => f !== undefined)
   }
@@ -385,7 +401,7 @@ export function expectedTree(scenario: Scenario, lightbendJson: string | undefin
  */
 export function successFailures(result: Config, scenario: Scenario, lightbendJson?: string): Failure[] {
   const out: Failure[] = []
-  for (const ga of scenario.expect.getter ?? []) out.push(...getterFailures(result, ga))
+  for (const ga of scenario.expect.getter ?? []) out.push(...getterFailures(result, ga, originsOf(scenario.sources)))
   if (scenario.expect.isResolved === false) return out
   const hasTree = lightbendJson !== undefined || scenario.expect.json !== undefined
   if (result.isResolved() || hasTree) {
@@ -406,22 +422,11 @@ export function successFailures(result: Config, scenario: Scenario, lightbendJso
 
 // ── Error category matcher ────────────────────────────────────────────────────
 
-export function matchesCategory(err: unknown, category: string): boolean {
-  // Each category is told apart from the others and from an internal error:
-  // a fixture that pins one kind of error fails on any other.
-  const msg = err instanceof Error ? err.message : ''
-  const plainResolve = err instanceof ResolveError && !(err instanceof ResolutionLimitError) && !/internal:/.test(msg)
-  // Lightbend UnresolvedSubstitution: an undefined required substitution.
-  if (category === 'ResolveError') return plainResolve && /could not resolve substitution/.test(msg)
-  // ts.hocon raises a cycle as a ResolveError (no separate CycleError class).
-  if (category === 'CycleError') return plainResolve && /circular substitution|part of a cycle/.test(msg)
-  if (category === 'NotResolved') return err instanceof NotResolvedError
-  // A WrongType (Lightbend ConfigException.WrongType): ts raises a value
-  // concatenation of mismatched kinds (S10) as a ResolveError or ParseError
-  // saying "cannot concatenate".
-  if (category === 'TypeError') {
-    return (err instanceof ResolveError || err instanceof ParseError) && /cannot concatenate/.test(msg)
-  }
-  if (category === 'ParseError') return err instanceof ParseError
-  return false // an unknown category never matches
+/**
+ * Whether `err` is of the scenario's `errorCategory`, through the one mapping
+ * (error-category.ts). An unknown category, and an error of no category (an
+ * internal error), never match.
+ */
+export function matchesCategory(err: unknown, category: string, origins: readonly string[] = []): boolean {
+  return categoryOf(err, origins) === category
 }
