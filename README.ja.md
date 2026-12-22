@@ -459,9 +459,9 @@ JSON.parse は V8 のネイティブ C++ 実装であり、最速の基準線で
 
 ✅ 対応 / ⚠️ 部分対応 / ❌ 非対応
 
-[@pushcorn/hocon-parser](https://www.npmjs.com/package/@pushcorn/hocon-parser) **v1.3.1** に対して 2026-10-16 に検証。
+[@pushcorn/hocon-parser](https://www.npmjs.com/package/@pushcorn/hocon-parser) **v1.3.3** に対して 2026-12-23 に検証。
 
-| 機能 | ts.hocon | @pushcorn/hocon-parser v1.3.1 |
+| 機能 | ts.hocon | @pushcorn/hocon-parser v1.3.3 |
 | --- | :---: | :---: |
 | substitution（`${path}`） | ✅ | ✅ |
 | optional substitution（`${?path}`） | ✅ | ✅ |

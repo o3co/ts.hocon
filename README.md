@@ -462,9 +462,9 @@ For typical application configs (loaded once at startup), the parsing cost is ne
 
 ✅ Full support / ⚠️ Partial / ❌ Not supported
 
-Verified against [@pushcorn/hocon-parser](https://www.npmjs.com/package/@pushcorn/hocon-parser) **v1.3.1** on 2026-10-16.
+Verified against [@pushcorn/hocon-parser](https://www.npmjs.com/package/@pushcorn/hocon-parser) **v1.3.3** on 2026-12-23.
 
-| Feature | ts.hocon | @pushcorn/hocon-parser v1.3.1 |
+| Feature | ts.hocon | @pushcorn/hocon-parser v1.3.3 |
 | --- | :---: | :---: |
 | Substitutions (`${path}`) | ✅ | ✅ |
 | Optional substitutions (`${?path}`) | ✅ | ✅ |
