@@ -479,8 +479,8 @@ Verified against [@pushcorn/hocon-parser](https://www.npmjs.com/package/@pushcor
 | `.properties` includes | ✅ | ⚠️ (parsed as HOCON text: no `!` comments or `\` line continuations; values become numbers and booleans unless `strict`) |
 | Circular include detection | ✅ | ✅ |
 | `include url(...)` | ❌ (by design — see [Known Limitations](#known-limitations)) | ✅ (http / https) |
-| `include classpath(...)` | ❌ (by design — see [Known Limitations](#known-limitations)) | ⚠️ (alias of `modulepath(...)`: a file search under the working directory and the library's ancestor directories) |
-| Include a file from an installed npm package | ✅ (`include package(...)`, E11) | ❌ (no package-name resolution; `modulepath(...)` searches cwd and the project root, not `node_modules`) |
+| `include classpath(...)` | ❌ (by design — see [Known Limitations](#known-limitations)) | ⚠️ (alias of `modulepath(...)`: a file search under the working directory, the project root and the directories above it) |
+| Include a file from an installed npm package | ✅ (`include package(...)`, E11) | ❌ (no package-name resolution; `modulepath(...)` searches the working directory, the project root and the directories above it, not `node_modules`) |
 | Custom include sources | ⚠️ (custom `readFile` / `readFileSync` and `packageResolver`; no new include forms) | ✅ (register a `<Protocol>Source`) |
 | Include as a value, incl. non-HOCON files (`key = include host.crt`, `.js` modules) | ❌ (not in HOCON.md) | ✅ (`.js` is executed) |
 | Substitutions in keys, include targets and other substitutions; array indexes in paths (`${a.${b}}`, `${list.0}`) | ❌ (not in HOCON.md) | ✅ |
@@ -670,7 +670,7 @@ takes an already-decoded tree so you can use a different library or schema.
 ## Known Limitations
 
 - **`include url(...)`** is not supported. Fetching remote configuration is outside the scope of this parser. Use your application's HTTP client to fetch the content, then pass it to `parse()`.
-- **`include classpath(...)`** is not supported. This is a JVM-specific include form with no equivalent outside Java runtimes.
+- **`include classpath(...)`** is not supported. This is a JVM-specific include form; ts.hocon provides `include package(...)` for the same purpose (see [Configuration that stays inside its module](#configuration-that-stays-inside-its-module)).
 - **No watch/reload** — the library parses config at load time. For live-reloading, re-call `parse()` or `parseFile()` on change.
 - **No streaming parser** — the entire input is loaded into memory. For very large configs, validate input size before parsing (see Security Considerations).
 

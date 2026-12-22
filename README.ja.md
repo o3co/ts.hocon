@@ -476,8 +476,8 @@ JSON.parse は V8 のネイティブ C++ 実装であり、最速の基準線で
 | `.properties` の include | ✅ | ⚠️（HOCON テキストとして解析: `!` コメントと `\` 行継続は使えない。`strict` でなければ値は数値・真偽値になる） |
 | include の循環検出 | ✅ | ✅ |
 | `include url(...)` | ❌（設計上の選択 — [既知の制限](#既知の制限) を参照） | ✅（http / https） |
-| `include classpath(...)` | ❌（設計上の選択 — [既知の制限](#既知の制限) を参照） | ⚠️（`modulepath(...)` の別名: 作業ディレクトリとライブラリの祖先ディレクトリからファイルを探す） |
-| インストール済み npm パッケージ内のファイルの include | ✅（`include package(...)`、E11） | ❌（パッケージ名の解決は無い。`modulepath(...)` は作業ディレクトリとプロジェクトのルートを探し、`node_modules` は探さない） |
+| `include classpath(...)` | ❌（設計上の選択 — [既知の制限](#既知の制限) を参照） | ⚠️（`modulepath(...)` の別名: 作業ディレクトリ、プロジェクトのルートとその上のディレクトリからファイルを探す） |
+| インストール済み npm パッケージ内のファイルの include | ✅（`include package(...)`、E11） | ❌（パッケージ名の解決は無い。`modulepath(...)` は作業ディレクトリ、プロジェクトのルートとその上のディレクトリを探し、`node_modules` は探さない） |
 | include の読み込み元の差し替え | ⚠️（独自の `readFile` / `readFileSync` と `packageResolver`。include の形式は増やせない） | ✅（`<Protocol>Source` を登録） |
 | 値としての include（HOCON 以外のファイルを含む: `key = include host.crt`、`.js` モジュール） | ❌（HOCON.md に無い） | ✅（`.js` は実行される） |
 | キー・include 先・他の substitution の中での substitution、パス中の配列添字（`${a.${b}}`、`${list.0}`） | ❌（HOCON.md に無い） | ✅ |
@@ -664,7 +664,7 @@ YAML のスカラー解決はそれ以外の点では `yaml` ライブラリの�
 ## 既知の制限
 
 - **`include url(...)`** は未対応です。リモート設定の取得はこのパーサーの範囲外です。アプリの HTTP クライアントで取得してから `parse()` に渡してください。
-- **`include classpath(...)`** は未対応です。JVM 固有の include 形式で、Java ランタイム以外に対応物がありません。
+- **`include classpath(...)`** は未対応です。JVM 固有の include 形式で、ts.hocon では同じ目的に `include package(...)` を使います（[モジュールの中に閉じる設定](#モジュールの中に閉じる設定) を参照）。
 - **watch / reload なし** — ライブラリはロード時にパースするだけです。ライブリロードが必要なら変更時に `parse()` / `parseFile()` を呼び直してください。
 - **ストリーミングパーサーなし** — 入力全体をメモリに載せます。非常に大きな設定はパース前にサイズを検証してください（セキュリティ上の考慮事項を参照）。
 
