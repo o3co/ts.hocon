@@ -21,6 +21,7 @@ const GENERIC_GROUPS = [
   'leading-zero-value',
   'subst-optional-element',
   'triple-quoted',
+  'unicode-escape',
   'whitespace-predicate',
 ]
 
