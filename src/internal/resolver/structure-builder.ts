@@ -20,6 +20,7 @@ import {
 } from './fold-self-ref.js'
 import {
   deepMergeResObjInto,
+  mergePlainInto,
 } from './utils.js'
 import { IncludeLoader } from './include-loader.js'
 
@@ -111,42 +112,9 @@ export class StructureBuilder {
     }
 
     // Normal assignment
-    const existing = obj.fields.get(head)
     const newVal = this.astToResolverValue(field.value, childPrefix)
 
-    // go.hocon#134: a non-self-referential assignment to `head` is a *reset* —
-    // its net value does not chain off an outer `${?head}`. Record it so a
-    // cross-include merge discards (rather than splices onto) the destination's
-    // pre-merge value. A desugared `+=` (or explicit `head = ${?head} ...`) is
-    // self-referential and so is NOT a reset; the chain continues across the
-    // include boundary. Once set the flag stays set (a later `+=` chains off the
-    // reset value, so the net still does not chain off an outer prior).
-    if (!containsSelfRef(newVal, fullKey)) {
-      obj.resetKeys.add(head)
-    }
-
-    // Save prior value for self-referential substitution resolution.
-    // foldNestedSelfRefs pre-pass handles the multi-segment object form
-    // (`o = {history=${o},...}` chained): for Obj-typed existing values
-    // the inner ResObjs may carry their own priorValues with leaf-key
-    // pollution from a previous deepMerge step; the pre-pass folds those
-    // inner self-refs against each level's priorValues before the outer
-    // save site does its full-key fold-or-skip.
-    if (existing !== undefined) {
-      const oldPrior = obj.priorValues.get(head)
-      const priorInput = isResObj(existing) ? foldNestedSelfRefs(existing, childPrefix) : existing
-      const prior = foldOrSkipPrior(priorInput, fullKey, oldPrior)
-      if (prior !== undefined) obj.priorValues.set(head, prior)
-    }
-
-    // Deep merge if both are ResObj
-    if (existing !== undefined && isResObj(existing) && isResObj(newVal)) {
-      deepMergeResObjInto(existing, newVal, childPrefix)
-      // existing already in fields — no re-set needed
-      return
-    }
-
-    obj.fields.set(head, newVal)
+    this.storeField(obj, head, newVal, childPrefix, fullKey)
   }
 
   private async applyFieldAsync(obj: ResObj, field: AstField, pathPrefix: string[]): Promise<void> {
@@ -188,13 +156,36 @@ export class StructureBuilder {
       return
     }
 
-    const existing = obj.fields.get(head)
     const newVal = await this.astToResolverValueAsync(field.value, childPrefix)
+    this.storeField(obj, head, newVal, childPrefix, fullKey)
+  }
 
+  /**
+   * Assigns `newVal` to `obj`'s field `head`, saving the value it replaces when
+   * a later look-back may need it.
+   */
+  private storeField(obj: ResObj, head: string, newVal: ResolverValue, childPrefix: string[], fullKey: string): void {
+    // go.hocon#134: a non-self-referential assignment to `head` is a *reset* —
+    // its net value does not chain off an outer `${?head}`. Record it so a
+    // cross-include merge discards (rather than splices onto) the destination's
+    // pre-merge value. A desugared `+=` (or explicit `head = ${?head} ...`) is
+    // self-referential and so is NOT a reset; the chain continues across the
+    // include boundary. Once set the flag stays set (a later `+=` chains off the
+    // reset value, so the net still does not chain off an outer prior).
     if (!containsSelfRef(newVal, fullKey)) {
       obj.resetKeys.add(head)
     }
 
+    if (mergePlainInto(obj, head, newVal, childPrefix)) return
+
+    // Save prior value for self-referential substitution resolution.
+    // foldNestedSelfRefs pre-pass handles the multi-segment object form
+    // (`o = {history=${o},...}` chained): for Obj-typed existing values
+    // the inner ResObjs may carry their own priorValues with leaf-key
+    // pollution from a previous deepMerge step; the pre-pass folds those
+    // inner self-refs against each level's priorValues before the outer
+    // save site does its full-key fold-or-skip.
+    const existing = obj.fields.get(head)
     if (existing !== undefined) {
       const oldPrior = obj.priorValues.get(head)
       const priorInput = isResObj(existing) ? foldNestedSelfRefs(existing, childPrefix) : existing
@@ -202,8 +193,10 @@ export class StructureBuilder {
       if (prior !== undefined) obj.priorValues.set(head, prior)
     }
 
+    // Deep merge if both are ResObj
     if (existing !== undefined && isResObj(existing) && isResObj(newVal)) {
       deepMergeResObjInto(existing, newVal, childPrefix)
+      // existing already in fields — no re-set needed
       return
     }
 
@@ -280,7 +273,10 @@ export class StructureBuilder {
 
   // ---- Relativize substitution paths for nested includes ----
 
-  private relativizeSubstPaths(val: ResolverValue, prefixSegments: string[]): void {
+  /** `done` holds the values already rewritten: saved values are shared. */
+  private relativizeSubstPaths(val: ResolverValue, prefixSegments: string[], done: Set<object>): void {
+    if (done.has(val)) return
+    done.add(val)
     if (isSubst(val)) {
       // Convert string prefix segments to Segment objects (position 0,0 since these are synthetic)
       const prefixAsSegments = prefixSegments.map(text => ({ text, line: 0, col: 0 }))
@@ -290,12 +286,12 @@ export class StructureBuilder {
     }
     if (isConcat(val)) {
       for (const node of val.nodes) {
-        this.relativizeSubstPaths(node, prefixSegments)
+        this.relativizeSubstPaths(node, prefixSegments, done)
       }
       return
     }
     if (isResObj(val)) {
-      this.relativizeResObj(val, prefixSegments)
+      this.relativizeResObj(val, prefixSegments, done)
       return
     }
     // HoconValue arrays may contain substitutions inside items (shouldn't happen
@@ -303,17 +299,17 @@ export class StructureBuilder {
     const hv = val as HoconValue
     if (hv.kind === 'array') {
       for (const item of hv.items) {
-        this.relativizeSubstPaths(item as ResolverValue, prefixSegments)
+        this.relativizeSubstPaths(item as ResolverValue, prefixSegments, done)
       }
     }
   }
 
-  private relativizeResObj(obj: ResObj, prefixSegments: string[]): void {
+  private relativizeResObj(obj: ResObj, prefixSegments: string[], done = new Set<object>()): void {
     for (const val of obj.fields.values()) {
-      this.relativizeSubstPaths(val, prefixSegments)
+      this.relativizeSubstPaths(val, prefixSegments, done)
     }
     for (const val of obj.priorValues.values()) {
-      this.relativizeSubstPaths(val, prefixSegments)
+      this.relativizeSubstPaths(val, prefixSegments, done)
     }
   }
 }

@@ -4,8 +4,10 @@ import { foldKnownAbsentSelfRef, foldOrSkipPrior, stringSegmentsToKey } from './
 import {
   type ResObj,
   type ResolverValue,
+  isPlain,
   isResObj,
   makeResObj,
+  mayBeUndefined,
 } from './types.js'
 
 export function segmentsToKey(segments: Segment[]): string {
@@ -58,6 +60,24 @@ export function deepMergeHoconValues(
   return { kind: 'object', fields: merged }
 }
 
+/**
+ * Merges `over` into `obj`'s field `k` when both are plain objects (see
+ * isPlain), and returns whether it did. Nothing is saved. An older saved value
+ * is dropped if it is out of date: an object is part of the merged one
+ * already, and any other settled value is hidden by it. A substitution or
+ * concatenation (`b = ${x}` before `b.c = 1`) stays: it may still give an
+ * object to merge with.
+ */
+export function mergePlainInto(obj: ResObj, k: string, over: ResolverValue, path: string[]): boolean {
+  const below = obj.fields.get(k)
+  if (below === undefined || !isResObj(below) || !isResObj(over)) return false
+  if (!isPlain(over) || !isPlain(below)) return false
+  const saved = obj.priorValues.get(k)
+  if (saved !== undefined && !mayBeUndefined(saved)) obj.priorValues.delete(k)
+  deepMergeResObjInto(below, over, path)
+  return true
+}
+
 export function deepMergeResObjInto(dst: ResObj, src: ResObj, pathPrefix: string[] = []): void {
   for (const [k, srcVal] of src.fields) {
     // Full dotted path of this field (`pathPrefix + k`). The fold uses this
@@ -69,6 +89,7 @@ export function deepMergeResObjInto(dst: ResObj, src: ResObj, pathPrefix: string
     const childPrefix = [...pathPrefix, k]
     const fullKey = stringSegmentsToKey(childPrefix)
     const dstVal = dst.fields.get(k)
+    if (dstVal !== undefined && !src.priorValues.has(k) && mergePlainInto(dst, k, srcVal, childPrefix)) continue
     if (dstVal !== undefined && isResObj(dstVal) && isResObj(srcVal)) {
       // #120 cross-impl: save dst's pre-merge value as the prior at the
       // OUTER level even when both sides are objects and we recurse —

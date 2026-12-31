@@ -13,6 +13,7 @@ import {
   separatorValues,
 } from './types.js'
 import { containsSubstByPath, stringSegmentsToKey } from './fold-self-ref.js'
+import { savedWorkLimit } from './limits.js'
 import { PathCache, type PathCacheNode } from './path-cache.js'
 import {
   deepMergeHoconValues,
@@ -128,6 +129,11 @@ export class SubstitutionResolver {
    * CPU the way the value budget bounds the size.
    */
   private workAfterCut = 0
+  /** How many saved previous values are being resolved, one inside another. */
+  private savedDepth = 0
+  /** Work done on saved previous values so far (see MAX_SAVED_WORK). */
+  private savedWork = 0
+  private readonly savedWorkLimit = savedWorkLimit()
 
   constructor(
     private root: ResObj,
@@ -208,6 +214,8 @@ export class SubstitutionResolver {
   private resolveResObj(obj: ResObj): HoconValue {
     const result = new Map<string, HoconValue>()
     for (const [key, val] of obj.fields) {
+      // Every field handles its full path, so a deep one costs more.
+      this.countSavedWork(1 + Math.floor(this.resolvingFieldPath.length / 16))
       // The push/pop span covers BOTH the value resolution and the
       // prior-chain resolution below: a prior belongs to this field's value
       // stack, so a substitution inside it must see the full field path.
@@ -228,7 +236,7 @@ export class SubstitutionResolver {
           if (resolved.kind === 'object') {
             const prior = obj.priorValues.get(key)
             if (prior !== undefined) {
-              const priorResolved = this.resolveVal(prior, obj)
+              const priorResolved = this.resolveSaved(prior, obj)
               if (
                 priorResolved !== undefined &&
                 priorResolved.kind === 'object'
@@ -249,7 +257,7 @@ export class SubstitutionResolver {
           // Unresolved optional substitution: fall back to prior value per HOCON spec
           const prior = obj.priorValues.get(key)
           if (prior !== undefined) {
-            const priorResolved = this.resolveVal(prior, obj)
+            const priorResolved = this.resolveSaved(prior, obj)
             if (priorResolved !== undefined) {
               result.set(key, priorResolved)
               this.cacheValue(fullCachePath, fullCacheKeyLen, priorResolved)
@@ -304,7 +312,9 @@ export class SubstitutionResolver {
     const enter = (n: PathCacheNode, len: number, v: HoconValue): void => {
       this.chargeValueBudget(() => stringSegmentsToKey(path), v, Math.floor(len / 16))
       PathCache.put(n, false, v)
-      if (v.kind === 'object') frames.push({ node: n, keyLen: len, depth: path.length, fields: v.fields.entries() })
+      if (v.kind !== 'object') return
+      this.countSavedWork(v.fields.size / 4)
+      frames.push({ node: n, keyLen: len, depth: path.length, fields: v.fields.entries() })
     }
     try {
       enter(node, keyLen, value)
@@ -356,6 +366,31 @@ export class SubstitutionResolver {
     this.valueBudget -= n
   }
 
+  /** Resolves a saved previous value (see MAX_SAVED_WORK). */
+  private resolveSaved(prior: ResolverValue, scope: ResObj): HoconValue | undefined {
+    this.savedDepth++
+    try {
+      return this.resolveVal(prior, scope)
+    } finally {
+      this.savedDepth--
+    }
+  }
+
+  /** Counts work on saved previous values, if one is being resolved. */
+  private countSavedWork(units: number): void {
+    if (this.savedDepth === 0) return
+    this.savedWork += units
+    if (this.savedWork <= this.savedWorkLimit) return
+    const key = stringSegmentsToKey(this.resolvingFieldPath)
+    throw new ResolveError(
+      this.originPrefix() +
+        `too many overridden values to resolve: objects nested under ${key} are merged over each other too many times`,
+      key,
+      0,
+      0,
+    )
+  }
+
   private resolveVal(v: ResolverValue, scope: ResObj): HoconValue | undefined {
     if (isSubst(v)) {
       const resolved = this.resolveSubst(v, scope)
@@ -368,6 +403,7 @@ export class SubstitutionResolver {
       return resolved
     }
     if (isConcat(v)) {
+      this.countSavedWork(v.nodes.length / 4)
       // Mark this ConcatPlaceholder as mid-iteration so that resolveSubst can
       // detect a true self-ref (the substitution's found value IS this concat,
       // currently being iterated) vs an external lookup of the same field.
@@ -386,6 +422,7 @@ export class SubstitutionResolver {
       // undefined optional substitution) is NOT added — Lightbend yields
       // [1, 3] for `[1, ${?missing}, 3]`, never [1, null, 3]. A literal
       // `null` element resolves to a null scalar (not undefined) and is kept.
+      this.countSavedWork(hv.items.length)
       const items: HoconValue[] = []
       for (const item of hv.items) {
         const resolved = this.resolveVal(item as ResolverValue, scope)
@@ -445,7 +482,7 @@ export class SubstitutionResolver {
         if (prior !== undefined && !this.resolvingPrefixPriors.has(guardKey)) {
           this.resolvingPrefixPriors.add(guardKey)
           try {
-            const priorResolved = this.resolveVal(prior, scope)
+            const priorResolved = this.resolveSaved(prior, scope)
             if (priorResolved !== undefined) {
               const navigated = this.navigateResolved(priorResolved, sTexts.slice(rfp.length))
               if (navigated !== undefined) return navigated
@@ -510,7 +547,7 @@ export class SubstitutionResolver {
         stack.push(state)
         this.priorReentry.set(key, stack)
         try {
-          return this.resolveVal(prior, scope)
+          return this.resolveSaved(prior, scope)
         } finally {
           this.resolving = saved
           stack.pop()
@@ -584,7 +621,7 @@ export class SubstitutionResolver {
               this.root.priorValues.get(rootSeg)
           }
           if (prior !== undefined) {
-            const result = this.resolveVal(prior, scope)
+            const result = this.resolveSaved(prior, scope)
             if (result !== undefined) this.cache.set(cachePath, s.listSuffix, result)
             return result
           }
@@ -625,7 +662,7 @@ export class SubstitutionResolver {
               this.root.priorValues.get(leafSeg)
           }
           if (prior !== undefined) {
-            const priorResolved = this.resolveVal(prior, scope)
+            const priorResolved = this.resolveSaved(prior, scope)
             if (
               priorResolved !== undefined &&
               priorResolved.kind === 'object'
@@ -671,7 +708,7 @@ export class SubstitutionResolver {
             const rootSeg = originalSegments[0]?.text ?? ''
             const prior = this.root.priorValues.get(rootSeg)
             if (prior !== undefined) {
-              const priorResolved = this.resolveVal(prior, scope)
+              const priorResolved = this.resolveSaved(prior, scope)
               if (priorResolved !== undefined && priorResolved.kind === 'object') {
                 result = deepMergeHoconValues(
                   priorResolved as HoconValue & { kind: 'object' },

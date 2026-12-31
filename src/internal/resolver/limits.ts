@@ -31,6 +31,19 @@ export const MAX_VALUE_CONTAINERS = 5_000_000
  */
 export const MAX_CACHE_NODES = 8_000_000
 
+/**
+ * Work that resolving saved previous values may take in one resolution. An
+ * object merged over another one, where either holds a substitution, keeps
+ * the lower one as a saved value, which holds saved values of its own, so the
+ * ways to reach them can double with every level of nesting. Each field and
+ * each list element counts one, a field once more for every 16 levels it is
+ * deep; a concatenation and a cached object count one for every four parts. A
+ * 1.14.x limit only: later
+ * versions keep every assignment instead of saved values.
+ */
+export const MAX_SAVED_WORK = 5_000_000
+
+let savedWork = MAX_SAVED_WORK
 let valueContainers = MAX_VALUE_CONTAINERS
 let cacheNodes = MAX_CACHE_NODES
 
@@ -43,6 +56,10 @@ export function cacheNodeLimit(): number {
   return cacheNodes
 }
 
+export function savedWorkLimit(): number {
+  return savedWork
+}
+
 /**
  * Tests only: runs `fn` with lower limits, until it returns or, if it returns
  * a promise, until that settles. Each call restores the limits it found, so
@@ -50,14 +67,16 @@ export function cacheNodeLimit(): number {
  * out of order would leave one's limit in effect (the limit suites run
  * sequentially). Internal: not reachable through the package's exports.
  */
-export function withLimitsForTesting<T>(limits: { valueContainers?: number; cacheNodes?: number }, fn: () => T): T {
-  const previous = { valueContainers, cacheNodes }
+export function withLimitsForTesting<T>(limits: { valueContainers?: number; cacheNodes?: number; savedWork?: number }, fn: () => T): T {
+  const previous = { valueContainers, cacheNodes, savedWork }
   const restore = (): void => {
     valueContainers = previous.valueContainers
     cacheNodes = previous.cacheNodes
+    savedWork = previous.savedWork
   }
   valueContainers = limits.valueContainers ?? valueContainers
   cacheNodes = limits.cacheNodes ?? cacheNodes
+  savedWork = limits.savedWork ?? savedWork
   let result: T
   try {
     result = fn()

@@ -29,6 +29,12 @@ export type ConcatPlaceholder = {
 export type ResObj = {
   _kind: 'res-obj'
   fields: Map<string, ResolverValue>
+  /**
+   * Each key's previous value. Shared, never changed once saved (only
+   * relativization rewrites one, once): a saved object holds the saved values
+   * of its own keys, so copying them too doubled the tree with every level of
+   * nesting.
+   */
   priorValues: Map<string, ResolverValue>
   /**
    * Keys whose net value in THIS object was established by an explicit
@@ -118,6 +124,33 @@ export function isConcat(v: ResolverValue): v is ConcatPlaceholder {
 }
 export function isResObj(v: ResolverValue): v is ResObj {
   return (v as ResObj)._kind === 'res-obj'
+}
+
+/**
+ * Whether `v`, saved previous values included, holds no substitution, and no
+ * concatenation other than text. Merging one such object over another needs no
+ * saved copy of the lower one: every key of it is in the result, none can end
+ * up undefined, and nothing in either looks back.
+ */
+export function isPlain(v: ResolverValue): boolean {
+  if (isSubst(v)) return false
+  // Text such as `10 s`. A concatenation of objects merges with the value
+  // below it, and a mixed one is an error.
+  if (isConcat(v)) return v.nodes.every(n => (n as HoconValue).kind === 'scalar')
+  if (isResObj(v)) {
+    for (const f of v.fields.values()) if (!isPlain(f)) return false
+    for (const p of v.priorValues.values()) if (!isPlain(p)) return false
+    return true
+  }
+  const hv = v as HoconValue
+  if (hv.kind === 'array') return hv.items.every(item => isPlain(item as ResolverValue))
+  // A resolved object or a scalar.
+  return true
+}
+
+/** Whether only resolving tells if `v` gives a value (and of what kind). */
+export function mayBeUndefined(v: ResolverValue): boolean {
+  return (isSubst(v) || isConcat(v)) && !isPlain(v)
 }
 
 export function makeResObj(): ResObj {

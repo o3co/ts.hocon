@@ -459,15 +459,14 @@ function foldOptionalSelfRefAbsentInner(
  *   - `deepMergeResObjInto` mutates `ResObj.fields` / `priorValues` maps
  *     when the both-objects branch recurses. Without ResObj cloning, the
  *     saved prior would reflect post-merge state.
- *   - `StructureBuilder.relativizeSubstPaths` mutates `SubstPlaceholder.
- *     segments` and `prefixLen` in place when an included file is
- *     mounted into a nested path. Because `relativizeResObj` walks BOTH
- *     `fields` AND `priorValues`, a shared `Subst` reference between the
- *     two would get its prefix applied twice. So `Subst` and `Concat`
- *     also need structural copies — their identity is observable to
- *     resolver state (`resolvingConcats` WeakSet membership) but the
- *     prior-save tree is a separate identity from the fields tree
- *     anyway, so cloning is safe.
+ *   - `Subst` and `Concat` also need structural copies: their identity is
+ *     observable to resolver state (`resolvingConcats` membership), and the
+ *     prior-save tree is a separate identity from the fields tree.
+ *
+ * The saved values inside `v` are shared, not copied: nothing mutates them
+ * but `StructureBuilder.relativizeSubstPaths`, which visits each value once
+ * however often it is shared. Copying them doubled the tree with every level
+ * of nesting.
  *
  * Scalar HoconValue (the only truly immutable variant) shares its
  * reference. */
@@ -495,9 +494,7 @@ export function cloneResolverValue(v: ResolverValue): ResolverValue {
   if (isResObj(v)) {
     const newFields = new Map<string, ResolverValue>()
     for (const [k, val] of v.fields) newFields.set(k, cloneResolverValue(val))
-    const newPriors = new Map<string, ResolverValue>()
-    for (const [k, val] of v.priorValues) newPriors.set(k, cloneResolverValue(val))
-    return { _kind: 'res-obj', fields: newFields, priorValues: newPriors, resetKeys: new Set(v.resetKeys) }
+    return { _kind: 'res-obj', fields: newFields, priorValues: new Map(v.priorValues), resetKeys: new Set(v.resetKeys) }
   }
   const hv = v as HoconValue
   if (hv.kind === 'array') {
