@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { parse, parseAsync, parseFile, parseStringWithOptions, ResolveError } from '../src/index.js'
-import { MAX_SAVED_FIELDS, savedFieldLimit, withLimitsForTesting } from '../src/internal/resolver/limits.js'
+import { MAX_SAVED_WORK, savedWorkLimit, withLimitsForTesting } from '../src/internal/resolver/limits.js'
 
 const DEEP = 40
 const above = (depth: number) => 'k.'.repeat(depth)
@@ -33,6 +33,20 @@ describe('plain objects merged over each other', () => {
   it('a deep key written again keeps the last value', () => {
     const key = `${above(60)}v`
     expect(parse(`${key} = 1\n${key} = 2\n${key} = 3\n`, { env }).getNumber(key)).toBe(3)
+  })
+
+  it('text of several words and lists of objects need no saved value either', () => {
+    for (const value of ['10 s', '[{ a = 1 }]']) {
+      const text = siblings(DEEP, DEEP, () => value)
+      expect(() => withLimitsForTesting({ savedWork: 0 }, () => parse(text, { env })), value).not.toThrow()
+    }
+  })
+
+  it('keep a substitution below them', () => {
+    for (const lines of ['b.c = 1\nb.d = 2', 'b { c = 1 }\nb { d = 2 }', 'b { c = 0 }\nb.d = 2\nb.c = 1']) {
+      const v = parse(`x { k = 1 }\nb = \${x}\n${lines}\n`, { env }).toObject()
+      expect(v, lines).toEqual({ x: { k: 1 }, b: { k: 1, c: 1, d: 2 } })
+    }
   })
 
   it('merge in an unresolved config', () => {
@@ -59,14 +73,17 @@ describe.sequential('objects that hold substitutions', () => {
   })
 
   it('fail with a ResolveError past the limit', () => {
-    expect(savedFieldLimit()).toBe(MAX_SAVED_FIELDS)
+    expect(savedWorkLimit()).toBe(MAX_SAVED_WORK)
     const deep = siblings(DEEP, DEEP, i => `\${?undefined${i}}`)
-    const run = () => withLimitsForTesting({ savedFields: 10_000 }, () => parse(deep, { env }))
+    const run = () => withLimitsForTesting({ savedWork: 10_000 }, () => parse(deep, { env }))
     expect(run).toThrow(ResolveError)
     expect(run).toThrow('too many overridden values to resolve')
+    // Lists count by their length, not as one field.
+    const lists = siblings(4, 10, i => (i === 0 ? `[${Array(400).fill('1').join(',')}]` : '${?undefined}'))
+    expect(() => withLimitsForTesting({ savedWork: 1_000 }, () => parse(lists, { env }))).toThrow('too many overridden')
     // Nothing is counted without a saved value.
     const plain = siblings(DEEP, DEEP, String)
-    expect(() => withLimitsForTesting({ savedFields: 0 }, () => parse(plain, { env }))).not.toThrow()
+    expect(() => withLimitsForTesting({ savedWork: 0 }, () => parse(plain, { env }))).not.toThrow()
   })
 })
 

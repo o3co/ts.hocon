@@ -13,7 +13,7 @@ import {
   separatorValues,
 } from './types.js'
 import { containsSubstByPath, stringSegmentsToKey } from './fold-self-ref.js'
-import { savedFieldLimit } from './limits.js'
+import { savedWorkLimit } from './limits.js'
 import { PathCache, type PathCacheNode } from './path-cache.js'
 import {
   deepMergeHoconValues,
@@ -131,9 +131,9 @@ export class SubstitutionResolver {
   private workAfterCut = 0
   /** How many saved previous values are being resolved, one inside another. */
   private savedDepth = 0
-  /** Fields of saved previous values resolved so far (see MAX_SAVED_FIELDS). */
-  private savedFields = 0
-  private readonly savedFieldLimit = savedFieldLimit()
+  /** Work done on saved previous values so far (see MAX_SAVED_WORK). */
+  private savedWork = 0
+  private readonly savedWorkLimit = savedWorkLimit()
 
   constructor(
     private root: ResObj,
@@ -214,7 +214,8 @@ export class SubstitutionResolver {
   private resolveResObj(obj: ResObj): HoconValue {
     const result = new Map<string, HoconValue>()
     for (const [key, val] of obj.fields) {
-      if (this.savedDepth > 0) this.countSavedField()
+      // Every field handles its full path, so a deep one costs more.
+      this.countSavedWork(1 + Math.floor(this.resolvingFieldPath.length / 16))
       // The push/pop span covers BOTH the value resolution and the
       // prior-chain resolution below: a prior belongs to this field's value
       // stack, so a substitution inside it must see the full field path.
@@ -311,7 +312,9 @@ export class SubstitutionResolver {
     const enter = (n: PathCacheNode, len: number, v: HoconValue): void => {
       this.chargeValueBudget(() => stringSegmentsToKey(path), v, Math.floor(len / 16))
       PathCache.put(n, false, v)
-      if (v.kind === 'object') frames.push({ node: n, keyLen: len, depth: path.length, fields: v.fields.entries() })
+      if (v.kind !== 'object') return
+      this.countSavedWork(v.fields.size / 4)
+      frames.push({ node: n, keyLen: len, depth: path.length, fields: v.fields.entries() })
     }
     try {
       enter(node, keyLen, value)
@@ -363,7 +366,7 @@ export class SubstitutionResolver {
     this.valueBudget -= n
   }
 
-  /** Resolves a saved previous value (see MAX_SAVED_FIELDS). */
+  /** Resolves a saved previous value (see MAX_SAVED_WORK). */
   private resolveSaved(prior: ResolverValue, scope: ResObj): HoconValue | undefined {
     this.savedDepth++
     try {
@@ -373,10 +376,11 @@ export class SubstitutionResolver {
     }
   }
 
-  private countSavedField(): void {
-    // Every field handles its full path, so a deep one costs more.
-    this.savedFields += 1 + Math.floor(this.resolvingFieldPath.length / 16)
-    if (this.savedFields <= this.savedFieldLimit) return
+  /** Counts work on saved previous values, if one is being resolved. */
+  private countSavedWork(units: number): void {
+    if (this.savedDepth === 0) return
+    this.savedWork += units
+    if (this.savedWork <= this.savedWorkLimit) return
     const key = stringSegmentsToKey(this.resolvingFieldPath)
     throw new ResolveError(
       this.originPrefix() +
@@ -399,6 +403,7 @@ export class SubstitutionResolver {
       return resolved
     }
     if (isConcat(v)) {
+      this.countSavedWork(v.nodes.length / 4)
       // Mark this ConcatPlaceholder as mid-iteration so that resolveSubst can
       // detect a true self-ref (the substitution's found value IS this concat,
       // currently being iterated) vs an external lookup of the same field.
@@ -417,6 +422,7 @@ export class SubstitutionResolver {
       // undefined optional substitution) is NOT added — Lightbend yields
       // [1, 3] for `[1, ${?missing}, 3]`, never [1, null, 3]. A literal
       // `null` element resolves to a null scalar (not undefined) and is kept.
+      this.countSavedWork(hv.items.length)
       const items: HoconValue[] = []
       for (const item of hv.items) {
         const resolved = this.resolveVal(item as ResolverValue, scope)

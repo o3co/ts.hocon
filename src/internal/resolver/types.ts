@@ -127,13 +127,16 @@ export function isResObj(v: ResolverValue): v is ResObj {
 }
 
 /**
- * Whether `v`, saved previous values included, holds no substitution or
- * concatenation. Merging one such object over another needs no saved copy of
- * the lower one: every key of it is in the result, none can end up undefined,
- * and nothing in either looks back.
+ * Whether `v`, saved previous values included, holds no substitution, and no
+ * concatenation other than text. Merging one such object over another needs no
+ * saved copy of the lower one: every key of it is in the result, none can end
+ * up undefined, and nothing in either looks back.
  */
 export function isPlain(v: ResolverValue): boolean {
-  if (isSubst(v) || isConcat(v)) return false
+  if (isSubst(v)) return false
+  // Text such as `10 s`. A concatenation of objects merges with the value
+  // below it, and a mixed one is an error.
+  if (isConcat(v)) return v.nodes.every(n => (n as HoconValue).kind === 'scalar')
   if (isResObj(v)) {
     for (const f of v.fields.values()) if (!isPlain(f)) return false
     for (const p of v.priorValues.values()) if (!isPlain(p)) return false
@@ -143,6 +146,11 @@ export function isPlain(v: ResolverValue): boolean {
   if (hv.kind === 'array') return hv.items.every(item => isPlain(item as ResolverValue))
   // A resolved object or a scalar.
   return true
+}
+
+/** Whether only resolving tells if `v` gives a value (and of what kind). */
+export function mayBeUndefined(v: ResolverValue): boolean {
+  return (isSubst(v) || isConcat(v)) && !isPlain(v)
 }
 
 export function makeResObj(): ResObj {

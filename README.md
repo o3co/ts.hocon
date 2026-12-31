@@ -671,6 +671,12 @@ When parsing untrusted HOCON input, be aware of:
   container's) memory, up to about 4 GB, so a process with less, or with a
   smaller `--max-old-space-size`, can still run out of memory below the
   limits: limit the size of untrusted input.
+- **Overridden values:** where objects that hold substitutions are merged over
+  each other, the values they override are kept, and the ways to reach them can
+  double with every level of nesting. In 1.14.x a document whose overridden
+  values take more than about 5,000,000 steps to resolve fails with `ResolveError`
+  "too many overridden values to resolve". Reaching that limit can take several seconds, so limit the size and
+  the run time of untrusted input.
 - **Prototype pollution:** keys named `__proto__`, `constructor` or `prototype`
   are **kept as ordinary keys** — a `.properties` file or environment variable
   may legitimately use them, and dropping them would be silent data loss.
