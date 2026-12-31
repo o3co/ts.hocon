@@ -223,7 +223,7 @@ function mergeObj(t0: Obj, e0: Obj, receiverFirst: boolean): Obj {
 /** An overlay of at most this many layers asks each of them for a key (§10.2 item 1). */
 const MAX_SCANNED_LAYERS = 8
 
-/** An index holds at most this many entries per key its objects hold, however often they are joined. */
+/** An index holds at most this many entries per layer and per key of the distinct objects in them. */
 const MAX_INDEX_REPEAT = 4
 
 /** The object whose field map lists a layer's keys: a §5.5 wrapper has its base's. */
@@ -232,7 +232,7 @@ const keyHolder = (layer: Obj): Obj => (layer instanceof Substituted ? layer.bas
 /**
  * What {@link indexByKey} costs, in layers and keys gone through. Infinity if
  * there is to be no index: a layer is an overlay or a patch, whose keys would
- * have to be merged first, or a few objects are joined again and again, which
+ * have to be merged first, or wide objects are joined again and again, which
  * would make the index far larger than they are.
  */
 function indexCost(layers: readonly Obj[]): number {
@@ -244,7 +244,7 @@ function indexCost(layers: readonly Obj[]): number {
     return n
   }
   const all = keys(holders)
-  return all > MAX_INDEX_REPEAT * keys(new Set(holders)) ? Infinity : layers.length + all
+  return all > MAX_INDEX_REPEAT * (layers.length + keys(new Set(holders))) ? Infinity : layers.length + all
 }
 
 /** The layers that hold each key, in the order of `layers`. */

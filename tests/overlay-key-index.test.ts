@@ -102,13 +102,24 @@ describe('an overlay of more than eight layers (#264, #277)', () => {
       expect(slot(o.getField('own0'))).toMatchObject({ stack: ['0'] })
     })
 
-    it(`${kind}: objects joined over and over are asked in turn`, () => {
+    it(`${kind}: a small object joined over and over does not prevent the index`, () => {
       const asked: string[] = []
-      const a = counted(obj({ a: [num(1)] }), asked)
-      const o = indexed([counted(obj({ b: [num(2)] }), asked), ...Array<Obj>(9).fill(a)], chain)
+      const small = counted(obj({ s: [num(1)] }), asked)
+      const rest = Array.from({ length: 9 }, (_, i) => counted(obj({ [`k${i}`]: [num(i)] }), asked))
+      const o = indexed([...Array<Obj>(45).fill(small), ...rest], chain)
       asked.length = 0
-      expect(slot(o.getField('a'))).toMatchObject({ stack: ['1'] })
-      expect(asked).toEqual(['a', 'a']) // b's, then the first a's, which hides the rest
+      expect(slot(o.getField('k8'))).toMatchObject({ stack: ['8'] })
+      expect(asked).toEqual(['k8'])
+    })
+
+    it(`${kind}: a wide object joined over and over is asked in turn, not indexed`, () => {
+      const asked: string[] = []
+      const wide = counted(obj(Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`w${i}`, [num(i)]]))), asked)
+      const o = overlay([counted(obj({ b: [num(2)] }), asked), ...Array<Obj>(9).fill(wide)], chain)
+      for (let i = 0; i < 50; i++) o.getField(`absent${i}`)
+      asked.length = 0
+      expect(slot(o.getField('w1'))).toMatchObject({ stack: ['1'] })
+      expect(asked).toEqual(['w1', 'w1']) // b's, then the first wide one's, which hides the rest
     })
 
     it(`${kind}: no layer's keys are listed for a few reads`, () => {
