@@ -1,0 +1,103 @@
+name: GitHub Packages
+
+# Publishes a version that npm already holds to GitHub Packages too, as the same
+# file. It is for a project that takes the whole @o3co scope from GitHub
+# Packages: a scope has one registry there, with no fallback to npm.
+#
+# Started by hand alone, for one version at a time. npm stays where this package
+# is released (release.yml). Nothing is built and nothing of the repository or of
+# the package runs here.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version to copy from npm, without the v (1.14.5)"
+        required: true
+        type: string
+
+permissions: {}
+
+# One at a time, so that two runs never publish the same version.
+concurrency:
+  group: github-packages
+
+jobs:
+  publish:
+    name: Copy a version from npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    env:
+      PACKAGE: "@o3co/ts.hocon"
+      # Through the environment, never pasted into a script.
+      VERSION: ${{ inputs.version }}
+      NPM: https://registry.npmjs.org/
+      GITHUB_PACKAGES: https://npm.pkg.github.com/
+
+    steps:
+      - name: Take the file from npm
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Not a version: $VERSION"
+            exit 1
+          fi
+          integrity=$(npm view "$PACKAGE@$VERSION" dist.integrity --registry "$NPM")
+          if ! [[ "$integrity" =~ ^sha512-[A-Za-z0-9+/]+=*$ ]]; then
+            echo "::error::npm gives no sha512 integrity of $PACKAGE@$VERSION"
+            exit 1
+          fi
+          mkdir "$RUNNER_TEMP/package"
+          npm pack "$PACKAGE@$VERSION" --ignore-scripts --registry "$NPM" --pack-destination "$RUNNER_TEMP/package"
+          mv "$RUNNER_TEMP"/package/*.tgz "$RUNNER_TEMP/package.tgz"
+          taken="sha512-$(openssl dgst -sha512 -binary "$RUNNER_TEMP/package.tgz" | openssl base64 -A)"
+          if [ "$taken" != "$integrity" ]; then
+            echo "::error::The file taken is $taken, and npm says $integrity"
+            exit 1
+          fi
+          # `latest` moves only to the version that is npm's latest, so an older
+          # one copied later does not take its place.
+          latest=$(npm view "$PACKAGE" dist-tags.latest --registry "$NPM")
+          tag=older
+          if [ "$latest" = "$VERSION" ]; then tag=latest; fi
+          printf 'INTEGRITY=%s\nTAG=%s\n' "$integrity" "$tag" >> "$GITHUB_ENV"
+
+      - name: Publish it to GitHub Packages
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
+        run: |
+          # The settings name the token's variable and never hold the token.
+          export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/npmrc"
+          printf '%s:_authToken=${NODE_AUTH_TOKEN}\n' "${GITHUB_PACKAGES#https:}" > "$NPM_CONFIG_USERCONFIG"
+
+          # What GitHub Packages holds at this version: its integrity, or nothing.
+          # Any answer but "not there" that cannot be read stops the run.
+          held() {
+            local answer
+            if answer=$(npm view "$PACKAGE@$VERSION" dist.integrity --json --prefer-online --registry "$GITHUB_PACKAGES"); then
+              jq -er 'strings' <<< "$answer"
+            elif [ "$(jq -r '.error.code? // empty' <<< "$answer")" != E404 ]; then
+              return 1
+            fi
+          }
+
+          there=$(held)
+          if [ -n "$there" ] && [ "$there" != "$INTEGRITY" ]; then
+            echo "::error::GitHub Packages holds another file at $VERSION: $there"
+            exit 1
+          fi
+          if [ -z "$there" ]; then
+            npm publish "$RUNNER_TEMP/package.tgz" --ignore-scripts --tag "$TAG" --registry "$GITHUB_PACKAGES"
+          fi
+
+          # A version just published can take a moment to be answered.
+          for _ in {1..10}; do
+            there=$(held)
+            if [ "$there" = "$INTEGRITY" ]; then
+              echo "GitHub Packages holds $PACKAGE@$VERSION as npm does: $INTEGRITY"
+              exit 0
+            fi
+            sleep "${WAIT:-15}"
+          done
+          echo "::error::GitHub Packages does not give $VERSION as npm does: ${there:-nothing}"
+          exit 1

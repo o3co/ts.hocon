@@ -109,6 +109,22 @@ nothing published — so the CHANGELOG section has to exist and be committed
 > **Do not** run `pnpm publish` locally — CI handles it, and npm does not allow
 > republishing a version.
 
+### GitHub Packages
+
+A project can take the whole `@o3co` scope from GitHub Packages, and then has no
+fallback to npm for it. For such a project a maintainer copies a version npm
+already holds, by hand, one at a time:
+
+```bash
+gh workflow run github-packages.yml --repo o3co/ts.hocon -f version=1.14.5
+```
+
+The workflow (`.github/workflows/github-packages.yml`) takes the file from npm,
+holds it to the integrity npm gives, and publishes that same file, so a lockfile
+made against either registry holds the same bytes. It builds nothing. `latest`
+moves there only when the version is npm's `latest`; an older one is tagged
+`older`.
+
 ## License
 
 By contributing, you agree that your contributions will be licensed under the [Apache License 2.0](LICENSE).
