@@ -2,6 +2,7 @@
 
 [![npm](https://img.shields.io/npm/v/@o3co/ts.hocon.svg)](https://www.npmjs.com/package/@o3co/ts.hocon)
 [![CI](https://github.com/o3co/ts.hocon/actions/workflows/test.yml/badge.svg)](https://github.com/o3co/ts.hocon/actions/workflows/test.yml)
+[![HOCON conformance](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/o3co/ts.hocon/hocon-badge/hocon.json)](https://github.com/o3co/ts.hocon/actions/workflows/hocon-conformance.yml)
 [![codecov](https://codecov.io/gh/o3co/ts.hocon/branch/develop/graph/badge.svg)](https://codecov.io/gh/o3co/ts.hocon)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
