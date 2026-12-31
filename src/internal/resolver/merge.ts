@@ -674,17 +674,18 @@ export function isWhitespaceString(v: Val): boolean {
   return v instanceof Scalar && v.isUnquotedString() && WHITESPACE.test(v.raw)
 }
 
+const isIndexKey = (k: string): boolean => k.length <= 10 && CANONICAL_INT.test(k) && Number(k) <= I32_MAX
+
 /**
- * S15.3–S15.5 numeric-key conversion of an object resolved as far as it goes:
- * the values of the canonical non-negative integer keys, in key order.
- * Undefined when no key is eligible (an empty object included). Under
- * allowUnresolved a field may still hold a kept stack (§8.2); it becomes that
- * kept stack as an item.
+ * S15.3–S15.5 numeric-key conversion of an object: the values of the canonical
+ * non-negative integer keys, in key order. Undefined when no key is eligible
+ * (an empty object included). When resolving under allowUnresolved a field may
+ * still hold a kept stack (§8.2); it becomes that kept stack as an item.
  */
 function numericObjToList(o: Obj, built: boolean): Lst | undefined {
   const eligible: Array<[number, Val]> = []
   for (const [k, s] of o.fields) {
-    if (k.length <= 10 && CANONICAL_INT.test(k) && Number(k) <= I32_MAX) {
+    if (isIndexKey(k)) {
       const st = s.stack
       eligible.push([Number(k), st.length === 1 ? st[0]! : new Unresolved(undefined, undefined, st)])
     }
@@ -692,6 +693,16 @@ function numericObjToList(o: Obj, built: boolean): Lst | undefined {
   if (eligible.length === 0) return undefined
   eligible.sort((a, b) => a[0] - b[0])
   return new Lst(eligible.map(([, v]) => v), built)
+}
+
+/**
+ * True for an object that cannot become a list while parsing: an index key was
+ * assigned more than once and what is below still counts (`{0 = 1, 0 = ${?x}}`).
+ * A list item holds one value, so the join waits until the key is resolved.
+ */
+function indexKeyUndecided(o: Obj): boolean {
+  for (const [k, s] of o.fields) if (s.stack.length > 1 && isIndexKey(k)) return true
+  return false
 }
 
 function kind(v: Val): string {
@@ -704,9 +715,9 @@ function kind(v: Val): string {
  * §1.3: join the last built piece with `right`, in place.
  *
  * `atParse` is true for the parse-time consolidation of §1.4. A side that is
- * still a substitution (or an unresolved object that would need the list
- * conversion) is then left as a separate piece, and the concatenation joins it
- * once resolved.
+ * still a substitution (or an object that cannot be converted to a list yet)
+ * is then left as a separate piece, and the concatenation joins it once
+ * resolved.
  */
 export function join(builder: Val[], right: Val, atParse: boolean, line = 0, col = 0): void {
   let left = builder[builder.length - 1]!
@@ -714,12 +725,12 @@ export function join(builder: Val[], right: Val, atParse: boolean, line = 0, col
     builder.push(right) // not joinable yet: kept as its own piece
     return
   }
-  // Rule 0: an object next to a list is first converted to a list. At parse
-  // time an object that still holds a substitution is converted once it is
-  // resolved. When resolving, an object that holds an unresolved value
-  // (allowUnresolved) converts too: its type is known (§8.2, dr49).
+  // Rule 0: an object next to a list is first converted to a list, a
+  // substitution in it becoming an item: each join converts on its own, so the
+  // next object does not merge into this one. The object after one that has to
+  // wait (indexKeyUndecided) is kept apart as well.
   if (left instanceof Obj && right instanceof Lst) {
-    if (atParse && !isResolved(left)) {
+    if (atParse && indexKeyUndecided(left)) {
       builder.push(right)
       return
     }
@@ -727,7 +738,7 @@ export function join(builder: Val[], right: Val, atParse: boolean, line = 0, col
     if (converted === undefined) throw sameKindError(left, right, line, col)
     left = converted
   } else if (left instanceof Lst && right instanceof Obj) {
-    if (atParse && !isResolved(right)) {
+    if (atParse && indexKeyUndecided(right)) {
       builder.push(right)
       return
     }
@@ -736,6 +747,14 @@ export function join(builder: Val[], right: Val, atParse: boolean, line = 0, col
     right = converted
   }
   if (left instanceof Obj && right instanceof Obj) {
+    const below = builder[builder.length - 2]
+    if (atParse && (below instanceof Lst || below instanceof Obj)) {
+      // `left` waits to be converted (rule 0): `right` will meet a list too.
+      const converted = indexKeyUndecided(right) ? right : numericObjToList(right, false)
+      if (converted === undefined) throw sameKindError(below, right, line, col)
+      builder.push(converted)
+      return
+    }
     // Rule 1: the right piece on top.
     builder[builder.length - 1] = fallback([right], [left], !atParse)[0]!
     return
