@@ -30,6 +30,11 @@ import { IncludeLoader } from './include-loader.js'
  */
 export class StructureBuilder {
   private loader: IncludeLoader
+  /**
+   * Whether this file has had an include. From then on an override may replace
+   * an included value, and Lightbend drops some of those.
+   */
+  private sawInclude = false
 
   constructor(opts: ResolveOptions) {
     this.loader = new IncludeLoader(opts)
@@ -64,6 +69,7 @@ export class StructureBuilder {
     if (field.key.length === 0 && field.value.kind === 'include') {
       // Included files are parsed at their own root (pathPrefix=[]),
       // then relativized to the current scope's prefix.
+      this.sawInclude = true
       const { qualifier, path, required } = field.value
       let included: ResObj
       if (qualifier.kind === 'package') {
@@ -119,6 +125,7 @@ export class StructureBuilder {
 
   private async applyFieldAsync(obj: ResObj, field: AstField, pathPrefix: string[]): Promise<void> {
     if (field.key.length === 0 && field.value.kind === 'include') {
+      this.sawInclude = true
       const { qualifier, path, required } = field.value
       let included: ResObj
       if (qualifier.kind === 'package') {
@@ -195,7 +202,7 @@ export class StructureBuilder {
 
     // Deep merge if both are ResObj
     if (existing !== undefined && isResObj(existing) && isResObj(newVal)) {
-      deepMergeResObjInto(existing, newVal, childPrefix)
+      deepMergeResObjInto(existing, newVal, childPrefix, !this.sawInclude)
       // existing already in fields — no re-set needed
       return
     }

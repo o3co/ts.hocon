@@ -140,6 +140,7 @@ function foldPrefixSelfRef(
       line: s.line,
       col: s.col,
       prefixLen: s.prefixLen,
+      ...(s.default && { default: s.default }),
     } satisfies SubstPlaceholder
   }
   return cloneResolverValue(navigated)
@@ -410,6 +411,7 @@ function foldOptionalSelfRefAbsentInner(
       line: v.line,
       col: v.col,
       prefixLen: v.prefixLen,
+      ...(v.default && { default: v.default }),
     } satisfies SubstPlaceholder
   }
   if (isConcat(v)) {
@@ -481,6 +483,7 @@ export function cloneResolverValue(v: ResolverValue): ResolverValue {
       line: v.line,
       col: v.col,
       prefixLen: v.prefixLen,
+      ...(v.default && { default: v.default }),
     } satisfies SubstPlaceholder
   }
   if (isConcat(v)) {

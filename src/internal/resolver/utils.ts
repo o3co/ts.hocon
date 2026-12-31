@@ -6,6 +6,7 @@ import {
   type ResolverValue,
   isPlain,
   isResObj,
+  isSubst,
   makeResObj,
   mayBeUndefined,
 } from './types.js'
@@ -78,7 +79,35 @@ export function mergePlainInto(obj: ResObj, k: string, over: ResolverValue, path
   return true
 }
 
-export function deepMergeResObjInto(dst: ResObj, src: ResObj, pathPrefix: string[] = []): void {
+/**
+ * `db.host = ${?X}` over `db { host = localhost }`: hand `localhost` to the
+ * substitution as its default, so it stays the value when the environment has
+ * no X, also after a later `db.port = ${?Y}` (ts.hocon#238).
+ *
+ * It is not saved as `host`'s earlier value, which a reference elsewhere could
+ * read. Only a literal other than an object is kept, with nothing saved below
+ * it. The resolution model of o3co/xx.hocon#67 replaces this.
+ */
+function keepOverriddenDefault(dst: ResObj, k: string, over: ResolverValue): void {
+  const below = dst.fields.get(k)
+  if (
+    isSubst(over) &&
+    over.optional &&
+    over.default === undefined &&
+    below !== undefined &&
+    !dst.priorValues.has(k) &&
+    !isResObj(below) &&
+    isPlain(below)
+  ) {
+    over.default = below
+  }
+}
+
+/**
+ * Merges `src` over `dst`. With `keepDefaults`, for a merge within one file, an
+ * optional override keeps what it replaces (see `keepOverriddenDefault`).
+ */
+export function deepMergeResObjInto(dst: ResObj, src: ResObj, pathPrefix: string[] = [], keepDefaults = false): void {
   for (const [k, srcVal] of src.fields) {
     // Full dotted path of this field (`pathPrefix + k`). The fold uses this
     // so a self-reference `${fullKey}` (e.g. `${r.x}` while merging inside
@@ -99,7 +128,7 @@ export function deepMergeResObjInto(dst: ResObj, src: ResObj, pathPrefix: string
       const priorExisting = dst.priorValues.get(k)
       const prior = foldOrSkipPrior(dstVal, fullKey, priorExisting)
       if (prior !== undefined) dst.priorValues.set(k, prior)
-      deepMergeResObjInto(dstVal, srcVal, childPrefix)
+      deepMergeResObjInto(dstVal, srcVal, childPrefix, keepDefaults)
     } else {
       // Non-object collision: distinguish how src's value for `k` composes with
       // dst's pre-merge value (go.hocon#134, S13b.2 `+=` accumulation across
@@ -115,6 +144,7 @@ export function deepMergeResObjInto(dst: ResObj, src: ResObj, pathPrefix: string
       // (#118/#120 chain-class invariant) as the both-objects branch above.
       if (dstVal !== undefined) {
         if (src.resetKeys.has(k)) {
+          if (keepDefaults && !src.priorValues.has(k)) keepOverriddenDefault(dst, k, srcVal)
           dst.priorValues.delete(k)
         } else {
           const dstFolded = foldOrSkipPrior(dstVal, fullKey, dst.priorValues.get(k))
