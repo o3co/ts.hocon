@@ -18,6 +18,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A newline, a `,`, a `}` or the end of the document must follow:
     `include "x.conf" b = 2` is an error. **Workaround**: a comma or a newline
     before `b`.
+- **BREAKING (install): `@o3co/ts.hocon/adapters/toml` needs `smol-toml` 1.9.0
+  or later** ([#221](https://github.com/o3co/ts.hocon/issues/221)). The
+  optional peer range was `>= 1.0.0`, which admitted versions with known
+  denial-of-service advisories
+  ([GHSA-7w5x-hrqm-74c2](https://github.com/advisories/GHSA-7w5x-hrqm-74c2),
+  [GHSA-r4xh-jqrq-34v2](https://github.com/advisories/GHSA-r4xh-jqrq-34v2)).
+  With an older `smol-toml` in the project, `npm install` fails with
+  `ERESOLVE` by default; pnpm and yarn warn. Projects without `smol-toml` are not
+  affected. **Workaround**: `npm install smol-toml@^1.9`. The adapter also
+  asks `smol-toml` for `Date` values explicitly
+  ([#222](https://github.com/o3co/ts.hocon/issues/222)); how dates are read
+  does not change.
 - **BREAKING: a new resolution layer — keep every assignment, and resolve
   `${}` only when a value is taken out** (the #67 window:
   [xx.hocon#67](https://github.com/o3co/xx.hocon/issues/67) /
@@ -308,6 +320,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the key `-.5e+3 = 1`. `getNumber` still reads the string `"-.5"` as -0.5.
   Every other number reads as before (`-0.5`, `-5.`, `-1.5e+3`). Workaround:
   write the leading zero, `a = -0.5`.
+- **The error for a reserved `+` in a number run points at the `+`**
+  ([#244](https://github.com/o3co/ts.hocon/issues/244)): for `a = 1e+5.5` or
+  `a = -.5e+3` the `ParseError` gave the column where the run starts. The
+  message and what is rejected are unchanged. An unexpected substitution after
+  a root array is now named as it is written (`'${?a.b}'`, was `'a.b'`).
 - **A substitution cycle written twice now resolves as in Lightbend instead
   of failing with the recursion-limit error.** `a = ${?b}` / `b = ${?a}`
   written twice gave `ParseError: input is nested too deeply for this
@@ -345,6 +362,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key containing LF renders as `"multi\nline key"`. Before, it was
   triple-quoted, which the parser rejects as a key, so the output did not
   parse back.
+- **BREAKING (S8.1): `:` or `=` after a value is a parse error**
+  ([#261](https://github.com/o3co/ts.hocon/issues/261)), as in Lightbend
+  1.4.10, go.hocon and py.hocon: `a = x:y`, `a = x = y`, `a = 1:2`,
+  `a = [x:y]`, `a { b = x=y }` and `b = ${a}:x` are rejected. ts read them as
+  text. The two are forbidden in an unquoted string. **Workaround**: quote the
+  value, or the part that holds the separator (`a = "x:y"`,
+  `url = "http://"${host}":8080"`).
 
 ## [1.14.5] - 2026-11-30
 

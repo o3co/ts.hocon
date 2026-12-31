@@ -133,10 +133,9 @@ describe('Resolver - Pass 2 (substitutions)', () => {
   })
 
   it('resolves self-referential substitution', () => {
-    const v = resolveStr('path = "/usr"\npath = ${path}:/extra')
-    // concat resolves: "/usr" + ":/extra" = "/usr:/extra"
+    const v = resolveStr('path = "/usr"\npath = ${path}":/extra"')
     const result = obj(v).get('path')
-    if (result?.kind === 'scalar') expect(result.raw).toContain('/usr')
+    expect(result?.kind === 'scalar' && result.raw).toBe('/usr:/extra')
   })
 
   it('resolves string concat with substitution', () => {
@@ -840,26 +839,13 @@ describe('spec compliance Phase 3 — substitution & include (resolver-level)', 
 // ---------------------------------------------------------------------------
 
 // S6.5 — "newline" means specifically 0x000A (LF) (HOCON spec L183)
-// Probe (2026-05-13): 'x = 1\ry = 2' → x = "1\ry = 2" (CR absorbed into unquoted value).
 // CR (0x0D) is not treated as the field separator; only LF (0x0A) is.
 describe('S6.5 - "newline" means 0x000A (LF) only (HOCON spec L183)', () => {
   it('S6.5: CR alone (0x0D) does not act as a field separator', () => {
-    // If CR were treated as newline, "x = 1\ry = 2" would produce two fields.
-    // Spec: newline = LF only, so CR is whitespace absorbed into x's value and
-    // the entire `1\ry = 2` becomes a single string value.
-    const v = resolveStr('x = 1\ry = 2')
-    const fields = obj(v)
-    // Primary assertion (S6.5): only one field 'x'; 'y' is not a separate
-    // top-level key. This guards against CR acting as a separator.
-    expect(fields.has('y')).toBe(false)
-    // x's value is the absorbed-into-one-line string. The CR run between the
-    // simple values is now preserved verbatim per S10.5 (go.hocon#132) — it was
-    // previously collapsed to a single space. NOTE: this is impl-lenient
-    // behaviour; Lightbend rejects `x = 1\ry = 2` outright ("Expecting end of
-    // input or a comma, got '='"), so there is no Lightbend ground truth to
-    // conform to here — the verbatim run matches the S10.5 principle the parser
-    // now follows and is cross-impl consistent with rs.hocon.
-    expect(fields.get('x')).toEqual({ kind: 'scalar', raw: '1\ry = 2', valueType: 'string' })
+    // CR is whitespace inside x's value, so the `=` follows a value (S8.1), as
+    // in Lightbend: "Expecting end of input or a comma, got '='".
+    expect(() => resolveStr('x = 1\ry = 2')).toThrow(/got '='/)
+    expect(obj(resolveStr('x = 1\ry')).get('x')).toEqual({ kind: 'scalar', raw: '1\ry', valueType: 'string' })
   })
 
   it('S6.5: LF (0x0A) acts as the field separator', () => {

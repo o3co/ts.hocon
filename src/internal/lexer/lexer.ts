@@ -115,28 +115,12 @@ class Lexer {
 
       // Substitution ${...} or ${?...}
       if (ch === '$' && this.peek(1) === '{') {
+        const start = this.pos
         this.advance(); this.advance() // consume '$' and '{'
         const payload = this.parseSubstBody(sl, sc)
-        // Reconstruct canonical value string from segments (mirrors rs.hocon logic)
-        const value = payload.segments
-          .map(s => {
-            const t = s.text
-            if (
-              t === '' ||
-              t.includes('.') ||
-              t.includes(' ') ||
-              t.includes('\t') ||
-              t.includes('"') ||
-              t.includes('\\') ||
-              t !== t.trim()
-            ) {
-              const escaped = t.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
-              return `"${escaped}"`
-            }
-            return t
-          })
-          .join('.')
-        this.pushSubst(payload, value, sl, sc)
+        // The token's text is the source as written, for error messages; the
+        // parser reads the path from the payload.
+        this.pushSubst(payload, this.input.slice(start, this.pos), sl, sc)
         continue
       }
 
@@ -215,8 +199,8 @@ class Lexer {
    * starts like a number (a digit or `-`: Lightbend's `firstNumberChars`),
    * `pullNumber` takes the maximal `[0-9.eE+-]` run; when that run is a number
    * (`1e+5`, `-1.5e+3`), a `+` inside it is the exponent sign. A run that
-   * contains `+` and is not a number is an error right here — this also covers
-   * `1+= 2`, where the run swallows the `+` of `+=` in Lightbend. Returns the
+   * contains `+` and is not a number is an error at its first `+` — this also
+   * covers `1+= 2`, where the run swallows the `+` of `+=` in Lightbend. Returns the
    * input index up to which a `+` is allowed: the end of a number run, else
    * the token start, so the caller rejects every other `+` (`abc+1`, `1x+2`).
    */
@@ -227,7 +211,8 @@ class Lexer {
     while (end < this.input.length && NUMBER_RUN_CHARS.includes(this.input[end]!)) end++
     const run = this.input.slice(this.pos, end)
     if (JAVA_NUMBER_RE.test(run)) return end
-    if (run.includes('+')) throw reservedPlus(line, col)
+    const plus = run.indexOf('+')
+    if (plus >= 0) throw reservedPlus(line, col + plus)
     return this.pos
   }
 

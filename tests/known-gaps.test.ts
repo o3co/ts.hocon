@@ -256,6 +256,27 @@ describe('the deferred-resolution runner rejects keys it does not know', () => {
     expect(String(error)).toMatch(/Unknown op: merge/)
   })
 
+  // xx.hocon docs/fixture-conventions.md, the runner contract: a parseString
+  // source is resolved only when its parseOptions say so (#265).
+  it.each([
+    [undefined, false],
+    [{ originDescription: 'app' }, false],
+    [{ resolveSubstitutions: false }, false],
+    [{ resolveSubstitutions: true }, true],
+  ])('a parseString source with parseOptions %j is resolved: %s', (parseOptions, resolved) => {
+    const { result, error } = executeOps(
+      [{ op: 'take', source: 's', as: 'result' }],
+      { s: { parseString: 'a = 1, b = ${a}', parseOptions } },
+    )
+    expect(error).toBeNull()
+    expect(result.isResolved()).toBe(resolved)
+  })
+
+  it('a source keeps its originDescription without resolveSubstitutions', () => {
+    const { error } = executeOps([], { s: { parseString: '[]', parseOptions: { originDescription: 'app' } } })
+    expect(String(error)).toMatch(/ app: 1:1: document has type array/)
+  })
+
   it('an unknown source key, or a source with neither or both of parseString and fromMap, fails', () => {
     const s = base()
     ;(s.sources as Record<string, unknown>).file = { parseFile: 'a.conf' }

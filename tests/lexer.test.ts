@@ -135,6 +135,13 @@ describe('tokenize', () => {
     expect(t.subst?.segments[0]?.text).toBe('foo')
   })
 
+  it('a substitution token carries its source text', () => {
+    const text = '${? a."b\\tc" . d []}'  // eslint-disable-line no-template-curly-in-string
+    const tokens = tokenize(`\uFEFFx${text}y`)
+    expect(tokens[1]).toMatchObject({ kind: 'subst', value: text, col: 2 })
+    expect(tokens[2]).toMatchObject({ kind: 'unquoted', value: 'y' })
+  })
+
   it('tokenizes newlines', () => {
     const tokens = tokenize('a\nb')
     expect(tokens[1].kind).toBe('newline')

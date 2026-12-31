@@ -23,11 +23,11 @@ export function parseTomlConfig(input: string, originDescription?: string): Conf
   let doc: Record<string, unknown>
   try {
     // smol-toml recurses once per level of inline tables and arrays, and its
-    // own count stops it near MAX_TOML_DEPTH (where exactly depends on the
-    // release: 1.9 counts the levels below the root, 1.7 counts the innermost
-    // value too). `convert` then holds every document to MAX_TOML_DEPTH
-    // levels, root included, whichever release is installed.
-    doc = parseToml(stripBom(input), { maxDepth: MAX_TOML_DEPTH }) as Record<string, unknown>
+    // own count stops it near MAX_TOML_DEPTH (it counts the levels below the
+    // root). `convert` then holds every document to MAX_TOML_DEPTH levels,
+    // root included. useLegacyDate is spelled out, not left to the default:
+    // `convert` reads dates as `Date`, and the peer range has no upper bound.
+    doc = parseToml(stripBom(input), { maxDepth: MAX_TOML_DEPTH, useLegacyDate: true }) as Record<string, unknown>
   } catch (e) {
     // The diagnostic's first line only: the rest quotes the document.
     if (e instanceof Error && /excessively nested/.test(e.message.split('\n')[0]!)) throw tooDeep()

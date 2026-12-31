@@ -125,7 +125,7 @@ const auth = getValidated(config, 'auth', Auth)
 ## 特徴
 
 - 完全な HOCON パース：オブジェクト、配列、スカラー値、代入（`${path}`、`${?path}`）
-- 自己参照代入（`path = ${path}:/extra`）
+- 自己参照代入（`path = ${path}":/extra"`）
 - 重複キーのディープマージ（後勝ち）
 - `+=` 追加演算子
 - `include "file.conf"` および `include file("file.conf")` ディレクティブ
@@ -617,7 +617,7 @@ const merged = cfg.withFallback(base).resolve()
 | `@o3co/ts.hocon/adapters/env` | — | プレフィックス付き名前空間の一括マウント。`.env` の読み込みも可能 |
 | `@o3co/ts.hocon/adapters/jsonc` | — | コメントと末尾カンマを許す JSON |
 | `@o3co/ts.hocon/adapters/json5` | — | JSON5 1.0.0。手書き scanner で依存ゼロ |
-| `@o3co/ts.hocon/adapters/toml` | `smol-toml`（>= 1.0。1.9.0 以上を推奨、[SECURITY.md](SECURITY.md#the-toml-adapter) 参照） | オプショナルなピア依存 |
+| `@o3co/ts.hocon/adapters/toml` | `smol-toml`（>= 1.9.0、[SECURITY.md](SECURITY.md#the-toml-adapter) 参照） | オプショナルなピア依存 |
 | `@o3co/ts.hocon/adapters/yaml` | `yaml`（>= 2.0） | オプショナルなピア依存。スカラー解決はそのライブラリの答えで、`version: '1.2'` を明示してドリフトを防止 |
 
 TOML と YAML のライブラリは **オプショナルなピア依存** なので、本パッケージを入れても
@@ -679,10 +679,24 @@ YAML のスカラー解決はそれ以外の点では `yaml` ライブラリの�
   64 セグメントまでです。1 つの名前が任意の深さの連鎖を 1 本作るため、上限がなければ長い
   変数名 1 つでスタックを使い切れてしまいました。rs.hocon と py.hocon も同じ写像を 64 で
   制限しています。
-- **ドキュメントのネストの深さ:** 上限はありません。エンジンのスタックを超えるほど深い
-  ドキュメントは `ParseError` か `ConfigError` で失敗します（素の `RangeError` にはなりません）。
-  ただし、どの深さで失敗するかは呼び出し側のコードがすでにどれだけ深いかに左右されるので、
-  決まった段数に頼らず、信頼できない入力はパース前にサイズを検証してください（上記）。
+- **ドキュメントのネストの深さ:** 上限は固定で、どのホストでも、どこから呼び出しても同じです
+  （オブジェクトとリストをルートも含めて数えます。上限を超えると各リーダーの型付きエラーになり、
+  `RangeError` にはなりません）:
+
+  | リーダー | 上限 | 超えたときのエラー |
+  |---|---|---|
+  | HOCON（`parse`、`parseFile` など） | 3,000 | `ParseError` "document nested too deeply" |
+  | JSON5（`parseJson5`） | 3,000 | `ConfigError` |
+  | JSONC（`parseJsonc`） | 3,000 | `ConfigError` |
+  | TOML（`parseTomlConfig`）。テーブルと配列（ヘッダーを含む） | 200 | `ConfigError` |
+  | YAML（`parseYaml`）。エイリアスはアンカーのノードと同じ深さとして数える | 80 | `ConfigError` |
+
+  HOCON・JSON5・JSONC のリーダーは明示的なスタックで走査するので、上限は値の上限（3,000 段）と
+  同じです。**`renderHocon` と `parse` は同じ 3,000 段の上限を持ち**、`renderHocon` が書いたものは
+  `parse` で読み戻せます。TOML と YAML の上限は外部のデコーダー（`smol-toml` と `yaml` は 1 段ごとに
+  再帰します）によるもので、CI が走るすべての OS と Node のバージョンで、スタックの残りが 5 分の 1 の
+  状態で測った値です（#252、#253）。これらはフォーマットごとの上限で、実装ごとに文書化しています。
+  Lightbend が読めるオブジェクトのネストは約 3,300 段、go.hocon は 5,000 段です。
 - **プロトタイプ汚染:** `__proto__` / `constructor` / `prototype` という名前のキーは
   **通常のキーとして保持されます**。`.properties` ファイルや環境変数がそれらを正当に
   使っていることがあり、落とせば黙ったデータ欠落になるからです。ライブラリ内部の安全性は
