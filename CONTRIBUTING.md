@@ -90,11 +90,12 @@ git tag v1.4.0
 git push origin v1.4.0
 ```
 
-CI (`.github/workflows/release.yml`) then sets the version from the tag,
-installs, fetches the test data (`make testdata`), type-checks, runs the tests,
-builds, runs the entrypoint smoke gate, extracts the matching `## [1.4.0]`
-section of `CHANGELOG.md`, creates the GitHub Release from it, and only then
-publishes to npm. Any failure before the publish step stops the release with
+CI (`.github/workflows/release.yml`) then runs three jobs. `test` fetches the
+test data (`make testdata`), type-checks and runs the tests. `build` sets the
+version from the tag, builds, runs the entrypoint smoke gate, packs, and
+extracts the matching `## [1.4.0]` section of `CHANGELOG.md`. When both pass,
+`publish` creates the GitHub Release and only then publishes the packed file to
+npm. Only `publish` has the rights to do so, and it installs and builds nothing. Any failure before the publish step stops the release with
 nothing published — so the CHANGELOG section has to exist and be committed
 *before* the tag is pushed.
 
