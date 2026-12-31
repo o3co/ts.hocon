@@ -13,7 +13,8 @@
  * S8.1 (HOCON.md L245-247): the forbidden set for unquoted strings is
  * `$ " { } [ ] : = , + # ` ^ ? ! @ * & \`. Backtick was the only member of
  * that set the ts.hocon lexer let through. Backtick inside a QUOTED string
- * stays ordinary content.
+ * stays ordinary content. `:` and `=` ended an unquoted string in the lexer,
+ * but the parser joined them to the value as text (#261).
  *
  * Fixtures (xx.hocon, fetched by `make testdata`): every fixture in
  * testdata/hocon/path-empty-segment/ and testdata/hocon/unquoted-forbidden/.
@@ -22,7 +23,6 @@ import { describe, expect, it } from 'vitest'
 import { parse } from '../src/index.js'
 import { listFixtures, runFixtureGroup, sidecarFailures } from './_helpers/fixture-group.js'
 import type { Fixture } from './_helpers/fixture-group.js'
-import type { KnownGap } from './_helpers/known-gaps.js'
 
 describe('S11.7 — empty path segments in key position (xx.hocon#68)', () => {
   it('a..b: adjacent dots are an error, not a collapsed two-element path', () => {
@@ -102,28 +102,32 @@ describe('S8.1 — backtick is forbidden in unquoted strings (xx.hocon#68)', () 
   })
 })
 
-// ── Known gaps (tests/_helpers/known-gaps.ts) ───────────────────────────────
-// A listed fixture must fail with exactly the listed checks and kinds; one that
-// passes, or fails another way, fails the run. A gap whose fixture is not in the
-// corpus yet is reported as a skipped test.
+describe('S8.1 — `:` and `=` are forbidden in unquoted strings (#261)', () => {
+  // The forms xx.hocon's unquoted-forbidden uf05–uf11 do not hold.
+  it.each([
+    ['a += x:y', ':', 1, 7],
+    ['a = x: y', ':', 1, 6],
+    ['a = x :y', ':', 1, 7],
+    ['a = "x":y', ':', 1, 8],
+    ['a = {b = 1}:x', ':', 1, 12],
+    ['a = [1]=x', '=', 1, 8],
+    ['[x:y]', ':', 1, 3],
+    ['a = 1\nb = ${a}=', '=', 2, 9],
+  ])('%j is a parse error at the %j', (text, sep, line, col) => {
+    const error = expect.objectContaining({
+      name: 'ParseError', line, col,
+      message: expect.stringContaining(`got '${sep}' ('${sep}' is not allowed in an unquoted value`),
+    })
+    expect(() => parse(text)).toThrow(error)
+    // At the parse, before any resolve.
+    expect(() => parse(text, { resolveSubstitutions: false })).toThrow(error)
+  })
 
-// S8.1: `:` and `=` inside an unquoted value (`a = x:y`), which Lightbend
-// rejects and ts.hocon accepts (o3co/xx.hocon#170, uf05–uf11; uf12 is the
-// quoted success guard and passes).
-const XX170_COLON_EQUALS: KnownGap = {
-  reason: 'ts.hocon#261: pending fix (xx.hocon#170)',
-  failures: [{ check: 'parse', kind: 'no-error' }],
-}
-
-const KNOWN_GAPS: ReadonlyMap<string, KnownGap> = new Map([
-  ['uf05-colon-in-value', XX170_COLON_EQUALS],
-  ['uf06-equals-in-value', XX170_COLON_EQUALS],
-  ['uf07-colon-after-number', XX170_COLON_EQUALS],
-  ['uf08-equals-spaced-in-value', XX170_COLON_EQUALS],
-  ['uf09-colon-in-list-item', XX170_COLON_EQUALS],
-  ['uf10-equals-in-nested-value', XX170_COLON_EQUALS],
-  ['uf11-colon-after-substitution', XX170_COLON_EQUALS],
-])
+  it('a separator with no value before it is still a missing value', () => {
+    expect(() => parse('a = :x')).toThrow(/expected value/)
+    expect(() => parse('a : = x')).toThrow(/expected value/)
+  })
+})
 
 describe('xx.hocon#68 fixture conformance (path-empty-segment, unquoted-forbidden)', () => {
   // Every fixture in both groups (tests/_helpers/fixture-group.ts): a `.error`
@@ -141,5 +145,5 @@ describe('xx.hocon#68 fixture conformance (path-empty-segment, unquoted-forbidde
   })
 
   runFixtureGroup({ group: 'path-empty-segment', fixtures: pe, check })
-  runFixtureGroup({ group: 'unquoted-forbidden', fixtures: uf, check, gaps: KNOWN_GAPS })
+  runFixtureGroup({ group: 'unquoted-forbidden', fixtures: uf, check })
 })

@@ -125,7 +125,7 @@ const auth = getValidated(config, 'auth', Auth)
 ## 特徴
 
 - 完全な HOCON パース：オブジェクト、配列、スカラー値、代入（`${path}`、`${?path}`）
-- 自己参照代入（`path = ${path}:/extra`）
+- 自己参照代入（`path = ${path}":/extra"`）
 - 重複キーのディープマージ（後勝ち）
 - `+=` 追加演算子
 - `include "file.conf"` および `include file("file.conf")` ディレクティブ

@@ -126,7 +126,7 @@ const auth = getValidated(config, 'auth', Auth)
 ## Features
 
 - Full HOCON parsing: objects, arrays, scalars, substitutions (`${path}`, `${?path}`)
-- Self-referential substitutions (`path = ${path}:/extra`)
+- Self-referential substitutions (`path = ${path}":/extra"`)
 - Deep-merge for duplicate keys (last definition wins)
 - `+=` append operator
 - `include "file.conf"` and `include file("file.conf")` directives
