@@ -220,6 +220,46 @@ function mergeObj(t0: Obj, e0: Obj, receiverFirst: boolean): Obj {
   return root
 }
 
+/** An overlay of at most this many layers asks each of them for a key (§10.2 item 1). */
+const MAX_SCANNED_LAYERS = 8
+
+/** An index holds at most this many entries per key its objects hold, however often they are joined. */
+const MAX_INDEX_REPEAT = 4
+
+/** The object whose field map lists a layer's keys: a §5.5 wrapper has its base's. */
+const keyHolder = (layer: Obj): Obj => (layer instanceof Substituted ? layer.base : layer)
+
+/**
+ * What {@link indexByKey} costs, in layers and keys gone through. Infinity if
+ * there is to be no index: a layer is an overlay or a patch, whose keys would
+ * have to be merged first, or a few objects are joined again and again, which
+ * would make the index far larger than they are.
+ */
+function indexCost(layers: readonly Obj[]): number {
+  const holders = layers.map(keyHolder)
+  if (holders.some((h) => h.constructor !== Obj)) return Infinity
+  const keys = (objs: Iterable<Obj>): number => {
+    let n = 0
+    for (const o of objs) n += o.fields.size
+    return n
+  }
+  const all = keys(holders)
+  return all > MAX_INDEX_REPEAT * keys(new Set(holders)) ? Infinity : layers.length + all
+}
+
+/** The layers that hold each key, in the order of `layers`. */
+function indexByKey(layers: readonly Obj[]): Map<string, Obj[]> {
+  const index = new Map<string, Obj[]>()
+  for (const layer of layers) {
+    for (const k of keyHolder(layer).fields.keys()) {
+      const holders = index.get(k)
+      if (holders === undefined) index.set(k, [layer])
+      else holders.push(layer)
+    }
+  }
+  return index
+}
+
 /**
  * §10.2 lazy merge of objects built while resolving: `layers`, top first,
  * merged with the §2.1 rules only on demand.
@@ -264,7 +304,33 @@ export class Overlay extends Obj {
     }
   }
 
+  /** The layers that hold each key, once asking them all has cost as much as listing their keys. */
+  private index: Map<string, Obj[]> | undefined
+  /** How often a layer was asked for a key it does not hold, since the layers last changed. */
+  private missed = 0
+  /** Below this many misses there is no index. */
+  private indexFrom = 0
+
+  /**
+   * The layers to ask for `k`, top first: a layer left out does not hold it.
+   * An index is made only when the misses have paid for it, so an overlay read
+   * once or twice, or answered by its top layers, never lists its keys.
+   */
+  private layersFor(k: string): readonly Obj[] {
+    if (this.index === undefined) {
+      const n = this.layers.length
+      if (n <= MAX_SCANNED_LAYERS || this.missed < Math.max(n, this.indexFrom)) return this.layers
+      this.indexFrom = indexCost(this.layers)
+      if (this.missed < this.indexFrom) return this.layers
+      this.index = indexByKey(this.layers)
+    }
+    return this.index.get(k) ?? []
+  }
+
   private reset(): void {
+    this.index = undefined
+    this.missed = 0
+    this.indexFrom = 0
     this.cache = new Map()
     this._fields = undefined
     this._res = undefined
@@ -310,9 +376,12 @@ export class Overlay extends Obj {
     let st: Stack = []
     let owned = false
     let folded: Folded | undefined // §10.2 item 9, from the second layer that has the key
-    for (const layer of this.layers) {
+    for (const layer of this.layersFor(k)) {
       const f: Slot | undefined = layer.lazy ? yield layer.fieldTask(k) : layer.getField(k)
-      if (f === undefined) continue
+      if (f === undefined) {
+        this.missed++
+        continue
+      }
       if (first === undefined) {
         first = f
         st = f.stack
@@ -356,9 +425,12 @@ export class Overlay extends Obj {
    */
   private *chainField(k: string): Task<Slot | undefined> {
     const found: Slot[] = []
-    for (const layer of this.layers) {
+    for (const layer of this.layersFor(k)) {
       const f: Slot | undefined = layer.lazy ? yield layer.fieldTask(k) : layer.getField(k)
-      if (f === undefined) continue
+      if (f === undefined) {
+        this.missed++
+        continue
+      }
       found.push(f)
       if (stackIgnoresFallbacks(f.stack)) break
     }
