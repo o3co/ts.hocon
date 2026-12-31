@@ -17,6 +17,13 @@ export type SubstPlaceholder = {
   line: number
   col: number
   prefixLen: number  // 0 for normal, >0 for relativized (number of prefix segments)
+  /**
+   * The default this optional substitution overrode, which stays the value if
+   * an environment variable is not set (`db.host = ${?DB_HOST}` after
+   * `db { host = localhost }`). Set by `keepOverriddenDefault` only; other
+   * earlier values are in `ResObj.priorValues`.
+   */
+  default?: ResolverValue
 }
 export type ConcatPlaceholder = {
   _kind: 'concat-placeholder'

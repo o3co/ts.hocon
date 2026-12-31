@@ -391,9 +391,25 @@ export class SubstitutionResolver {
     )
   }
 
+  /**
+   * Whether the document has the first key of `s`'s path, so that `s` is not
+   * just an environment variable. An included file's path is tried with and
+   * without the prefix it was included under.
+   */
+  private namesADocumentKey(s: SubstPlaceholder): boolean {
+    const key = s.segments[s.prefixLen]
+    return (
+      key !== undefined &&
+      (this.root.fields.has(key.text) || lookupPath(this.root, s.segments.slice(0, s.prefixLen + 1)) !== undefined)
+    )
+  }
+
   private resolveVal(v: ResolverValue, scope: ResObj): HoconValue | undefined {
     if (isSubst(v)) {
-      const resolved = this.resolveSubst(v, scope)
+      let resolved = this.resolveSubst(v, scope)
+      if (resolved === undefined && v.default !== undefined && !this.namesADocumentKey(v)) {
+        resolved = this.resolveVal(v.default, scope)
+      }
       // After a cut, also charge every substitution result as it is produced,
       // so an array or string that doubles on every lap of a cycle is stopped
       // while it is being built, not after its field is complete (a ring of
