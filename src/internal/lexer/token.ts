@@ -23,7 +23,8 @@ export type TokenKind =
 
 export type Token = {
   kind: TokenKind
-  value: string           // always string; parser converts to number/bool/null
+  value: string           // always string; parser converts to number/bool/null.
+                          // For 'subst' the source text, for messages only: read `subst`
   line: number
   col: number
   isQuoted: boolean       // true for "..." and """..."""

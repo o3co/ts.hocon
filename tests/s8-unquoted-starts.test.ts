@@ -127,6 +127,21 @@ describe('S8.6 — unquoted-starts conformance (post-E8 amendment)', () => {
     }
   })
 
+  // Where a number run holds a `+` it may not have, the error points at the
+  // run's first `+` (as in go and rs), not at the start of the run (#244).
+  it.each([
+    ['a = -.5e+3', 1, 9],
+    ['a = 1e+5.5', 1, 7],
+    ['a = 1e+5+5', 1, 7],
+    ['a = 1+2', 1, 6],
+    ['b = 1\na = [x, 1e+x]', 2, 11],
+    ['1 = [1]\n1+= 2', 2, 2],
+    ['a = 1e+5ms+2', 1, 11], // the run is a number, so its own `+` is fine
+    ['a = foo+bar', 1, 8],
+  ])('%j: the error is at the `+` (%i:%i)', (text, line, col) => {
+    expect(() => parse(text)).toThrow(expect.objectContaining({ name: 'ParseError', line, col }))
+  })
+
   it('getNumber still reads the string "-.5" as -0.5', () => {
     expect(parse('a = -.5').getNumber('a')).toBe(-0.5)
   })

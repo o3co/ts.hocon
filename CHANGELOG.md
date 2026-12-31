@@ -336,6 +336,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key containing LF renders as `"multi\nline key"`. Before, it was
   triple-quoted, which the parser rejects as a key, so the output did not
   parse back.
+- **The error for a reserved `+` in a number run points at the `+`**
+  ([#244](https://github.com/o3co/ts.hocon/issues/244)): for `a = 1e+5.5` or
+  `a = -.5e+3` the `ParseError` gave the column where the run starts. The
+  message and what is rejected are unchanged. An unexpected substitution after
+  a root array is now named as it is written (`'${?a.b}'`, was `'a.b'`).
 
 ## [1.14.5] - 2026-11-30
 
