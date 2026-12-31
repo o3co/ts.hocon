@@ -4,6 +4,7 @@ import { foldKnownAbsentSelfRef, foldOrSkipPrior, stringSegmentsToKey } from './
 import {
   type ResObj,
   type ResolverValue,
+  isPlain,
   isResObj,
   makeResObj,
 } from './types.js'
@@ -58,7 +59,23 @@ export function deepMergeHoconValues(
   return { kind: 'object', fields: merged }
 }
 
+/**
+ * Merges `over` into `obj`'s field `k` when both are plain objects (see
+ * isPlain), and returns whether it did. Nothing is saved, and an older saved
+ * value is dropped: it is out of date now.
+ */
+export function mergePlainInto(obj: ResObj, k: string, over: ResolverValue, path: string[]): boolean {
+  const below = obj.fields.get(k)
+  if (below === undefined || !isResObj(below) || !isResObj(over)) return false
+  if (!isPlain(over) || !isPlain(below)) return false
+  obj.priorValues.delete(k)
+  deepMergeResObjInto(below, over, path)
+  return true
+}
+
 export function deepMergeResObjInto(dst: ResObj, src: ResObj, pathPrefix: string[] = []): void {
+  // Keys merged with nothing saved: src's saved value is out of date there.
+  const unsaved = new Set<string>()
   for (const [k, srcVal] of src.fields) {
     // Full dotted path of this field (`pathPrefix + k`). The fold uses this
     // so a self-reference `${fullKey}` (e.g. `${r.x}` while merging inside
@@ -69,7 +86,9 @@ export function deepMergeResObjInto(dst: ResObj, src: ResObj, pathPrefix: string
     const childPrefix = [...pathPrefix, k]
     const fullKey = stringSegmentsToKey(childPrefix)
     const dstVal = dst.fields.get(k)
-    if (dstVal !== undefined && isResObj(dstVal) && isResObj(srcVal)) {
+    if (dstVal !== undefined && mergePlainInto(dst, k, srcVal, childPrefix)) {
+      unsaved.add(k)
+    } else if (dstVal !== undefined && isResObj(dstVal) && isResObj(srcVal)) {
       // #120 cross-impl: save dst's pre-merge value as the prior at the
       // OUTER level even when both sides are objects and we recurse —
       // otherwise a `${k}` in the merged result (e.g. `o = { history =
@@ -115,7 +134,7 @@ export function deepMergeResObjInto(dst: ResObj, src: ResObj, pathPrefix: string
   // Carry over priorValues from src that dst doesn't already have (and, for a
   // reset key whose dst prior was dropped above, install src's own prior).
   for (const [k, srcPrior] of src.priorValues) {
-    if (!dst.priorValues.has(k)) {
+    if (!dst.priorValues.has(k) && !unsaved.has(k)) {
       dst.priorValues.set(k, srcPrior)
     }
   }
