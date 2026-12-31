@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (install): `@o3co/ts.hocon/adapters/toml` needs `smol-toml` 1.9.0
+  or later** ([#221](https://github.com/o3co/ts.hocon/issues/221)). The
+  optional peer range was `>= 1.0.0`, which admitted versions with known
+  denial-of-service advisories
+  ([GHSA-7w5x-hrqm-74c2](https://github.com/advisories/GHSA-7w5x-hrqm-74c2),
+  [GHSA-r4xh-jqrq-34v2](https://github.com/advisories/GHSA-r4xh-jqrq-34v2)).
+  With an older `smol-toml` in the project, `npm install` fails with
+  `ERESOLVE` by default; pnpm and yarn warn. Projects without `smol-toml` are not
+  affected. **Workaround**: `npm install smol-toml@^1.9`. The adapter also
+  asks `smol-toml` for `Date` values explicitly
+  ([#222](https://github.com/o3co/ts.hocon/issues/222)); how dates are read
+  does not change.
 - **BREAKING: a new resolution layer — keep every assignment, and resolve
   `${}` only when a value is taken out** (the #67 window:
   [xx.hocon#67](https://github.com/o3co/xx.hocon/issues/67) /
