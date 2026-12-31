@@ -15,7 +15,7 @@ import type { ZodType } from 'zod'
 import type { Scenario, Source, BuildOp, GetterAssert } from './yaml-scenario.js'
 import type { Failure } from './known-gaps.js'
 import { empty, fromMap } from '../../src/value-factory.js'
-import { parse, parseStringWithOptions } from '../../src/parse.js'
+import { parseStringWithOptions } from '../../src/parse.js'
 import { NotResolvedError, ConfigError } from '../../src/errors.js'
 import { categoryOf } from './error-category.js'
 import { getValidated } from '../../src/zod.js'
@@ -132,9 +132,7 @@ export function scenarioKeyProblems(scenario: Scenario): string[] {
 
 /** The origin description `buildSource` gives the parse of `src`, if any. */
 function originOf(src: Source): string | undefined {
-  if (!('parseString' in src)) return undefined
-  const opts = src.parseOptions ?? {}
-  return opts.resolveSubstitutions === false ? opts.originDescription : undefined
+  return 'parseString' in src ? src.parseOptions?.originDescription : undefined
 }
 
 /** The origin descriptions the parses of a scenario's sources are given. */
@@ -142,17 +140,18 @@ export function originsOf(sources: Record<string, Source>): string[] {
   return Object.values(sources).map(originOf).filter((o): o is string => o !== undefined)
 }
 
+/**
+ * A `parseString` source's substitutions are resolved at the parse only when
+ * its parseOptions ask for it (xx.hocon docs/fixture-conventions.md, the runner
+ * contract).
+ */
 function buildSource(src: Source): Config {
   if ('parseString' in src) {
-    if (src.parseOptions?.resolveSubstitutions === false) {
-      return parseStringWithOptions(src.parseString, {
-        resolveSubstitutions: false,
-        originDescription: originOf(src),
-      })
-    }
-    return parse(src.parseString)
+    return parseStringWithOptions(src.parseString, {
+      resolveSubstitutions: src.parseOptions?.resolveSubstitutions === true,
+      originDescription: originOf(src),
+    })
   }
-  // fromMap
   return fromMap(src.fromMap)
 }
 
