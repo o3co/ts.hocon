@@ -631,10 +631,14 @@ class Parser {
         this.advance()
         node = { kind: 'scalar', raw: t.value, valueType: this.scalarValueType(t.value, t.line, t.col), pos: { line: t.line, col: t.col } }
       } else if ((t.kind === 'colon' || t.kind === 'equals') && parts.length > 0) {
-        // In value concat context, colon/equals after at least one part are plain string chars
-        // e.g.  url = ${host}:/path  or  x = ${a}=b
-        this.advance()
-        node = { kind: 'scalar', raw: t.value, valueType: 'string', pos: { line: t.line, col: t.col } }
+        // S8.1 forbids `:` and `=` in an unquoted string, and nothing may follow
+        // a value with one (Lightbend 1.4.10: "Expecting end of input or a
+        // comma, got ':'"; #261).
+        throw new ParseError(
+          `expecting the end of the value or a comma, got '${t.value}' ('${t.value}' is not allowed in ` +
+            `an unquoted value; to keep it, quote the value, e.g. "x${t.value}y")`,
+          t.line, t.col,
+        )
       } else {
         break
       }

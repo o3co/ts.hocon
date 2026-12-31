@@ -336,6 +336,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key containing LF renders as `"multi\nline key"`. Before, it was
   triple-quoted, which the parser rejects as a key, so the output did not
   parse back.
+- **BREAKING (S8.1): `:` or `=` after a value is a parse error**
+  ([#261](https://github.com/o3co/ts.hocon/issues/261)), as in Lightbend
+  1.4.10, go.hocon and py.hocon: `a = x:y`, `a = x = y`, `a = 1:2`,
+  `a = [x:y]`, `a { b = x=y }` and `b = ${a}:x` are rejected. ts read them as
+  text. The two are forbidden in an unquoted string. **Workaround**: quote the
+  value, or the part that holds the separator (`a = "x:y"`,
+  `url = "http://"${host}":8080"`).
 
 ## [1.14.5] - 2026-11-30
 
