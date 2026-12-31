@@ -299,6 +299,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the key `-.5e+3 = 1`. `getNumber` still reads the string `"-.5"` as -0.5.
   Every other number reads as before (`-0.5`, `-5.`, `-1.5e+3`). Workaround:
   write the leading zero, `a = -0.5`.
+- **The error for a reserved `+` in a number run points at the `+`**
+  ([#244](https://github.com/o3co/ts.hocon/issues/244)): for `a = 1e+5.5` or
+  `a = -.5e+3` the `ParseError` gave the column where the run starts. The
+  message and what is rejected are unchanged. An unexpected substitution after
+  a root array is now named as it is written (`'${?a.b}'`, was `'a.b'`).
 - **A substitution cycle written twice now resolves as in Lightbend instead
   of failing with the recursion-limit error.** `a = ${?b}` / `b = ${?a}`
   written twice gave `ParseError: input is nested too deeply for this

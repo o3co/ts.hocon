@@ -72,6 +72,11 @@ describe('S3.5 — array-root document rejected with a type error (HOCON.md L989
     expect(() => parse('[1,2]\na = 1')).toThrow(ParseError)
   })
 
+  it('names a substitution after the root array as it is written', () => {
+    // eslint-disable-next-line no-template-curly-in-string
+    expect(() => parse('[1]\n${?"a b".c}')).toThrow('Unexpected token \'${?"a b".c}\' after root array')
+  })
+
   // --- S14b.1: included file with array root (L993-994) ---
 
   const fileReader = (files: Record<string, string>) => (p: string) => {
