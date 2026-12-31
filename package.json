@@ -110,8 +110,8 @@
     "docs": "typedoc"
   },
   "peerDependencies": {
-    "smol-toml": ">=1.0.0",
     "zod": ">=4.0.0",
+    "smol-toml": ">=1.0.0",
     "yaml": ">=2.0.0"
   },
   "peerDependenciesMeta": {
