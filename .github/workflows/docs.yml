@@ -18,10 +18,17 @@ jobs:
         id: version
         run: |
           TAG="${GITHUB_REF#refs/tags/v}"
+
+          # The tag becomes a directory name, HTML and a commit message on
+          # gh-pages, so only a plain X.Y.Z or X.Y.Z-prerelease gets through.
+          if ! [[ "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::unexpected tag name, want vX.Y.Z or vX.Y.Z-prerelease"
+            exit 1
+          fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
           # Skip pre-release versions (e.g., 1.0.0-beta.1)
-          if echo "$TAG" | grep -q '-'; then
+          if [[ "$TAG" == *-* ]]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "Skipping docs deploy for pre-release v$TAG"
             exit 0
@@ -49,7 +56,10 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: "24"
-          cache: pnpm
+          # No caching, as in release.yml: this job can write to the
+          # repository, and a cache saved by any develop run would be
+          # restored into it.
+          package-manager-cache: false
 
       - name: Install dependencies
         if: steps.version.outputs.skip == 'false'
@@ -61,8 +71,9 @@ jobs:
 
       - name: Deploy to GitHub Pages
         if: steps.version.outputs.skip == 'false'
+        env:
+          VERSION: ${{ steps.version.outputs.tag }}
         run: |
-          VERSION="${{ steps.version.outputs.tag }}"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
