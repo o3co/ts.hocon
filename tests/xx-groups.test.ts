@@ -23,6 +23,9 @@ const GENERIC_GROUPS = [
   'triple-quoted',
   'unicode-escape',
   'whitespace-predicate',
+  // From an xx.hocon PR that is merged after this one (o3co/xx.hocon#196): run
+  // once it is fetched. Then move it up into the list.
+  ...['include-end'].filter(g => existsSync(join(HOCON_DIR, g))),
 ]
 
 for (const group of GENERIC_GROUPS) {
