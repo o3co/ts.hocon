@@ -397,7 +397,43 @@ class Parser {
     return { segments, firstWasQuoted }
   }
 
+  /**
+   * Parses an include up to its end: it has one `(` and one `)` per `required`,
+   * `file` and `package`, and a newline, `,`, `}` or the end of the document
+   * follows (xx.hocon#129).
+   */
   private parseInclude(): AstField {
+    const start = this.pos
+    const { field, wrappers } = this.parseIncludeArgument()
+    const opening = this.tokens
+      .slice(start, this.pos)
+      .map(t => (t.kind === 'unquoted' ? t.value.replace(/[^()]/g, '') : ''))
+      .join('')
+    if (opening !== '('.repeat(wrappers)) {
+      throw new ParseError("expected one '(' after each include qualifier", field.pos.line, field.pos.col)
+    }
+
+    // `))` lexes as one token, `) )` as two; `)x` closes nothing.
+    let open = wrappers
+    let after = this.peek()
+    while (after.kind === 'unquoted' && /^\)+$/.test(after.value)) {
+      if (after.value.length > open) {
+        throw new ParseError("unexpected ')' after the include", after.line, after.col + open)
+      }
+      open -= after.value.length
+      this.advance()
+      after = this.peek()
+    }
+    const desc = after.kind === 'unquoted' ? `unquoted "${after.value}"` : after.kind
+    if (open > 0) throw new ParseError(`expected ')' to close the include, got ${desc}`, after.line, after.col)
+    if (after.kind !== 'newline' && after.kind !== 'rbrace' && after.kind !== 'eof' && after.kind !== 'comma') {
+      throw new ParseError(`unexpected token after include path: ${desc}`, after.line, after.col)
+    }
+    return field
+  }
+
+  /** Parses an include up to its last quoted string. */
+  private parseIncludeArgument(): { field: AstField; wrappers: number } {
     const p = this.currentPos()
     this.skip('newline')
     const t = this.peek()
@@ -501,8 +537,11 @@ class Parser {
     throw new ParseError(`expected include path, got ${t.kind}`, t.line, t.col)
   }
 
-  private makeIncludeField(qualifier: IncludeQualifier, path: string, required: boolean, pos: ReturnType<typeof this.currentPos>): AstField {
-    return { key: [], value: { kind: 'include', qualifier, path, required, pos }, append: false, pos }
+  private makeIncludeField(qualifier: IncludeQualifier, path: string, required: boolean, pos: ReturnType<typeof this.currentPos>): { field: AstField; wrappers: number } {
+    return {
+      field: { key: [], value: { kind: 'include', qualifier, path, required, pos }, append: false, pos },
+      wrappers: Number(required) + Number(qualifier.kind !== 'bare'),
+    }
   }
 
   /**
@@ -521,16 +560,6 @@ class Parser {
       throw new ParseError(`expected quoted include path, got ${desc}`, tok.line, tok.col)
     }
     const path = this.advance().value
-    // After the path, only closing `)` wrapper tokens are valid before the
-    // statement boundary (newline/comma/rbrace/eof).
-    while (this.peek().kind === 'unquoted' && (this.peek().value === ')' || this.peek().value === '))')) {
-      this.advance()
-    }
-    const after = this.peek()
-    if (after.kind !== 'newline' && after.kind !== 'rbrace' && after.kind !== 'eof' && after.kind !== 'comma') {
-      const desc = after.kind === 'unquoted' ? `unquoted "${after.value}"` : after.kind
-      throw new ParseError(`unexpected token after include path: ${desc}`, after.line, after.col)
-    }
     return path
   }
 
@@ -585,11 +614,6 @@ class Parser {
       )
     }
     const filePath = this.advance().value
-
-    // Skip closing ) and anything else to end-of-statement
-    while (this.peek().kind !== 'newline' && this.peek().kind !== 'rbrace' && this.peek().kind !== 'eof' && this.peek().kind !== 'comma') {
-      this.advance()
-    }
 
     return { qualifier: { kind: 'package', identifier }, path: filePath }
   }
