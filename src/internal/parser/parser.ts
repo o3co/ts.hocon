@@ -245,7 +245,7 @@ class Parser {
     let postDotPrefix = ''
     while (true) {
       const t = this.peek()
-      if (t.kind === 'string') {
+      if (t.isQuoted) {
         this.advance()
         if (segments.length === 0) firstWasQuoted = true
         if (spaceConcat) {
@@ -344,7 +344,7 @@ class Parser {
       // precedingWhitespace becomes the leading prefix of the next segment.
       if (trailingDot) {
         const next = this.peek()
-        if ((next.kind === 'unquoted' || next.kind === 'string') && next.precedingWhitespace.length > 0) {
+        if ((next.kind === 'unquoted' || next.isQuoted) && next.precedingWhitespace.length > 0) {
           postDotPrefix = next.precedingWhitespace
         } else {
           postDotPrefix = ''
@@ -361,7 +361,7 @@ class Parser {
         // After consuming the separator, check WS on the token AFTER it for
         // post-dot prefix preservation.
         const afterDot = this.peek()
-        if ((afterDot.kind === 'unquoted' || afterDot.kind === 'string') && afterDot.precedingWhitespace.length > 0) {
+        if ((afterDot.kind === 'unquoted' || afterDot.isQuoted) && afterDot.precedingWhitespace.length > 0) {
           postDotPrefix = afterDot.precedingWhitespace
         }
         continue
@@ -376,7 +376,7 @@ class Parser {
 
       // S10.8 space-concat continuation: an unquoted-or-quoted token separated
       // from the previous key token by whitespace is part of the same key.
-      if ((next.kind === 'unquoted' || next.kind === 'string') && next.precedingSpace) {
+      if ((next.kind === 'unquoted' || next.isQuoted) && next.precedingSpace) {
         spaceConcat = true
         continue
       }
@@ -510,7 +510,7 @@ class Parser {
     }
 
     // ---- bare include "path" ----
-    if (t.kind === 'string') {
+    if (t.isQuoted) {
       const path = this.advance().value
       return this.makeIncludeField({ kind: 'bare' }, path, false, p)
     }
@@ -553,7 +553,7 @@ class Parser {
    */
   private parseQuotedPathSkipWrapper(errTok: Token): string {
     while (this.isIncludeWrapperToken(this.peek())) this.advance()
-    if (this.peek().kind !== 'string') {
+    if (!this.peek().isQuoted) {
       const tok = this.peek()
       if (tok.kind === 'eof') throw new ParseError('expected include path', errTok.line, errTok.col)
       const desc = tok.kind === 'unquoted' ? `unquoted "${tok.value}"` : tok.kind
@@ -586,7 +586,7 @@ class Parser {
 
     // First argument: quoted identifier
     const idTok = this.peek()
-    if (idTok.kind !== 'string') {
+    if (!idTok.isQuoted) {
       throw new ParseError('include package: expected quoted identifier as first argument', pkgTok.line, pkgTok.col)
     }
     const identifier = this.advance().value
@@ -596,7 +596,7 @@ class Parser {
     if (this.peek().kind !== 'comma') {
       const after = this.peek()
       throw new ParseError(
-        after.kind === 'string'
+        after.isQuoted
           ? 'include package: missing comma between identifier and file arguments'
           : 'include package: requires exactly two arguments (identifier, file) — one-arg form is not supported',
         pkgTok.line, pkgTok.col,
@@ -607,7 +607,7 @@ class Parser {
 
     // Second argument: quoted file path
     const fileTok = this.peek()
-    if (fileTok.kind !== 'string') {
+    if (!fileTok.isQuoted) {
       throw new ParseError(
         'include package: requires exactly two arguments (identifier, file) — one-arg form is not supported',
         pkgTok.line, pkgTok.col,
@@ -648,7 +648,7 @@ class Parser {
         }
         const payload = t.subst
         node = { kind: 'subst', segments: payload.segments, optional: payload.optional, listSuffix: payload.listSuffix, pos: { line: t.line, col: t.col } }
-      } else if (t.kind === 'string' || t.kind === 'triple_string') {
+      } else if (t.isQuoted) {
         this.advance()
         node = { kind: 'scalar', raw: t.value, valueType: 'string', pos: { line: t.line, col: t.col }, quoted: true }
       } else if (t.kind === 'unquoted') {
