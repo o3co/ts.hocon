@@ -327,6 +327,10 @@ class Lexer {
     let curLine = 0
     let curCol = 0
 
+    // Whitespace not yet known to belong to the path. What follows the `${` and
+    // what precedes the `}` or a `[]` suffix does not; any other, next to a dot
+    // too, is part of the path element it touches, as in a key (E13,
+    // resolution-model §1.3, xx.hocon#199).
     let pendingWs = ''
     const segments: Segment[] = []
     // Track last-seen dot position for trailing-dot error reporting
@@ -377,7 +381,7 @@ class Lexer {
         // QUOTED token
         const qLine = startLine // substitutions cannot span newlines, so same line
         const qCol = this.col
-        if (curStarted) {
+        if (curStarted || lastDot !== null) {
           curText += pendingWs
         }
         pendingWs = ''
@@ -385,8 +389,7 @@ class Lexer {
         const decoded = this.readQuotedStringBody(qLine, qCol)
         curText += decoded
         if (!curStarted) {
-          curLine = qLine
-          curCol = qCol
+          if (lastDot === null) [curLine, curCol] = [qLine, qCol]
           curStarted = true
         }
       } else if (isUnquotedSubstChar(ch)) {
@@ -399,7 +402,9 @@ class Lexer {
         // builds "ax". Digit-leading segments are not policed here either
         // (consistent with the value-position rule and ts.hocon's unquoted-
         // only token model — see docs/spec-compliance.md §S8.6).
-        if (ch === '-' && !curStarted && !isDecimalDigit(this.peek(1))) {
+        // Whitespace after a dot starts the segment, so a `-` behind it does not.
+        const atStart = !curStarted && (lastDot === null || pendingWs === '')
+        if (ch === '-' && atStart && !isDecimalDigit(this.peek(1))) {
           const after = this.peek(1) === '' ? 'EOF' : JSON.stringify(this.peek(1))
           throw new ParseError(
             `unquoted path segment cannot begin with '-' unless followed by a digit (got '-' then ${after}, HOCON.md L270-276)`,
@@ -408,30 +413,43 @@ class Lexer {
         }
         // UNQUOTED token: read a run of unquoted chars
         const uCol = this.col
-        if (curStarted) {
+        if (curStarted || lastDot !== null) {
           curText += pendingWs
         }
         pendingWs = ''
         if (!curStarted) {
-          curLine = startLine // always same line as ${; no newlines allowed
-          curCol = uCol
+          // always same line as ${; no newlines allowed
+          if (lastDot === null) [curLine, curCol] = [startLine, uCol]
           curStarted = true
         }
         while (this.pos < this.input.length && isUnquotedSubstChar(this.peek())) {
+          if (this.peek() === '/' && this.peek(1) === '/') {
+            // A comment starts here (S2.1), so nothing closes the substitution
+            // (xx.hocon#200).
+            throw new ParseError(
+              "'//' starts a comment, which is not allowed inside ${...} (quote the path element to use '//' as text)",
+              startLine, this.col
+            )
+          }
           curText += this.advance()
         }
       } else if (ch === '.') {
         // DOT: flush current segment (or error if not started)
         const dotCol = this.col
-        pendingWs = ''
         if (!curStarted) {
-          throw new ParseError('empty segment in path', startLine, dotCol)
+          if (lastDot === null || pendingWs === '') {
+            throw new ParseError('empty segment in path', startLine, dotCol)
+          }
+          // Only whitespace between two dots: an element of its own.
         }
+        curText += pendingWs
+        pendingWs = ''
         segments.push({ text: curText, line: curLine, col: curCol })
         curText = ''
         curStarted = false
-        curLine = 0
-        curCol = 0
+        // The next element starts right after the dot, whitespace included.
+        curLine = startLine
+        curCol = dotCol + 1
         lastDot = [startLine, dotCol]
         this.advance()
       } else if (isHoconNewline(ch)) {
