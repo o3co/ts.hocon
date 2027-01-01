@@ -32,6 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([xx.hocon#204](https://github.com/o3co/xx.hocon/issues/204)),** as in
   Lightbend and as in a key: `${-b}` finds what `-b = 1` sets. It used to be a
   parse error unless a digit followed the `-`.
+- **A triple-quoted string may be a key and an `include` path
+  ([xx.hocon#207](https://github.com/o3co/xx.hocon/issues/207)),** as in
+  Lightbend and go.hocon: `"""a""" = 1` is `a = 1`, and `include """x.conf"""`
+  includes `x.conf`. Both used to be a parse error.
 - **BREAKING: `resolveWith` looks substitutions up in the source only
   ([xx.hocon#202](https://github.com/o3co/xx.hocon/issues/202)),** as
   Lightbend does. It used to look in the receiver first: with the receiver
@@ -381,10 +385,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   character U+0009 in quoted string; use a backslash escape (\u0009)`.
   **Workaround**: write the character as an escape (`\t`, `\r`, `\b`, `\f`
   or `\u0001`). For a value, a triple-quoted string (`"""..."""`) also
-  works and keeps control characters verbatim; a key, a `${...}` path and
-  an `include` argument have no triple-quoted form, so there the escape is the
-  only option. Unquoted
-  strings, DEL (U+007F) and C1 (U+0080–U+009F) are unchanged and still
+  works and keeps control characters verbatim. Unquoted strings, DEL (U+007F) and C1 (U+0080–U+009F) are unchanged and still
   accepted.
 - **`renderHocon()` escapes every C0 control** (xx.hocon E18 decision 5), in values
   and keys, using the five short forms `\b \f \n \r \t` and lowercase `\u00xx`
@@ -395,8 +396,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`renderHocon()` never triple-quotes a key** (xx.hocon E18 decision 3): a
   key that cannot be bare always takes the escaped double-quoted form, so a
   key containing LF renders as `"multi\nline key"`. Before, it was
-  triple-quoted, which the parser rejects as a key, so the output did not
-  parse back.
+  triple-quoted, which no release up to 1.14.x reads back as a key.
 - **BREAKING (S8.1): `:` or `=` after a value is a parse error**
   ([#261](https://github.com/o3co/ts.hocon/issues/261)), as in Lightbend
   1.4.10, go.hocon and py.hocon: `a = x:y`, `a = x = y`, `a = 1:2`,
