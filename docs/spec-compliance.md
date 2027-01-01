@@ -285,7 +285,7 @@ Section headings (S1–S26) match the template exactly for cross-impl matrix ali
 ## S11. Path expressions
 
 - **S11.1** `.` outside quoted is a path separator — §Path expressions (L483)
-  tests: tests/parser.test.ts:34; tests/lightbend/testdata/equiv01/path-keys.conf (fixture)
+  tests: tests/parser.test.ts:34; tests/lightbend/testdata/equiv01/path-keys.conf (fixture); tests/whitespace-next-to-dot-in-substitution.test.ts
   status: ✅
 - **S11.2** `.` inside quoted is literal — §Path expressions (L484)
   tests: tests/parser.test.ts:41; tests/lightbend/testdata/subst-tokenize/st03-quoted-dot-in-key.conf (fixture)
