@@ -17,7 +17,6 @@ import {
   resolveWithTree,
   stripPlaceholders,
   treeFromValue,
-  treeKeyShape,
   valContainsPlaceholders,
   withFallbackTree,
 } from './internal/resolver/resolver.js'
@@ -52,13 +51,6 @@ export class Config {
    * kept stack's top object only where the key's stack ignores fallbacks).
    */
   private readonly _kept: boolean
-  /**
-   * @internal resolveWith: the receiver's key shape (E12 decision 9, the one
-   * resolveWith keeps to), which a path read through a kept stack
-   * keeps to as well.
-   */
-  private readonly _shape: (HoconValue & { kind: 'object' }) | undefined
-
   constructor(
     private readonly root: HoconValue & { kind: 'object' },
     opts?: {
@@ -69,7 +61,6 @@ export class Config {
       pending?: HoconValue & { kind: 'object' }
       resolveOpts?: InternalResolveOptions
       kept?: boolean
-      shape?: HoconValue & { kind: 'object' }
     }
   ) {
     this._resolved = opts?.resolved ?? true
@@ -79,7 +70,6 @@ export class Config {
     this._pendingView = opts?.pending
     this._resolveOpts = opts?.resolveOpts
     this._kept = opts?.kept ?? false
-    this._shape = opts?.shape
   }
 
   /** Returns true when the Config's value tree contains no unresolved
@@ -412,7 +402,6 @@ export class Config {
         parseBaseDir: this._parseBaseDir,
         originDescription: this._originDescription,
         kept: this._kept,
-        shape: this._shape,
       })
     }
     const tree = this._resObjRoot
@@ -454,15 +443,34 @@ export class Config {
   }
 
   /**
-   * Resolves receiver substitutions using source as lookup context.
-   * Source's keys are NOT merged into the result — differs from
-   * `this.withFallback(source).resolve()` which includes source keys.
+   * Resolves substitutions by looking them up in `source`.
+   *
+   * Each `${...}` of this config is replaced by the value `source` has at its
+   * path, or else by the environment's. This config's own value at that path
+   * is **not** read (as in Lightbend), and no key of `source` is added to the
+   * result: it has the keys of this config, and those inside the values that
+   * were put in.
+   *
+   * ```ts
+   * const cfg = parseStringWithOptions('x = ${a}\na = 1', { resolveSubstitutions: false })
+   * cfg.resolveWith(parse('a = 2\nb = 3')).toObject() // { x: 2, a: 1 }
+   * ```
+   *
+   * A look-back is not looked up in `source`: in `a = [1]` followed by
+   * `a = ${a} [2]` or `a += 2`, it reads this config's earlier value.
+   *
+   * To read this config's own values too, pass them as the source:
+   * `cfg.resolveWith(cfg.withFallback(source).resolve())`.
+   *
+   * Under `allowUnresolved`, a required substitution that is not found stays
+   * unresolved, an optional one is left out. The result is a config like any
+   * other: a later resolve looks up what is left in it.
    *
    * Precondition (E12 decision 10): source must be resolved. If
    * source.isResolved() is false, throws NotResolvedError.
    *
    * On an already-resolved receiver, resolveWith is a no-op (returns an
-   * equivalent resolved Config, source keys not included).
+   * equivalent resolved Config).
    *
    * E12 decisions 9, 10.
    *
@@ -474,19 +482,14 @@ export class Config {
       throw new NotResolvedError('source')
     }
     if (this._resolved) {
-      // Idempotent: already resolved — source keys not included.
+      // Idempotent: already resolved.
       return new Config(this.root, {
         resolved: true,
         parseBaseDir: this._parseBaseDir,
         originDescription: this._originDescription,
         kept: this._kept,
-        shape: this._shape,
       })
     }
-
-    // An unresolved Config always holds its tree.
-    const receiverTree = this._resObjRoot!
-    const srcTree = treeFromValue(source.root)
 
     const resolveOpts: InternalResolveOptions = {
       ...(this._resolveOpts ?? { env: {}, baseDir: undefined, readFileSync: () => { throw new Error('no files') } }),
@@ -495,33 +498,16 @@ export class Config {
       originDescription: this._originDescription,
     }
 
-    // Keep only paths that exist in the receiver's shape (E12 decision 9),
-    // built from the receiver's tree: this.root omits placeholder keys, which
-    // would wrongly filter them out even after the source resolved them. The
-    // result is filtered while it is converted, so source-only keys are never
-    // built, and its size bound counts only what is returned (ts#250).
-    const shape = treeKeyShape(receiverTree)
-    const filtered = guardResolve(() => resolveWithTree(receiverTree, srcTree, resolveOpts, shape), this._originDescription)
-
-    // Under allowUnresolved, strip what is still unresolved (as resolve() does).
-    if (opts.allowUnresolved) {
-      const { stripped, hadPlaceholders } = stripPlaceholders(filtered)
-      return new Config(stripped, {
-        resolved: !hadPlaceholders,
-        parseBaseDir: this._parseBaseDir,
-        originDescription: this._originDescription,
-        resObjRoot: hadPlaceholders ? receiverTree : undefined,
-        pending: hadPlaceholders ? filtered : undefined,
-        resolveOpts: hadPlaceholders ? resolveOpts : undefined,
-        kept: true,
-        shape,
-      })
-    }
-
-    return new Config(filtered, {
-      resolved: true,
+    // An unresolved Config always holds its tree.
+    const { resolved, left } = guardResolve(() => resolveWithTree(this._resObjRoot!, source.root, resolveOpts), this._originDescription)
+    return new Config(left === undefined ? resolved : stripPlaceholders(resolved).stripped, {
+      resolved: left === undefined,
       parseBaseDir: this._parseBaseDir,
       originDescription: this._originDescription,
+      resObjRoot: left,
+      pending: left === undefined ? undefined : resolved,
+      resolveOpts: left === undefined ? undefined : resolveOpts,
+      kept: opts.allowUnresolved === true,
     })
   }
 
@@ -637,7 +623,6 @@ export class Config {
    */
   private _probe(segments: readonly string[]): ReturnType<typeof probe> | undefined {
     if (!this._kept) return undefined
-    if (this._shape !== undefined && !inShape(this._shape, segments)) return { missing: true }
     return probe(this._pending ?? this.root, segments)
   }
 
@@ -678,8 +663,6 @@ export class Config {
   private _subtreeHasPlaceholders(path: string): boolean {
     const tree = this._pending
     if (!tree) return false
-    // After resolveWith, a path the receiver does not have is missing, not unresolved.
-    if (this._shape !== undefined && !inShape(this._shape, splitConfigPath(path))) return false
     let cur: unknown = tree
     for (const seg of splitConfigPath(path)) {
       const o = cur as HoconValue
@@ -836,18 +819,6 @@ function guardResolve<T>(fn: () => T, origin: string | undefined): T {
  * renderHoconAsJSON — renders a resolved HoconValue tree as canonical JSON
  * (sorted-key objects, no whitespace). Used by _renderJSONForTest.
  */
-/** Whether `segs` stays inside a receiver's key shape (below a non-object leaf, anything goes). */
-function inShape(shape: HoconValue & { kind: 'object' }, segs: readonly string[]): boolean {
-  let cur: HoconValue = shape
-  for (const seg of segs) {
-    if (cur.kind !== 'object') return true
-    const next = cur.fields.get(seg)
-    if (next === undefined) return false
-    cur = next
-  }
-  return true
-}
-
 function renderHoconAsJSON(root: HoconValue): string {
   // Iterative (postOrder): children are rendered first; an object's keys are sorted.
   return postOrder<HoconValue, string>(

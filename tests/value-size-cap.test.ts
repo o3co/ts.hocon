@@ -110,8 +110,8 @@ describe.sequential('value size: at most MAX_VALUE_CONTAINERS objects and lists'
     const opts = { env: {}, baseDir: undefined, readFileSync: (): string => { throw new Error('no files') } }
     // root, a, a.b, l, l[0], c (a copy of a), c.b: 7.
     const value = () => new SubstitutionResolver(buildTree(parseTokens(tokenize('a = {b = {}}\nl = [[1]]\nc = ${a}\n')), opts), opts).resolve()
-    expect(toHocon(value(), 0, { maxReturned: 7 }).kind).toBe('object')
-    expect(() => toHocon(value(), 0, { maxReturned: 6 })).toThrow(new ValueSizeError(6))
+    expect(toHocon(value(), 0, 7).kind).toBe('object')
+    expect(() => toHocon(value(), 0, 6)).toThrow(new ValueSizeError(6))
   })
 
   it('exactly CAP loads; one more is the typed error', () => {
@@ -136,7 +136,7 @@ describe.sequential('value size: at most MAX_VALUE_CONTAINERS objects and lists'
 })
 
 // The cap counts the value each entry point returns (as the 1.14.x patch
-// does): after resolveWith's receiver filter, and under allowUnresolved after
+// does): for resolveWith without the source, and under allowUnresolved after
 // stripping. A value the resolver shares is built once and counted per place.
 describe.sequential('value size: what is counted is the returned value', () => {
   // e, l1 and l2 of `shared`: 124 with the root.
@@ -158,7 +158,7 @@ describe.sequential('value size: what is counted is the returned value', () => {
 
   it('resolveWith: source-only keys are not counted (a CAP-container source, a 2-key receiver)', () => {
     under(() => {
-      // 900 + 99 + 1 (a) = CAP in the source; counting the merged lookup tree would add x: CAP + 1.
+      // 900 + 99 + 1 (a) = CAP in the source; counting both documents would add x: CAP + 1.
       const src = parse(`${shared(99)}\na = {}\nb = 1`, { env: {} })
       expect(containers(src.getValue(''))).toBe(CAP)
       expect(JSON.stringify(unresolved('x = ${a}\ny = ${b}').resolveWith(src).toObject())).toBe('{"x":{},"y":1}')
@@ -200,7 +200,7 @@ describe.sequential('value size: what is counted is the returned value', () => {
       const dropped = `\nu = \${missing}\nzz = [${refs(L2, 3)}, \${missing}]` // 334 dropped, not counted
       expect(outcome(() => unresolved(shared(100) + dropped).resolve({ allowUnresolved: true }))).toBe('loads, isResolved false')
       expect(outcome(() => unresolved(shared(101) + dropped).resolve({ allowUnresolved: true }))).toBe(TOO_LARGE)
-      // and resolveWith under allowUnresolved: filtered first, then stripped
+      // and resolveWith under allowUnresolved
       const au = (extra: string) => outcome(() => unresolved(recv(`u = \${missing}\nzz = [${L2}, \${missing}]\n${extra}`)).resolveWith(src3(), { allowUnresolved: true }))
       expect(au('')).toBe('loads, isResolved false')
       expect(au('z = {}')).toBe(TOO_LARGE)

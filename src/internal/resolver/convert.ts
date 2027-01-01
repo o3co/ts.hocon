@@ -41,9 +41,10 @@ export class Placeholder {
 /**
  * A public value as a model value. A string counts as quoted, as in
  * Lightbend's `fromAnyRef` and `.properties` parsing, unless a resolve made it
- * from an unquoted one.
+ * from an unquoted one. `copied`: a source whose values substitutions copy, so
+ * none of its objects ignores fallbacks (§5.5).
  */
-export function fromHocon(v: HoconValue, path: Path): Val {
+export function fromHocon(v: HoconValue, path: Path, copied = false): Val {
   // Each field's path is a function of its parent's (PathSource), made only
   // if something reads it, so a deep tree costs O(1) per slot, not a copied
   // path per slot (a nested chain's n²/2 slots would otherwise cost O(n³)).
@@ -66,7 +67,7 @@ export function fromHocon(v: HoconValue, path: Path): Val {
         const kid = kids[i++]!
         fields.set(k, new Slot(k, [kid.v], kid.path))
       }
-      return { v: new Obj(fields, IGNORES_FALLBACKS.has(x)), path: p }
+      return { v: new Obj(fields, !copied && IGNORES_FALLBACKS.has(x)), path: p }
     },
   ).v
 }
@@ -78,8 +79,8 @@ function childPath(parent: PathSource, key: string): PathSource {
 }
 
 /** A resolved public object as a model tree (complete before it is frozen). */
-export function treeFromHocon(o: HoconObject, path: Path = []): Obj {
-  return fromHocon(o, path) as Obj
+export function treeFromHocon(o: HoconObject, path: Path = [], copied = false): Obj {
+  return fromHocon(o, path, copied) as Obj
 }
 
 /**
@@ -115,24 +116,6 @@ export function postOrder<T, R>(
 }
 
 /**
- * How a resolve result is converted for an entry point (ts#250): the
- * receiver's key shape to keep (resolveWith, E12 decision 9), and the most
- * objects and lists the returned value may hold.
- */
-export type Conversion = {
-  /** Keep only these keys (a field whose shape is not an object keeps its whole value). */
-  readonly shape?: HoconObject
-  /**
-   * The most objects and lists in the value the entry point returns, counted
-   * once per place, the root included: under allowUnresolved after stripping
-   * (an object keeps its resolved fields; any other value holding a
-   * placeholder is dropped whole and is not counted). Past it a
-   * {@link ValueSizeError}.
-   */
-  readonly maxReturned: number
-}
-
-/**
  * A resolve result as public values. Under `allowUnresolved` the result may
  * still hold unresolved parts; each becomes a {@link Placeholder} (cast to
  * `HoconValue`: callers strip or detect them with
@@ -142,28 +125,31 @@ export type Conversion = {
  * several substitutions) is converted once and shared in the public tree too,
  * so building costs the distinct values only; sizes and depths are still
  * counted per place. `above` is how deep `root` sits (its levels count against
- * MAX_VALUE_DEPTH). With `conv`, only the receiver's shape is converted, and
- * the returned value is held to its size bound.
+ * MAX_VALUE_DEPTH).
+ *
+ * `maxReturned` is the most objects and lists in the value an entry point
+ * returns (ts#250), counted once per place, the root included: under
+ * allowUnresolved after stripping (an object keeps its resolved fields; any
+ * other value holding a placeholder is dropped whole and is not counted). Past
+ * it a {@link ValueSizeError}.
  */
-export function toHocon(root: Val, above = 0, conv?: Conversion): HoconValue {
+export function toHocon(root: Val, above = 0, maxReturned?: number): HoconValue {
   // A converted value with its size per place: `full` objects and lists,
   // `kept` of them by stripping (an object), whether it holds a placeholder,
   // and its height (objects and lists on its deepest path).
   type Built = { readonly v: HoconValue; readonly full: number; readonly kept: number; readonly ph: boolean; readonly height: number }
-  type Node = { readonly v: Val; readonly shape: HoconObject | undefined; readonly depth: number; hit?: Built }
+  type Node = { readonly v: Val; readonly depth: number; hit?: Built }
   const limit = MAX_VALUE_DEPTH - above
-  const memo = new Map<Val, Built>() // values converted without a shape
+  const memo = new Map<Val, Built>()
   // Past MAX_VALUE_DEPTH is reported after the size: a value both too deep
   // and too large is "too large", as in 1.14.x, which has no depth bound.
   let tooDeep = false
-  const keys = (o: Obj, shape: HoconObject | undefined): Array<readonly [string, Slot]> =>
-    shape === undefined ? [...o.fields] : [...o.fields].filter(([k]) => shape.fields.has(k))
   const result = postOrder<Node, Built>(
-    { v: root, shape: conv?.shape, depth: 1 },
+    { v: root, depth: 1 },
     (node) => {
-      const { v, shape, depth } = node
+      const { v, depth } = node
       if (!(v instanceof Lst || v instanceof Obj)) return undefined
-      const hit = shape === undefined ? memo.get(v) : undefined
+      const hit = memo.get(v)
       if (hit !== undefined) {
         // shared: built once; here it sits `depth` deep
         if (depth + hit.height - 1 > limit) tooDeep = true
@@ -171,17 +157,13 @@ export function toHocon(root: Val, above = 0, conv?: Conversion): HoconValue {
         return undefined
       }
       if (depth > limit) tooDeep = true
-      if (v instanceof Lst) return v.items.map((i) => ({ v: i, shape: undefined, depth: depth + 1 }))
+      if (v instanceof Lst) return v.items.map((i) => ({ v: i, depth: depth + 1 }))
       const kids: Node[] = []
-      for (const [k, s] of keys(v, shape)) {
-        if (s.stack.length !== 1) continue
-        const sub = shape?.fields.get(k)
-        kids.push({ v: s.stack[0]!, shape: sub !== undefined && sub.kind === 'object' ? sub : undefined, depth: depth + 1 })
-      }
+      for (const s of v.fields.values()) if (s.stack.length === 1) kids.push({ v: s.stack[0]!, depth: depth + 1 })
       return kids
     },
     (node, kids) => {
-      const { v, shape } = node
+      const { v } = node
       if (node.hit !== undefined) return node.hit
       let b: Built
       if (v instanceof Scalar) {
@@ -199,7 +181,7 @@ export function toHocon(root: Val, above = 0, conv?: Conversion): HoconValue {
         let ph = false
         let height = 1
         let i = 0
-        for (const [k, s] of keys(v, shape)) {
+        for (const [k, s] of v.fields) {
           if (s.stack.length !== 1) {
             fields.set(k, new Placeholder(s.stack) as unknown as HoconValue)
             ph = true
@@ -219,11 +201,11 @@ export function toHocon(root: Val, above = 0, conv?: Conversion): HoconValue {
       } else {
         b = { v: new Placeholder(v) as unknown as HoconValue, full: 0, kept: 0, ph: true, height: 0 }
       }
-      if (shape === undefined && (v instanceof Lst || v instanceof Obj)) memo.set(v, b)
+      if (v instanceof Lst || v instanceof Obj) memo.set(v, b)
       return b
     },
   )
-  if (conv !== undefined && result.kept > conv.maxReturned) throw new ValueSizeError(conv.maxReturned)
+  if (maxReturned !== undefined && result.kept > maxReturned) throw new ValueSizeError(maxReturned)
   if (tooDeep) throw new NestingError(undefined, 'value')
   return result.v
 }

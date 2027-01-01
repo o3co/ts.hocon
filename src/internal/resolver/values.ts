@@ -602,6 +602,11 @@ export class Subst {
     readonly line = 0,
     readonly col = 0,
     readonly root?: Subst,
+    /**
+     * Nothing defines it, whatever the document holds at its path, so it is
+     * not looked up: set by `replace.ts`, never by a parse.
+     */
+    readonly isUndefined = false,
   ) {
     this.markerId = root === undefined ? `${this.id}` : `${root.id}@${pathKey(path)}`
   }

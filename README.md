@@ -225,6 +225,8 @@ result.has('key')    // false — source keys excluded
 result.getString('r') // "val"
 ```
 
+`resolveWith` replaces each `${...}` of the receiver by the value the source has at that path (or else the environment's). The receiver's own value there is not read, as in Lightbend; to look there too, pass `receiver.withFallback(source).resolve()` as the source.
+
 `ResolveOptions`:
 
 | Option | Type | Default | Description |
