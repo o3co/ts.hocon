@@ -100,11 +100,11 @@ export function fallbackInto(slot: Slot, top: Stack): void {
   const t = top[0]!
   const e = slot.top
   if (t instanceof Obj && e instanceof Obj) {
-    // F5. An object an included document brought is frozen (that document
-    // was built on its own), and may answer "resolved" from a cache, so it is
-    // copied before anything is written into it.
+    // F5. A frozen object is not the builder's (an included document's, or
+    // the source's of a resolveWith), and may answer "resolved" from a cache,
+    // so it is copied before anything is written into it.
     if (e.frozen) {
-      const copy = new Obj(new Map(e.fields), e.flag, false)
+      const copy = new Obj(new Map([...e.fields].map(([k, s]) => [k, ownSlot(s)])), e.flag, false)
       slot.stack = [copy]
       mergeInto(copy, t)
     } else {
@@ -123,15 +123,21 @@ export function fallbackInto(slot: Slot, top: Stack): void {
  * F5 at parse time, in place: `t` merged into `e`, the result `merge(t, e)`
  * gives. A key in both gets `fallback(t.k, e.k)` on e's slot; a key only in
  * `t` is appended with t's slot, so existing keys keep their position. The
- * flag is e's. Both are objects the builder owns and drops `t` afterwards.
+ * flag is e's. The builder owns `e`, and drops `t` afterwards unless `t` is
+ * frozen, whose slots are copied.
  */
 function mergeInto(e: Obj, t: Obj): void {
   const fields = e.fields
   for (const [k, ts] of t.fields) {
     const es = fields.get(k)
-    if (es === undefined) fields.set(k, ts)
+    if (es === undefined) fields.set(k, t.frozen ? ownSlot(ts) : ts)
     else fallbackInto(es, ts.stack)
   }
+}
+
+/** A copy of a frozen object's slot, for the builder to write into. */
+function ownSlot(s: Slot): Slot {
+  return new Slot(s.key, s.stack, s.pathSource, s.synth)
 }
 
 /** `t` with the flag set (F6), sharing nothing a later write could change. */

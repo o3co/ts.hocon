@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING: `resolveWith` looks substitutions up in the source only
+  ([xx.hocon#202](https://github.com/o3co/xx.hocon/issues/202)),** as
+  Lightbend does. It used to look in the receiver first: with the receiver
+  `x = ${a}`, `a = 1`, a source `a = 2` gave `x = 1`, and a source without `a`
+  too. Now `x` is 2, and without `a` in the source it is a `ResolveError`
+  (for `${?a}`, `x` is left out).
+  - The source's own value at a key of the receiver is never merged in:
+    `a.x = ${?m}` with a source `a.x = 2` and no `m` gives `a = {}`.
+  - A look-back still reads the receiver's own earlier value: `a = [1]`,
+    `a += 2` is `[1, 2]` whatever the source holds.
+  - After a partial `resolveWith` (`allowUnresolved: true`) the values found are
+    in place, and optional substitutions not found are left out. A later
+    resolve looks up what is left in the result and its fallbacks.
+
+  **Workaround**: to look up in the receiver too, pass both as the source:
+  `cfg.resolveWith(cfg.withFallback(source).resolve(opts), opts)`.
 - **BREAKING: an include that is not closed, or that is followed by
   something else on its line, is a `ParseError`
   ([xx.hocon#129](https://github.com/o3co/xx.hocon/issues/129)).** Most of
@@ -167,8 +183,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `1`, `b.y` is `NotResolvedError`). Any other value kept unresolved is
   `NotResolvedError`, and an unresolved sibling does not matter. A path below
   a scalar or a list is a type error too, on every result resolved with
-  `allowUnresolved`. `has`, `get` and `getValue` read the same scalars, and
-  after `resolveWith` a path keeps to the receiver's keys.
+  `allowUnresolved`. `has`, `get` and `getValue` read the same scalars.
 
   A document list that a restricted lookup returns raw and that one merge
   meets twice is merged once (resolution-model §11 J10 [o3co]): `a = ${c.y}`,
@@ -183,8 +198,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   may start at most 100,000 lookups and build at most 10,000 weight units per
   value of the document (a value weighs 1, plus 1 per 16 UTF-8 bytes of scalar
   text; keys weigh nothing; under `allowUnresolved` an unresolved value weighs
-  1 plus what it keeps; for `resolveWith` the receiver's values and the
-  source's count). Past either limit it fails with the new exported
+  1 plus what it keeps). Past either limit it fails with the new exported
   `ResolutionLimitError` (its message contains "resolution limit exceeded
   after a cycle break", after the origin description when one is given), a
   subclass of `ResolveError`; no optional substitution catches it. It
@@ -216,8 +230,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ParseError`, as before. **Workaround**: shorten the chain.
 - Every other walk of a value tree no longer uses the engine's stack either,
   so its outcome no longer depends on how deep the caller already is:
-  `withFallback`, `resolveWith` (the merge, the receiver's key shape and the
-  filter by it), the pending view of an unresolved Config, `renderHocon`,
+  `withFallback`, `resolveWith`, the pending view of an unresolved Config, `renderHocon`,
   `fromMap`, `fromYamlValue` and the zod `validate` / `getValidated`.
   `fromMap` and `fromYamlValue` take at most 3,000 levels of objects and lists
   as well, the root included, and fail past that with a `ConfigError`
@@ -260,9 +273,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   node still ends in the value bound's "or contains a cycle" error.
 - **The value a resolve returns holds at most 5,000,000 objects and lists**
   (ts#250), counted once per place, the root included: what `parse`,
-  `resolve()` and `resolveWith()` return — after `resolveWith` keeps the
-  receiver's keys, and under `allowUnresolved` after the unresolved parts are
-  stripped (what stripping drops is not counted). Past that the resolve
+  `resolve()` and `resolveWith()` return — under `allowUnresolved` after the
+  unresolved parts are stripped (what stripping drops is not counted). Past that the resolve
   fails with a `ResolveError` ("resolved value too large: more than 5000000
   objects and lists", after the origin description): substitutions can build
   a value whose size is quadratic in the document (`w_i = ${s_i} ${s_i}` /

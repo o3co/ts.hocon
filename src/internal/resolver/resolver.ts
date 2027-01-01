@@ -18,6 +18,7 @@ import type { AstNode } from '../parser/ast.js'
 import { Placeholder, pendingView, postOrder, sameMarks, toHocon, treeFromHocon, valContainsPlaceholders } from './convert.js'
 import { IncludeLoader } from './include-loader.js'
 import { fallback } from './merge.js'
+import { replace } from './replace.js'
 import { buildDocument, runAsync, runSync } from './structure-builder.js'
 import { SubstitutionResolver } from './substitution-resolver.js'
 import type { ResolveOptions } from './types.js'
@@ -64,7 +65,7 @@ export async function buildTreeAsync(ast: AstNode, opts: ResolveOptions): Promis
  * may hold {@link Placeholder} values.
  */
 export function resolveTree(tree: Tree, opts: ResolveOptions): HoconObject {
-  return named(opts.originDescription, () => toHocon(new SubstitutionResolver(tree, opts).resolve(), 0, { maxReturned: valueContainerLimit() }) as HoconObject)
+  return named(opts.originDescription, () => toHocon(new SubstitutionResolver(tree, opts).resolve(), 0, valueContainerLimit()) as HoconObject)
 }
 
 /** `fn()`, with the origin description on a nesting- or size-bound error (as on every other resolve error). */
@@ -83,14 +84,16 @@ export function pendingOf(tree: Tree, origin: string | undefined): HoconObject {
 }
 
 /**
- * Phase 2 for `resolveWith`: the receiver resolved with the source as its
- * fallback for lookups (the caller keeps only the receiver's keys). The §10.3
- * weight budget counts the receiver's values plus the source's, each as its
- * own root, not the merged lookup tree's.
+ * Phase 2 for `resolveWith`: the receiver resolved with each substitution
+ * looked up in `source` instead of the receiver. If something is left
+ * unresolved (`allowUnresolved`), also the tree of the result, in which what
+ * was found is in place.
  */
-export function resolveWithTree(receiver: Tree, source: Tree, opts: ResolveOptions, shape: HoconObject): HoconObject {
-  const merged = withFallbackTree(receiver, source)
-  return named(opts.originDescription, () => toHocon(new SubstitutionResolver(merged, opts, [receiver, source]).resolve(), 0, { shape, maxReturned: valueContainerLimit() }) as HoconObject)
+export function resolveWithTree(receiver: Tree, source: HoconObject, opts: ResolveOptions): { resolved: HoconObject; left: Tree | undefined } {
+  const src = treeFromHocon(source, [], true)
+  const env = opts.useSystemEnvironment !== false ? opts.env : undefined
+  const resolved = resolveTree(replace(receiver, src, env, 'resolving'), opts)
+  return { resolved, left: valContainsPlaceholders(resolved) ? replace(receiver, src, env, 'keeping') : undefined }
 }
 
 /** Both phases, as the default `parse` does. */
@@ -119,7 +122,7 @@ export function withFallbackTree(receiver: Tree, fallbackTree: Tree): Tree {
   return top
 }
 
-/** A resolved object as a tree (for `withFallback` / `resolveWith`). */
+/** A resolved object as a tree (for `withFallback`). */
 export function treeFromValue(value: HoconObject): Tree {
   const tree = treeFromHocon(value)
   freeze(tree)
@@ -132,29 +135,6 @@ export function treeFromValue(value: HoconObject): Tree {
  */
 export function partialRoot(tree: Tree): HoconObject {
   return stripPlaceholders(pendingView(tree)).stripped
-}
-
-/**
- * The keys a tree defines, for `resolveWith` (E12 decision 9). A key whose top
- * assignment is an object is walked into (adjacent object assignments are
- * already one merged object); any other key is a null, which keeps its whole
- * resolved value: a field whose top is an object keeps only the keys written
- * in it, and a field whose top is a substitution keeps everything the
- * substitution brings in.
- */
-export function treeKeyShape(tree: Tree): HoconObject {
-  return postOrder<Obj, HoconObject>(
-    tree,
-    (o) => [...o.fields.values()].map((s) => s.stack[0]).filter((top): top is Obj => top instanceof Obj),
-    (o, kids) => {
-      const fields = new Map<string, HoconValue>()
-      let i = 0
-      for (const [k, s] of o.fields) {
-        fields.set(k, s.stack[0] instanceof Obj ? kids[i++]! : { kind: 'scalar', raw: '', valueType: 'null' })
-      }
-      return { kind: 'object', fields }
-    },
-  )
 }
 
 /**

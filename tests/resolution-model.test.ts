@@ -131,13 +131,11 @@ describe('environment cases (§4.4, §7.2, J2, J5)', () => {
 })
 
 describe('deferred API on top of the stacks (§8)', () => {
-  it('resolveWith keeps only the receiver\'s keys for a stacked field', () => {
-    // The receiver's `a` has two assignments; its key shape is the union of
-    // its object entries, so the source's own `a.q` is not copied (E12
-    // decision 9).
+  it('resolveWith adds no key of the source to a stacked field', () => {
+    // The source's own `a` is not merged into the receiver's (E12 decision 9).
     const receiver = deferred('a = ${x}\na = {p = 1}')
     const source = fromMap({ a: { q: 2, p: 0 }, x: { y: 1 } })
-    expect(receiver.resolveWith(source).toObject()).toEqual({ a: { p: 1 } })
+    expect(receiver.resolveWith(source).toObject()).toEqual({ a: { y: 1, p: 1 } })
   })
 
   it('resolveWith keeps what a receiver substitution brings in', () => {
@@ -234,23 +232,14 @@ describe('allowUnresolved (§8.2)', () => {
     expect(cfg.has('b.y')).toBe(false)
     expect(() => cfg.getValue('b.y')).toThrow(NotResolvedError)
   })
-  it('resolveWith: a path read through a kept stack keeps to the receiver\'s keys', () => {
-    const src = parse('src = {extra = 2}\n', { env: {} })
+  it('resolveWith: a path read through a kept stack reads what was put in, not the source', () => {
+    const src = parse('src = {extra = 2}\nb = {y = 3}\n', { env: {} })
     const cfg = deferred('b = ${missing}\nb = ${src}\nb = {x = 1}').resolveWith(src, PARTIAL)
     expect(probeOf(cfg, 'b.x')).toBe('1')
-    expect(probeOf(cfg, 'b.extra')).toBe('missing')
-    expect(cfg.has('b.extra')).toBe(false)
-    expect(cfg.getValue('b.extra')).toBeUndefined()
+    expect(probeOf(cfg, 'b.extra')).toBe('2')
+    expect(probeOf(cfg, 'b.y')).toBe('NotResolved')
+    expect(probeOf(cfg, 'src')).toBe('missing')
     expect(() => cfg.getValue('b')).toThrow(NotResolvedError)
-    // The shape is E12 decision 9's (the receiver's top assignments), the one
-    // the rest of the result is filtered by: a key only an earlier assignment
-    // writes is outside it.
-    const earlier = deferred('b = {y = ${missingY}}\nb = ${missingObj}\nb = {x = 1}').resolveWith(parse('', { env: {} }), PARTIAL)
-    expect(probeOf(earlier, 'b.x')).toBe('1')
-    expect(probeOf(earlier, 'b.y')).toBe('missing')
-    const nested = deferred('b = {a = 2}\nb = ${missing}\nb = {a = {x = 1}}').resolveWith(parse('', { env: {} }), PARTIAL)
-    expect(nested.getValue('b.a.y')).toBeUndefined()
-    // A substitution on top: anything below it is the receiver's own value.
     const subst = deferred('b = {y = 2}\nb = ${obj}').resolveWith(parse('obj = {x = 1}\n', { env: {} }), PARTIAL)
     expect(subst.getNumber('b.x')).toBe(1)
   })

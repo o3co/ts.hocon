@@ -7,9 +7,8 @@
  * until the outermost active substitution frame finishes: that is the break's
  * region. While armed, a resolve may start at most {@link LOOKUP_LIMIT}
  * lookups and build at most {@link WEIGHT_PER_VALUE} × V weight units, V being
- * the number of values in the documents resolved together (the receiver and
- * the source of a `resolveWith`, each counted as its own root). Past either
- * limit it fails with {@link ResolutionLimitError}, which no optional catches.
+ * the number of values in the document. Past either limit it fails with
+ * {@link ResolutionLimitError}, which no optional catches.
  *
  * The resolver tells {@link Limits} where it is (a frame starts or ends, a
  * break is caught, a lookup starts, a join or a lookup finishes); everything
@@ -128,7 +127,7 @@ export class Limits {
   private readonly weights = new Map<Val, number>()
 
   constructor(
-    private readonly documents: readonly Obj[],
+    private readonly document: Obj,
     private readonly origin: string | undefined,
   ) {}
 
@@ -137,9 +136,7 @@ export class Limits {
       // V is a property of the document, which never changes while resolving,
       // so counting it at the first charge gives the value counted before
       // resolving.
-      let v = 0
-      for (const d of this.documents) v += documentValues(d)
-      this._budget = WEIGHT_PER_VALUE * v
+      this._budget = WEIGHT_PER_VALUE * documentValues(this.document)
     }
     return this._budget
   }

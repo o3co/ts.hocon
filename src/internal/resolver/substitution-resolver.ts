@@ -14,6 +14,7 @@
  */
 
 import { NotResolvedError, ResolveError } from '../../errors.js'
+import { fromEnv } from './env.js'
 import { Limits } from './limits.js'
 import { Memo } from './memo.js'
 import { type Restriction, Restrictions } from './restriction.js'
@@ -107,16 +108,11 @@ export class SubstitutionResolver {
   private peekGaveUp = false
   private readonly allowUnresolved: boolean
 
-  /**
-   * `documents` are the documents resolved together, which V of §10.3 counts
-   * (default: the root alone).
-   */
   constructor(
     private readonly root: Obj,
     private readonly opts: ResolveOptions,
-    documents?: readonly Obj[],
   ) {
-    this.limits = new Limits(documents ?? [root], opts.originDescription)
+    this.limits = new Limits(root, opts.originDescription)
     this.useEnv = opts.useSystemEnvironment !== false
     this.allowUnresolved = opts.allowUnresolved === true
   }
@@ -606,6 +602,7 @@ export class SubstitutionResolver {
 
   /** §6.1 (with the substitution memo of §5.1) around the lookup of §7.2. */
   private *resolveSubst(s: Subst, view: View, restrict: Restriction | undefined): Task<Result> {
+    if (s.isUndefined) return this.undefinedSubst(s)
     const hit = this.memo.subst(s)
     if (hit !== undefined) {
       const result = hit.result
@@ -652,7 +649,7 @@ export class SubstitutionResolver {
       // §5.4: what find memoized is kept if the leaf's resolution re-enters.
       mark = this.memo.mark()
       if (slot === undefined) {
-        const env = this.fromEnv(s) // step 3
+        const env = this.useEnv ? fromEnv(this.opts.env, s) : undefined // step 3
         if (env !== undefined) r = env
         else if (empty !== undefined) throw new ReEntry('empty', undefined, empty) // §6.2 (b)
         else r = this.undefinedSubst(s) // step 4
@@ -752,43 +749,6 @@ export class SubstitutionResolver {
       this.substituted.set(key, held)
     }
     return held
-  }
-
-  /** §7.2 step 3 (E17): the full dotted path first, then the original. */
-  private fromEnv(s: Subst): Val | undefined {
-    if (!this.useEnv) return undefined
-    const names = [s.path.join('.')]
-    if (s.prefixLen > 0) names.push(s.path.slice(s.prefixLen).join('.'))
-    if (s.listSuffix) {
-      // S13c: NAME_0, NAME_1, … as a list; the first name whose _0 is set wins
-      // entirely.
-      for (const base of names) {
-        if (this.envVar(`${base}_0`) === undefined) continue
-        const items: Val[] = []
-        for (let i = 0; ; i++) {
-          const v = this.envVar(`${base}_${i}`)
-          if (v === undefined) break
-          items.push(new Scalar(v, 'string', true))
-        }
-        return new Lst(items, true)
-      }
-      return undefined
-    }
-    for (const name of names) {
-      const value = this.envVar(name)
-      if (value !== undefined) return new Scalar(value, 'string', true)
-    }
-    return undefined
-  }
-
-  /**
-   * The environment variable `name`, or undefined when it is not set. Own keys
-   * only: the environment is a plain object (process.env, or the caller's
-   * `env`), so `env[name]` would answer `${?constructor}` or `${?toString}`
-   * from Object.prototype (#228).
-   */
-  private envVar(name: string): string | undefined {
-    return Object.prototype.hasOwnProperty.call(this.opts.env, name) ? this.opts.env[name] : undefined
   }
 
   /** §7.2 step 4: nothing found anywhere. */
