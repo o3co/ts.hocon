@@ -89,13 +89,34 @@ export function fallback(
  * the existing top entry and the number of entries.
  */
 export function fallbackInto(slot: Slot, top: Stack): void {
+  mergeAll([[slot, top]])
+}
+
+/** Slots, each with the entries still to be put on top of it. */
+type Merges = Array<readonly [Slot, Stack]>
+
+/**
+ * {@link fallbackInto} for each of `todo`. Iterative: the nested merges are
+ * added to `todo`, so two objects that overlap many levels deep do not nest
+ * the engine's stack.
+ */
+function mergeAll(todo: Merges): void {
+  while (todo.length > 0) {
+    const [s, t] = todo.pop()!
+    const merge = putInto(s, t)
+    if (merge !== undefined) mergeInto(merge.e, merge.t, todo)
+  }
+}
+
+/** One step of {@link fallbackInto}: the F5 merge `slot` still needs, if any. */
+function putInto(slot: Slot, top: Stack): { readonly e: Obj; readonly t: Obj } | undefined {
   if (stackIgnoresFallbacks(top)) {
     slot.stack = top // F2
-    return
+    return undefined
   }
   if (top.length > 1 || slot.depth > 1 || isPending(slot.top)) {
     slot.pushTops(top) // F3 / F4
-    return
+    return undefined
   }
   const t = top[0]!
   const e = slot.top
@@ -103,35 +124,32 @@ export function fallbackInto(slot: Slot, top: Stack): void {
     // F5. A frozen object is not the builder's (an included document's, or
     // the source's of a resolveWith), and may answer "resolved" from a cache,
     // so it is copied before anything is written into it.
-    if (e.frozen) {
-      const copy = new Obj(new Map([...e.fields].map(([k, s]) => [k, ownSlot(s)])), e.flag, false)
-      slot.stack = [copy]
-      mergeInto(copy, t)
-    } else {
-      mergeInto(e, t)
-    }
-    return
+    if (!e.frozen) return { e, t }
+    const copy = new Obj(new Map([...e.fields].map(([k, s]) => [k, ownSlot(s)])), e.flag, false)
+    slot.stack = [copy]
+    return { e: copy, t }
   }
   if (t instanceof Obj && isResolved(t)) {
     slot.stack = [flagged(t)] // F6
-    return
+    return undefined
   }
   slot.pushTops(top) // F6 (unresolved object) / F7
+  return undefined
 }
 
 /**
  * F5 at parse time, in place: `t` merged into `e`, the result `merge(t, e)`
- * gives. A key in both gets `fallback(t.k, e.k)` on e's slot; a key only in
- * `t` is appended with t's slot, so existing keys keep their position. The
- * flag is e's. The builder owns `e`, and drops `t` afterwards unless `t` is
- * frozen, whose slots are copied.
+ * gives. A key in both gets `fallback(t.k, e.k)` on e's slot, which is added
+ * to `todo`; a key only in `t` is appended with t's slot, so existing keys
+ * keep their position. The flag is e's. The builder owns `e`, and drops `t`
+ * afterwards unless `t` is frozen, whose slots are copied.
  */
-function mergeInto(e: Obj, t: Obj): void {
+function mergeInto(e: Obj, t: Obj, todo: Merges): void {
   const fields = e.fields
   for (const [k, ts] of t.fields) {
     const es = fields.get(k)
     if (es === undefined) fields.set(k, t.frozen ? ownSlot(ts) : ts)
-    else fallbackInto(es, ts.stack)
+    else todo.push([es, ts.stack])
   }
 }
 
@@ -828,6 +846,24 @@ export function consolidate(pieces: Val[], atParse: boolean, line = 0, col = 0):
         if (own !== undefined) own.chain = true // its fields are folded join by join
       }
     }
+  }
+  return out
+}
+
+/**
+ * {@link consolidate} at parse time for pieces that are objects that merge (and
+ * the whitespace rule 3 drops), or undefined when they are not. Each piece is
+ * merged into one object, so N pieces join in O(N).
+ */
+export function joinObjects(pieces: readonly Val[]): Obj | undefined {
+  const merges = (p: Val) => (p instanceof Obj ? !p.flag : isWhitespaceString(p))
+  if (!(pieces[0] instanceof Obj) || !pieces.every(merges)) return undefined
+  const out = new Obj(undefined, false, false)
+  for (const p of pieces) {
+    if (!(p instanceof Obj)) continue
+    const todo: Merges = []
+    mergeInto(out, p, todo)
+    mergeAll(todo)
   }
   return out
 }

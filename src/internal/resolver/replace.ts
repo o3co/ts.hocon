@@ -12,13 +12,14 @@
  * the field. A substitution is one when it is assigned to a field, alone or in
  * a concatenation; its path is that field or inside it; and something assigned
  * earlier may define the field (`x = ${o}`, then `x.a += 2`, too). Inside an
- * object or a list (`a = [1]`, then `a = [${a}]`) it is not: Lightbend reads
- * the source there.
+ * object it is not one for the field that holds the object, and inside a list
+ * nothing is, however deep (`a = [1]`, then `a = [${a}]`, or
+ * `a = [{ b = 1, b = ${a.b} }]`): Lightbend reads the source there.
  */
 
 import { ResolveError } from '../../errors.js'
 import { type Env, fromEnv } from './env.js'
-import { consolidate, fallbackInto } from './merge.js'
+import { consolidate, fallbackInto, joinObjects } from './merge.js'
 import { type Task, run } from './task.js'
 import { Concat, Lst, Obj, type Path, Scalar, Slot, Subst, type Val, freeze } from './values.js'
 
@@ -40,7 +41,7 @@ export type MadeFor = 'resolving' | 'keeping'
  * defines is left out, as §1.3 and §3 leave out what is missing.
  */
 export function replace(document: Obj, source: Obj, env: Env | undefined, madeFor: MadeFor): Obj {
-  const out = run(new Replace(source, env, madeFor).object(document, [], false))
+  const out = run(new Replace(source, env, madeFor).object(document, [], NOTHING))
   freeze(out)
   return out
 }
@@ -48,11 +49,14 @@ export function replace(document: Obj, source: Obj, env: Env | undefined, madeFo
 /** What is assigned to a field before the assignment the walk is in. */
 type Earlier = {
   readonly any: boolean
-  /** Something that is an object, or may become one. */
+  /** The last one is an object, or may become one: a scalar or a list hides what is assigned before it. */
   readonly object: boolean
+  /** The field is inside a list, where nothing is looked back to. */
+  readonly inList: boolean
 }
 
-const NOTHING: Earlier = { any: false, object: false }
+const NOTHING: Earlier = { any: false, object: false, inList: false }
+const IN_LIST: Earlier = { any: false, object: false, inList: true }
 
 class Replace {
   constructor(
@@ -61,17 +65,19 @@ class Replace {
     private readonly madeFor: MadeFor,
   ) {}
 
-  /** `open`: something assigned earlier may define keys of `o`. */
-  *object(o: Obj, path: Path, open: boolean): Task<Obj> {
+  /** `o`, assigned where `earlier` is what came before. */
+  *object(o: Obj, path: Path, earlier: Earlier): Task<Obj> {
     const out = new Obj(undefined, o.flag, false)
     for (const [k, s] of o.fields) {
       const p = [...path, k]
+      // For the fields of an object, only an object assigned before counts.
+      let before: Earlier = { ...earlier, any: earlier.object }
       for (const v of [...s.stack].reverse()) {
         // An assignment left out is none to look back to.
-        const slot = out.fields.get(k)
-        const earlier = slot === undefined ? { any: open, object: open } : { any: true, object: slot.stack.some(mayBeAnObject) }
-        const next: Val | undefined = yield this.value(v, p, earlier)
+        const next: Val | undefined = yield this.value(v, p, before)
         if (next === undefined) continue
+        before = { ...before, any: true, object: mayBeAnObject(next) }
+        const slot = out.fields.get(k)
         if (slot === undefined) out.fields.set(k, new Slot(k, [next], p))
         else if (this.madeFor === 'keeping' || (next instanceof Obj && slot.depth === 1 && slot.top instanceof Obj)) {
           fallbackInto(slot, [next]) // §2.2
@@ -83,15 +89,18 @@ class Replace {
 
   /** `v`, assigned to the field at `path` alone or as a piece, replaced; or undefined when it is left out. */
   private *value(v: Val, path: Path, earlier: Earlier): Task<Val | undefined> {
-    if (v instanceof Lst) return new Lst(yield this.each(v.items, path, NOTHING))
-    if (v instanceof Obj) return yield this.object(v, path, earlier.object)
+    if (v instanceof Lst) return new Lst(yield this.each(v.items, path, IN_LIST))
+    if (v instanceof Obj) return yield this.object(v, path, earlier)
     if (v instanceof Concat) {
       const pieces: Val[] = yield this.each(v.pieces, path, earlier)
       if (pieces.length === 0) return undefined
       const joined = this.madeFor === 'keeping' ? join(pieces, v) : undefined
       return joined ?? new Concat(pieces, v.fpath, v.line, v.col)
     }
-    if (v instanceof Subst) return earlier.any && path.every((k, i) => v.path[i] === k) ? v : this.subst(v)
+    if (v instanceof Subst) {
+      const lookBack = earlier.any && !earlier.inList && path.every((k, i) => v.path[i] === k)
+      return lookBack ? v : this.subst(v)
+    }
     return v
   }
 
@@ -124,7 +133,10 @@ class Replace {
   }
 }
 
+/** `v` is an object, or may become one. */
 function mayBeAnObject(v: Val): boolean {
+  // Judged by what the pieces join to (§1.3): a list makes it a list.
+  if (v instanceof Concat) return !v.pieces.some((p) => p instanceof Lst) && v.pieces.some(mayBeAnObject)
   return !(v instanceof Scalar || v instanceof Lst)
 }
 
@@ -135,6 +147,8 @@ function mayBeAnObject(v: Val): boolean {
  */
 function join(pieces: Val[], c: Concat): Val | undefined {
   if (pieces.some((p) => p instanceof Subst)) return undefined
+  const objects = joinObjects(pieces)
+  if (objects !== undefined) return objects
   let joined: Val[]
   try {
     joined = consolidate(pieces, true, c.line, c.col)

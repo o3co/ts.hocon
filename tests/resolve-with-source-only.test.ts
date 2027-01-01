@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { type Config, ResolveError, parse, parseFile } from '../src/index.js'
+import { MAX_VALUE_DEPTH } from '../src/internal/depth.js'
+import { nearlyFull } from './helpers/deep-caller.js'
 
 const ERROR = 'error'
 const ONCE = { useSystemEnvironment: false }
@@ -58,6 +60,8 @@ const LIGHTBEND: Array<[string, string, unknown]> = [
   ['x = ${m}\ny = ${x}', 'x = 3\nm = 4', { x: 4, y: 3 }],
   ['x = ${m}\nx = 5', 'a = 1', { x: 5 }],
   ['x = {y = ${m}}\nx = 5', 'a = 1', { x: 5 }],
+  // a scalar or a list hides what is assigned before it
+  ['a = {k = [1]}\na = [5]\na.k += 2', 'a.k = [7]', { a: { k: [7, 2] } }],
 ]
 
 // Lightbend has no answer here (ConfigException.BugOrBroken): a field with
@@ -77,6 +81,15 @@ const SEVERAL_ASSIGNMENTS: Array<[string, string, unknown]> = [
   ['x = ${o}\nx.k += 2', 'o = {k = [1]}\nx.k = [7]', { x: { k: [1, 2] } }],
   ['x = ${o}\nx.j.k = ${x.j.k} [2]', 'o.j.k = [1]', { x: { j: { k: [1, 2] } } }],
   ['x = {k = [1]}\nx = ${?m}\nx.k += 2', 'b = 1', { x: { k: [1, 2] } }],
+  // a scalar or a list hides what is assigned before it
+  ['a = ${o}\na = ${s}\na.k += 2', 'o.k = [1]\ns = 3\na.k = [7]', { a: { k: [7, 2] } }],
+  ['a = ${o}\na = ${s} x\na.k += 2', 'o.k = [1]\ns = y\na.k = [7]', { a: { k: [7, 2] } }],
+  ['a = ${o}\na = ${l} [1]\na.k += 2', 'o.k = [1]\nl = [3]\na.k = [7]', { a: { k: [7, 2] } }],
+  // nothing inside a list is looked back to
+  ['a = [{b = 1, b = ${?a.b}}]', 'a.b = 2', { a: [{ b: 2 }] }],
+  ['a = [{b = 1, b = ${a.b}}]', 'a.b = 2', { a: [{ b: 2 }] }],
+  ['a = [[{b = {c = 1}, b = {c = ${a.b.c}}}]]', 'a.b.c = 2', { a: [[{ b: { c: 2 } }]] }],
+  ['a = [{b = 1, b = ${a.b}}]', 'c = 2', ERROR],
 ]
 
 // Receiver, source, fallback, result: resolved with the source as far as it
@@ -93,6 +106,9 @@ const PARTLY: Array<[string, string, string, unknown]> = [
   ['x = ${o}\ny = ${m}', 'o = null\no = {k = 1}', 'x = {j = 2}\nm = 3', { m: 3, x: { j: 2, k: 1 }, y: 3 }],
   ['a = null\na = {k = ${v}}\ny = ${m}', 'v = 1', 'a = {j = 2}\nm = 3', { a: { k: 1 }, m: 3, y: 3 }],
   ['a.x = ${v}\ny = ${m}', 'a.z = 1\nv = 2', 'm = 3', { a: { x: 2 }, m: 3, y: 3 }],
+  ['x = ${o} ${p} {j = 2}\ny = ${m}', 'o = {k = 1, l = {a = 1}}\np = {k = 3, l = {b = 2}}', 'm = 1', { m: 1, x: { j: 2, k: 3, l: { a: 1, b: 2 } }, y: 1 }],
+  ['a = {k = [1]}\na = [5]\na.k += 2\nz = ${m}', 'a.k = [7]', 'm = 1', { a: { k: [7, 2] }, m: 1, z: 1 }],
+  ['a = ${o}\na = [${u}]\na.k += 2\nz = ${m}', 'o.k = [1]\na.k = [7]', 'm = 1\nu = 1', { a: { k: [7, 2] }, m: 1, u: 1, z: 1 }],
 ]
 
 describe('resolveWith (#202)', () => {
@@ -132,9 +148,11 @@ describe('resolveWith (#202)', () => {
   it.each([
     // never joined: a later value hides it
     ['x = ${a}[1]\nx = ${b}\ny = ${m}', 'a = 2\nb = 5', 'm = 3', { x: 5, y: 3, m: 3 }],
+    // a scalar or a list hides what is assigned before it
+    ['a = ${o}\na = ${s}\na.k += 2\nz = ${m}', 'o.k = [1]\ns = 3\na.k = [7]', 'm = 1', { a: { k: [7, 2] }, m: 1, z: 1 }],
     // joined once the object can be read as a list
     ['x = ${l}{ 0 = 1, 0 = ${m} }', 'l = [7]', 'm = 2', { x: [7, 2], m: 2 }],
-  ])('pieces that do not join yet are kept: %j with %j', (receiver, src, fallback, want) => {
+  ])('what is left, where Lightbend has no answer: %j with %j', (receiver, src, fallback, want) => {
     const left = deferred(receiver).resolveWith(source(src), PARTIAL)
     expect(left.withFallback(source(fallback)).resolve(ONCE).toObject()).toEqual(want)
   })
@@ -144,6 +162,14 @@ describe('resolveWith (#202)', () => {
     const left = deferred(deep).resolveWith(source('v = 1'), PARTIAL)
     const key = `x${'.a'.repeat(2000)}`
     expect(left.withFallback(source('m = 2')).resolve(ONCE).getNumber(key)).toBe(1)
+  })
+
+  it('a source value and an assignment that overlap many levels deep, from a deep caller', () => {
+    const path = '.a'.repeat(MAX_VALUE_DEPTH - 10)
+    const receiver = deferred(`x = \${o}\nx${path} = 2\ny = \${m}`)
+    const src = source(`o${path} = 1`)
+    const left = nearlyFull(() => receiver.resolveWith(src, PARTIAL))
+    expect(left.withFallback(source('m = 2')).resolve(ONCE).getNumber(`x${path}`)).toBe(2)
   })
 
   it('an included substitution reads its full path, then its own', () => {
