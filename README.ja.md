@@ -413,6 +413,9 @@ period の単位は `d`/`day`/`days`、`w`/`week`/`weeks`（日数に畳み込�
 | E19  | double の範囲を超える浮動小数点リテラル（`1e999`）はパースエラー | ✅ v1.14.0 |
 | E20  | 単位値の計算は正確な 10 進数（duration は Lightbend からの意図的な乖離） | ✅ v1.14.0 |
 | E21  | 実装が表現できない duration はエラー | ✅ v1.14.0 |
+| E22  | 単位付きの値のヘルパーで、単位の記述を必須にできる（Zod: `requireUnit`） | ✅ v1.14.3 |
+| E23  | substitution の循環は、キー名によらずドキュメントの順で解決（Lightbend からの意図的な乖離） | ✅ v1.15.0 |
+| E24  | 循環を切った後も終わらない解決は上限で止める（`ResolutionLimitError`） | ✅ v1.15.0 |
 
 E シリーズは、HOCON.md の外で o3co の各実装が共有する規約です。[`xx.hocon/docs/extra-spec-conventions.md`](https://github.com/o3co/xx.hocon/blob/main/docs/extra-spec-conventions.md) を参照してください。
 
@@ -429,19 +432,19 @@ v1.0.0 から対応（P1）:
 
 ### ts.hocon のパースコスト
 
-[Vitest bench](https://vitest.dev/guide/features.html#benchmarking)（tinybench）で計測。`pnpm bench` で再現できます。
+Apple M5 Pro 上で [Vitest bench](https://vitest.dev/guide/features.html#benchmarking)（tinybench）により計測（v1.15.0、Node.js 26）。`pnpm bench` で再現できます。
 
 | シナリオ | ops/sec | 1回あたりの時間 |
 |---|---|---|
-| 小規模設定（10キー） | ~200,000 | ~5 µs |
-| 中規模設定（100キー） | ~23,000 | ~43 µs |
-| 大規模設定（1,000キー） | ~2,100 | ~476 µs |
-| substitution 10個 | ~74,000 | ~14 µs |
-| substitution 50個 | ~14,000 | ~71 µs |
-| substitution 100個 | ~6,900 | ~145 µs |
-| ネスト深度 5 | ~210,000 | ~5 µs |
-| ネスト深度 10 | ~147,000 | ~7 µs |
-| ネスト深度 20 | ~80,000 | ~13 µs |
+| 小規模設定（10キー） | ~70,000 | ~14 µs |
+| 中規模設定（100キー） | ~8,700 | ~115 µs |
+| 大規模設定（1,000キー） | ~810 | ~1.2 ms |
+| substitution 10個 | ~24,000 | ~42 µs |
+| substitution 50個 | ~4,500 | ~221 µs |
+| substitution 100個 | ~2,100 | ~467 µs |
+| ネスト深度 5 | ~71,000 | ~14 µs |
+| ネスト深度 10 | ~47,000 | ~22 µs |
+| ネスト深度 20 | ~27,000 | ~38 µs |
 
 ### JSON.parse との比較
 
@@ -449,11 +452,11 @@ JSON.parse は V8 のネイティブ C++ 実装であり、最速の基準線で
 
 | 設定サイズ | ts.hocon | JSON.parse | 倍率 |
 |---|---|---|---|
-| 小規模（10キー） | ~198K ops/s | ~1,967K ops/s | ~10x |
-| 中規模（100キー） | ~23K ops/s | ~280K ops/s | ~12x |
-| 大規模（1,000キー） | ~2.2K ops/s | ~12K ops/s | ~5.4x |
+| 小規模（10キー） | ~70K ops/s | ~2,300K ops/s | ~33x |
+| 中規模（100キー） | ~8.6K ops/s | ~300K ops/s | ~36x |
+| 大規模（1,000キー） | ~0.83K ops/s | ~16K ops/s | ~20x |
 
-一般的なアプリケーション設定（起動時に1回読み込み）であれば、パースコストは無視できるレベルです。1,000キーの設定でも 0.5 ms 未満でパースできます。
+一般的なアプリケーション設定（起動時に1回読み込み）であれば、パースコストは無視できるレベルです。1,000キーの設定でも約 1.2 ms でパースできます。
 
 ### 他の HOCON パーサーとの比較
 

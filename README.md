@@ -418,6 +418,9 @@ Conformance against the [Lightbend HOCON specification](https://github.com/light
 | E19  | A float literal that overflows the double range (`1e999`) is a parse error | ✅ v1.14.0 |
 | E20  | Unit arithmetic is exact decimal (durations: a deliberate divergence from Lightbend) | ✅ v1.14.0 |
 | E21  | A duration the implementation cannot represent is an error | ✅ v1.14.0 |
+| E22  | Unit helpers can require the unit to be written (Zod: `requireUnit`) | ✅ v1.14.3 |
+| E23  | Substitution cycles are resolved in document order, independent of key names (a deliberate divergence from Lightbend) | ✅ v1.15.0 |
+| E24  | A resolve that keeps working after a cycle break is stopped by a limit (`ResolutionLimitError`) | ✅ v1.15.0 |
 
 The E-series items are conventions shared by the o3co implementations beyond HOCON.md; see [`xx.hocon/docs/extra-spec-conventions.md`](https://github.com/o3co/xx.hocon/blob/main/docs/extra-spec-conventions.md).
 
@@ -434,19 +437,19 @@ Supported since v1.0.0 (P1):
 
 ### ts.hocon Parsing Cost
 
-Measured with [Vitest bench](https://vitest.dev/guide/features.html#benchmarking) (tinybench). Run `pnpm bench` to reproduce.
+Measured on Apple M5 Pro (v1.15.0, Node.js 26) with [Vitest bench](https://vitest.dev/guide/features.html#benchmarking) (tinybench). Run `pnpm bench` to reproduce.
 
 | Scenario | ops/sec | Time per op |
 |---|---|---|
-| Small config (10 keys) | ~200,000 | ~5 µs |
-| Medium config (100 keys) | ~23,000 | ~43 µs |
-| Large config (1,000 keys) | ~2,100 | ~476 µs |
-| 10 substitutions | ~74,000 | ~14 µs |
-| 50 substitutions | ~14,000 | ~71 µs |
-| 100 substitutions | ~6,900 | ~145 µs |
-| Depth 5 nesting | ~210,000 | ~5 µs |
-| Depth 10 nesting | ~147,000 | ~7 µs |
-| Depth 20 nesting | ~80,000 | ~13 µs |
+| Small config (10 keys) | ~70,000 | ~14 µs |
+| Medium config (100 keys) | ~8,700 | ~115 µs |
+| Large config (1,000 keys) | ~810 | ~1.2 ms |
+| 10 substitutions | ~24,000 | ~42 µs |
+| 50 substitutions | ~4,500 | ~221 µs |
+| 100 substitutions | ~2,100 | ~467 µs |
+| Depth 5 nesting | ~71,000 | ~14 µs |
+| Depth 10 nesting | ~47,000 | ~22 µs |
+| Depth 20 nesting | ~27,000 | ~38 µs |
 
 ### Comparison with JSON.parse
 
@@ -454,11 +457,11 @@ JSON.parse is V8's native C++ implementation — the fastest possible baseline. 
 
 | Config Size | ts.hocon | JSON.parse | Ratio |
 |---|---|---|---|
-| Small (10 keys) | ~198K ops/s | ~1,967K ops/s | ~10x |
-| Medium (100 keys) | ~23K ops/s | ~280K ops/s | ~12x |
-| Large (1,000 keys) | ~2.2K ops/s | ~12K ops/s | ~5.4x |
+| Small (10 keys) | ~70K ops/s | ~2,300K ops/s | ~33x |
+| Medium (100 keys) | ~8.6K ops/s | ~300K ops/s | ~36x |
+| Large (1,000 keys) | ~0.83K ops/s | ~16K ops/s | ~20x |
 
-For typical application configs (loaded once at startup), the parsing cost is negligible — even a 1,000-key config parses in under 0.5 ms.
+For typical application configs (loaded once at startup), the parsing cost is negligible — even a 1,000-key config parses in about 1.2 ms.
 
 ### Comparison with other HOCON parsers
 
