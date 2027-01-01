@@ -177,7 +177,7 @@ Section headings (S1–S26) match the template exactly for cross-impl matrix ali
   tests: tests/lexer.test.ts:191, tests/issue68-path-empty-segment.test.ts (S8.1 describe block)
   status: ✅ — `isUnquotedStart` / `isUnquotedContinue` in src/internal/lexer/lexer.ts now exclude `` ` `` (backtick) alongside the rest of the set (xx.hocon#68, uf01–uf04 fixtures). `(` and `)` remain accepted — they are not spec-forbidden (xx.hocon#34). `+`: until v1.14.0 only a *leading* `+` (and the `+=` operator) was rejected, and a `+` inside an unquoted run was kept as text (`abc+1`, `1e+x`); it is now rejected everywhere except as the exponent sign inside a number run (E8 step 4), matching Lightbend 1.4.6 — see S8.6 and tests/s8-unquoted-starts.test.ts. `:` and `=` after a value are a parse error (#261, uf05–uf12 fixtures); until v1.14.x the parser kept them as text
 - **S8.2** `//` inside an unquoted string starts a comment — §Unquoted strings (L248)
-  tests: tests/lexer.test.ts:29
+  tests: tests/lexer.test.ts:29; tests/comment-start-in-substitution.test.ts (inside `${…}`)
   status: ✅
 - **S8.3** Initial token `true`/`false`/`null` parsed as keyword — §Unquoted strings (L250)
   tests: tests/parser.test.ts:66
