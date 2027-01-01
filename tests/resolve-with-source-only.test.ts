@@ -128,6 +128,17 @@ describe('resolveWith (#202)', () => {
     expect(src.toObject()).toEqual({ o: { k: 1, l: { a: 1 } } })
   })
 
+  // Lightbend has no answer here (ConfigException.BugOrBroken).
+  it.each([
+    // never joined: a later value hides it
+    ['x = ${a}[1]\nx = ${b}\ny = ${m}', 'a = 2\nb = 5', 'm = 3', { x: 5, y: 3, m: 3 }],
+    // joined once the object can be read as a list
+    ['x = ${l}{ 0 = 1, 0 = ${m} }', 'l = [7]', 'm = 2', { x: [7, 2], m: 2 }],
+  ])('pieces that do not join yet are kept: %j with %j', (receiver, src, fallback, want) => {
+    const left = deferred(receiver).resolveWith(source(src), PARTIAL)
+    expect(left.withFallback(source(fallback)).resolve(ONCE).toObject()).toEqual(want)
+  })
+
   it('a receiver nested as deep as a document may be', () => {
     const deep = `x = ${'{ a = '.repeat(2000)}\${v}${' }'.repeat(2000)}\ny = \${m}`
     const left = deferred(deep).resolveWith(source('v = 1'), PARTIAL)

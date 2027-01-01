@@ -139,8 +139,8 @@ function join(pieces: Val[], c: Concat): Val | undefined {
   try {
     joined = consolidate(pieces, true, c.line, c.col)
   } catch (e) {
-    if (e instanceof ResolveError) return undefined
-    throw e
+    if (!(e instanceof ResolveError)) throw e
+    return undefined
   }
   if (joined.length !== 1) return undefined
   // A join shares slots with its pieces, here the source's: frozen, a write
