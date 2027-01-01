@@ -252,6 +252,16 @@ describe('Segment positions', () => {
     expect(segs[0]).toMatchObject({ text: 'a b', col: 3 })
   })
 
+  it('whitespace after a dot is part of the element, which starts there', () => {
+    expect(substSegments('${a. b}')).toMatchObject([{ text: 'a', col: 3 }, { text: ' b', col: 5 }])
+    expect(substSegments('${a . "b"}')).toMatchObject([{ text: 'a ', col: 3 }, { text: ' b', col: 6 }])
+    expect(substSegments('${ a.  .b}')).toMatchObject([
+      { text: 'a', col: 4 },
+      { text: '  ', col: 6 },
+      { text: 'b', col: 9 },
+    ])
+  })
+
   it('empty quoted key has valid position', () => {
     // dollar-brace "": opening quote at col 3
     const segs = substSegments('${""}')

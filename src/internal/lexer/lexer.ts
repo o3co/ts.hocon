@@ -389,8 +389,7 @@ class Lexer {
         const decoded = this.readQuotedStringBody(qLine, qCol)
         curText += decoded
         if (!curStarted) {
-          curLine = qLine
-          curCol = qCol
+          if (lastDot === null) [curLine, curCol] = [qLine, qCol]
           curStarted = true
         }
       } else if (isUnquotedSubstChar(ch)) {
@@ -419,8 +418,8 @@ class Lexer {
         }
         pendingWs = ''
         if (!curStarted) {
-          curLine = startLine // always same line as ${; no newlines allowed
-          curCol = uCol
+          // always same line as ${; no newlines allowed
+          if (lastDot === null) [curLine, curCol] = [startLine, uCol]
           curStarted = true
         }
         while (this.pos < this.input.length && isUnquotedSubstChar(this.peek())) {
@@ -434,16 +433,15 @@ class Lexer {
             throw new ParseError('empty segment in path', startLine, dotCol)
           }
           // Only whitespace between two dots: an element of its own.
-          curLine = startLine
-          curCol = dotCol
         }
         curText += pendingWs
         pendingWs = ''
         segments.push({ text: curText, line: curLine, col: curCol })
         curText = ''
         curStarted = false
-        curLine = 0
-        curCol = 0
+        // The next element starts right after the dot, whitespace included.
+        curLine = startLine
+        curCol = dotCol + 1
         lastDot = [startLine, dotCol]
         this.advance()
       } else if (isHoconNewline(ch)) {
