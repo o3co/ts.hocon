@@ -418,6 +418,14 @@ class Lexer {
           curStarted = true
         }
         while (this.pos < this.input.length && isUnquotedSubstChar(this.peek())) {
+          if (this.peek() === '/' && this.peek(1) === '/') {
+            // A comment starts here (S2.1), so nothing closes the substitution
+            // (xx.hocon#200).
+            throw new ParseError(
+              "'//' starts a comment, which is not allowed inside ${...} (quote the path element to use '//' as text)",
+              startLine, this.col
+            )
+          }
           curText += this.advance()
         }
       } else if (ch === '.') {
