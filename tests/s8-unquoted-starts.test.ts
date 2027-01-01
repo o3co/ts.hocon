@@ -199,17 +199,10 @@ describe('S8.6 — unquoted-starts conformance (post-E8 amendment)', () => {
     expect(parse('a = "1+2"').getString('a')).toBe('1+2')
   })
 
-  // --- Out-of-E8-scope strict checks (unchanged) ---------------------------
+  // --- Path elements --------------------------------------------------------
   //
-  // The following rules apply to path-element composition (substitution body
-  // paths and dotted key segments), not to value-position unquoted strings.
-  // E8 amendment did not touch these — the strict rule is preserved.
-
-  // Substitution-body path-element rule: an unquoted segment beginning with
-  // '-' (not followed by a digit) inside ${...} is still a lex error.
-  it('S8.6 in substitution path: ${-foo} is rejected (path element rule)', () => {
-    expect(() => parse('x = ${-foo}')).toThrow(ParseError)
-  })
+  // S8.6 is a rule for values. A path element may start with `-`, in a key
+  // (E13) and inside ${...} (xx.hocon#204; substitution-path-strings.test.ts).
 
   // E13 amendment (xx.hocon#42): S8.6 is NOT enforced on key path segments.
   // The rule is value-position lexer-disambiguation; key paths are governed by
@@ -219,9 +212,7 @@ describe('S8.6 — unquoted-starts conformance (post-E8 amendment)', () => {
     expect(parse('a.-foo = 1').toObject()).toEqual({ a: { '-foo': 1 } })
   })
 
-  // Regression guard: parseSubstBody S8.6 check must fire only at segment
-  // start (gated on !curStarted). Quoted+unquoted concat within a segment —
-  // e.g. ${"a"-foo} building key "a-foo" — must remain accepted.
+  // A `-` after a quoted string belongs to the same element.
   it('S8.6 in substitution: ${"a"-foo} (quoted+unquoted concat) is accepted', () => {
     const input = '"a-foo" = 1\nx = ${"a"-foo}'
     expect(() => parse(input)).not.toThrow()

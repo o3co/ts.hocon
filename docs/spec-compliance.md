@@ -189,13 +189,13 @@ Section headings (S1–S26) match the template exactly for cross-impl matrix ali
   tests: tests/lightbend/testdata/equiv01/unquoted.conf (fixture)
   status: ✅
 - **S8.6** Unquoted string cannot begin with `0-9` or `-` — §Unquoted strings (L270) *(spec wording is verbatim; the implementation follows the E8 / Lightbend reading — see status note below)*
-  tests: tests/s8-unquoted-starts.test.ts (xx.hocon fixtures: 29 success — us01–us14, us16, us17–us30 — and 1 error — us15; plus 3 path-rule regressions, 9 E8 explicit assertions and the Lightbend 1.4.6 `+` table); tests/lexer.test.ts (E8 value-start positive tests for `-foo` and `123abc`)
+  tests: tests/s8-unquoted-starts.test.ts (xx.hocon fixtures: 29 success — us01–us14, us16, us17–us30 — and 1 error — us15; plus 2 path-rule regressions, 9 E8 explicit assertions and the Lightbend 1.4.6 `+` table); tests/lexer.test.ts (E8 value-start positive tests for `-foo` and `123abc`); tests/substitution-path-strings.test.ts (path elements inside `${…}`)
   status: ✅ (post-E8 amendment) — xx.hocon E8 rewritten 2026-05-20 (xx.hocon#31 / commit dd102e8) adopts Lightbend's pragmatic reading of HOCON.md L270-276 ("begin" = value-position begin, not token-position). ts.hocon now matches:
   - Value-start `-` not followed by a digit → unquoted text (was lex error). RFC 8259 JSON-number requires a digit after `-`; bare `-` / `-foo` therefore fall outside L270's disallow scope. Lightbend reference produces `{"x":"-foo"}` / `{"x":"-"}`.
   - Value-start digit-leading runs → coerced via `Number()` at the value layer (e.g. `a = 01` → `{"a": 1}`). ts.hocon has no separate `number` token kind, so coercion happens at resolve time on the unquoted token. F3 `01` BREAKING (was `"01"` string under the strict pre-E8 reading).
   - Concat-continuation after value-tokens (e.g. `b = ${a}-bar` → `"foo-bar"`) now accepted — the strict `-` reject at the main tokenize loop's unquoted-start branch has been removed (src/internal/lexer/lexer.ts).
   - `+` rejection retained in both value-start and concat-continuation positions (HOCON `+=` operator reservation).
-  - Path-element strict checks preserved (out of E8 scope): `parseSubstBody`'s segment-start `-` check (src/internal/lexer/lexer.ts) and the dotted-key segment check in `parseKey` (src/internal/parser/parser.ts) — these police path-element composition, not value-position unquoted strings. Tests `${-foo}` and `a.-foo = 1` still throw `ParseError`.
+  - S8.6 is a rule for values: a path element may start with `-`, in a key (E13, `a.-foo = 1`) and inside `${…}` (`${-foo}`, xx.hocon#204).
   - E8 step 4 (us15 `a = 1e+x`): where a token starts like a number (a digit, or `-` and a digit), the lexer takes the maximal `[0-9.eE+-]` run as Lightbend's `pullNumber` does; a `+` in that run is allowed only when the run is a number (`1e+5`, `1.e+5`), and any other `+` outside quotes is a reserved-character `ParseError` (`1e+x`, `1+2`, `1.2.3+build`, `1e+5.5`, `x1e+5`, `abc+1`). Pinned against the Lightbend 1.4.6 table (value and key position, 2026-10-16). Closes the former `it.fails` gap ([#73](https://github.com/o3co/ts.hocon/issues/73)).
 - **S8.7** No escape sequences in unquoted strings — §Unquoted strings (L253)
   tests: tests/lexer.test.ts:385
@@ -207,7 +207,7 @@ Section headings (S1–S26) match the template exactly for cross-impl matrix ali
 ## S9. Multi-line strings
 
 - **S9.1** `"""..."""` triple-quoted string — §Multi-line strings (L291)
-  tests: tests/lexer.test.ts:98; tests/lightbend/testdata/equiv05/triple-quotes.conf (fixture)
+  tests: tests/lexer.test.ts:98; tests/lightbend/testdata/equiv05/triple-quotes.conf (fixture); tests/substitution-path-strings.test.ts (inside `${…}`)
   status: ✅
 - **S9.2** Newlines and whitespace preserved literally — §Multi-line strings (L293)
   tests: tests/lexer.test.ts:98; tests/s9-s13-lightbend-conformance.test.ts (leading-newline case); tests/lightbend/testdata/equiv05/triple-quotes.conf (fixture)

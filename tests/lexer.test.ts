@@ -442,8 +442,7 @@ describe('spec compliance Phase 1 — lexer-level', () => {
   //     run (the strict reject at the lexer was removed per E8).
   // (Lightbend's reference uses Java parseLong/parseFloat with fallback;
   // observable behavior matches, but ts.hocon's mechanism is regex-coerce.)
-  // Path-element rules (substitution body, dotted key segments) remain
-  // strict — covered in tests/s8-unquoted-starts.test.ts.
+  // A path element, in a key or inside ${...}, may start with `-` too.
   it('E8 value-start: 123abc resolves to unquoted "123abc"', () => {
     // The lexer reads "123abc" as a single unquoted token; the parser/
     // coerce layer tests DECIMAL_NUMBER_RE which rejects the trailing
