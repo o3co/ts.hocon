@@ -127,31 +127,7 @@ class Lexer {
       // Triple-quoted string
       if (ch === '"' && this.peek(1) === '"' && this.peek(2) === '"') {
         this.advance(); this.advance(); this.advance()
-        let value = ''
-        let closed = false
-        while (this.pos < this.input.length) {
-          if (this.peek() === '"') {
-            // Count consecutive quotes
-            let quoteCount = 0
-            while (this.pos < this.input.length && this.peek() === '"') {
-              quoteCount++
-              this.advance()
-            }
-            if (quoteCount >= 3) {
-              // Last 3 quotes are the closing delimiter; extras are content
-              for (let i = 0; i < quoteCount - 3; i++) value += '"'
-              closed = true
-              break
-            }
-            // Fewer than 3 quotes — they are content
-            for (let i = 0; i < quoteCount; i++) value += '"'
-            continue
-          }
-          value += this.advance()
-        }
-        if (!closed) {
-          throw new ParseError('unterminated triple-quoted string', sl, sc)
-        }
+        const value = this.readTripleQuotedBody(sl, sc)
         this.push('triple_string', value, sl, sc, true)
         continue
       }
@@ -172,9 +148,7 @@ class Lexer {
       // RFC 8259 `-` alone is not a valid JSON number prefix. Digit-leading
       // runs are also a single unquoted token here; numeric coercion (incl.
       // leading-zero normalization `01` → `1`) happens at the value layer.
-      // The path-element rules in parseSubstBody (segment start) and parseKey
-      // (dotted segments) remain strict — they police path-element
-      // composition, not value-position unquoted strings.
+      // A path element, in a key or inside ${...}, may start with '-' too.
       if (isUnquotedStart(ch)) {
         const plusAllowedUntil = this.numberRunEnd(sl, sc)
         let value = ''
@@ -305,6 +279,36 @@ class Lexer {
     return value
   }
 
+  /** The body of a triple-quoted string, whose opening `"""` has been consumed. */
+  private readTripleQuotedBody(openLine: number, openCol: number): string {
+    let value = ''
+    let closed = false
+    while (this.pos < this.input.length) {
+      if (this.peek() === '"') {
+        // Count consecutive quotes
+        let quoteCount = 0
+        while (this.pos < this.input.length && this.peek() === '"') {
+          quoteCount++
+          this.advance()
+        }
+        if (quoteCount >= 3) {
+          // Last 3 quotes are the closing delimiter; extras are content
+          for (let i = 0; i < quoteCount - 3; i++) value += '"'
+          closed = true
+          break
+        }
+        // Fewer than 3 quotes — they are content
+        for (let i = 0; i < quoteCount; i++) value += '"'
+        continue
+      }
+      value += this.advance()
+    }
+    if (!closed) {
+      throw new ParseError('unterminated triple-quoted string', openLine, openCol)
+    }
+    return value
+  }
+
   /**
    * Parse the body of a `${...}` substitution (called after `${` has been consumed).
    * Implements Appendix A state machine from the cross-language spec.
@@ -356,7 +360,7 @@ class Lexer {
           // consumed (`${X.[]}`, `${X . []}`). Both are syntax errors: the suffix
           // must follow a complete path segment. Convergent with go.hocon fix
           // (cross-impl spec extra-spec E7 / S13c §B integration).
-          throw new ParseError('empty segment before \'[]\' suffix in substitution path', startLine, this.col)
+          throw new ParseError('empty segment before \'[]\' suffix in substitution path', this.line, this.col)
         }
         // E7: only ASCII SPACE (0x20) or TAB (0x09) are allowed between the path
         // expression and `[`. Wider whitespace (NBSP, CR, Zs, BOM, …) is rejected
@@ -368,49 +372,34 @@ class Lexer {
           if (w !== ' ' && w !== '\t') {
             throw new ParseError(
               `only ASCII space or tab allowed between substitution path and '[]' suffix (got ${JSON.stringify(w)}, HOCON extra-spec E7)`,
-              startLine, this.col
+              this.line, this.col
             )
           }
         }
         // Flush in-progress segment (mirrors the `}` flush path).
         segments.push({ text: curText, line: curLine, col: curCol })
         pendingWs = '' // E7-conformant pendingWs is intentionally discarded
-        listSuffix = this.parseListSuffix(startLine)
+        listSuffix = this.parseListSuffix()
         break // goto END (closing `}` is consumed next)
       } else if (ch === '"') {
         // QUOTED token
-        const qLine = startLine // substitutions cannot span newlines, so same line
-        const qCol = this.col
+        const [qLine, qCol] = [this.line, this.col]
         if (curStarted || lastDot !== null) {
           curText += pendingWs
         }
         pendingWs = ''
-        this.advance() // consume opening '"'
-        const decoded = this.readQuotedStringBody(qLine, qCol)
-        curText += decoded
+        if (this.peek(1) === '"' && this.peek(2) === '"') {
+          for (let i = 0; i < 3; i++) this.advance()
+          curText += this.readTripleQuotedBody(qLine, qCol)
+        } else {
+          this.advance() // consume opening '"'
+          curText += this.readQuotedStringBody(qLine, qCol)
+        }
         if (!curStarted) {
           if (lastDot === null) [curLine, curCol] = [qLine, qCol]
           curStarted = true
         }
       } else if (isUnquotedSubstChar(ch)) {
-        // S8.6 (HOCON.md L270–276) also applies to unquoted path segments
-        // inside ${...}: a segment beginning with '-' must be followed by a
-        // digit. Gate on `!curStarted` so the check fires only at segment
-        // start — a `-` that follows a quoted fragment in the same segment
-        // (e.g. ${"a"-foo} resolving the key "a-foo" via quoted/unquoted
-        // concat) is not policed, mirroring how the existing ${"a"x} flow
-        // builds "ax". Digit-leading segments are not policed here either
-        // (consistent with the value-position rule and ts.hocon's unquoted-
-        // only token model — see docs/spec-compliance.md §S8.6).
-        // Whitespace after a dot starts the segment, so a `-` behind it does not.
-        const atStart = !curStarted && (lastDot === null || pendingWs === '')
-        if (ch === '-' && atStart && !isDecimalDigit(this.peek(1))) {
-          const after = this.peek(1) === '' ? 'EOF' : JSON.stringify(this.peek(1))
-          throw new ParseError(
-            `unquoted path segment cannot begin with '-' unless followed by a digit (got '-' then ${after}, HOCON.md L270-276)`,
-            startLine, this.col
-          )
-        }
         // UNQUOTED token: read a run of unquoted chars
         const uCol = this.col
         if (curStarted || lastDot !== null) {
@@ -418,8 +407,7 @@ class Lexer {
         }
         pendingWs = ''
         if (!curStarted) {
-          // always same line as ${; no newlines allowed
-          if (lastDot === null) [curLine, curCol] = [startLine, uCol]
+          if (lastDot === null) [curLine, curCol] = [this.line, uCol]
           curStarted = true
         }
         while (this.pos < this.input.length && isUnquotedSubstChar(this.peek())) {
@@ -428,7 +416,7 @@ class Lexer {
             // (xx.hocon#200).
             throw new ParseError(
               "'//' starts a comment, which is not allowed inside ${...} (quote the path element to use '//' as text)",
-              startLine, this.col
+              this.line, this.col
             )
           }
           curText += this.advance()
@@ -438,7 +426,7 @@ class Lexer {
         const dotCol = this.col
         if (!curStarted) {
           if (lastDot === null || pendingWs === '') {
-            throw new ParseError('empty segment in path', startLine, dotCol)
+            throw new ParseError('empty segment in path', this.line, dotCol)
           }
           // Only whitespace between two dots: an element of its own.
         }
@@ -448,12 +436,12 @@ class Lexer {
         curText = ''
         curStarted = false
         // The next element starts right after the dot, whitespace included.
-        curLine = startLine
+        curLine = this.line
         curCol = dotCol + 1
-        lastDot = [startLine, dotCol]
+        lastDot = [this.line, dotCol]
         this.advance()
       } else if (isHoconNewline(ch)) {
-        // LF inside ${...} is an error: substitutions cannot span newlines
+        // LF is an error, but inside a triple-quoted string
         throw new ParseError('unterminated substitution', startLine, startCol)
       } else if (isHoconWhitespace(ch)) {
         // Non-newline HOCON whitespace (incl. NBSP, Zs/Zl/Zp, vtab, FS-US, BOM):
@@ -462,7 +450,7 @@ class Lexer {
         pendingWs += ch
         this.advance()
       } else {
-        throw new ParseError(`unexpected character in substitution path: ${JSON.stringify(ch)}`, startLine, this.col)
+        throw new ParseError(`unexpected character in substitution path: ${JSON.stringify(ch)}`, this.line, this.col)
       }
     }
 
@@ -490,7 +478,7 @@ class Lexer {
    * Whitespace inside `[]` is not permitted (per spec Decision §1).
    * Returns true (always — only called when listSuffix path is taken).
    */
-  private parseListSuffix(startLine: number): boolean {
+  private parseListSuffix(): boolean {
     // consume `[`
     this.advance()
     const afterBracket = this.peek()
@@ -498,7 +486,7 @@ class Lexer {
       const desc = afterBracket === '' ? 'EOF' : JSON.stringify(afterBracket)
       throw new ParseError(
         `expected ']' after '[' in substitution list suffix (got ${desc})`,
-        startLine, this.col
+        this.line, this.col
       )
     }
     // consume `]`
@@ -510,7 +498,7 @@ class Lexer {
       const desc = this.peek() === '' ? 'EOF' : JSON.stringify(this.peek())
       throw new ParseError(
         `expected '}' after '[]' in substitution list suffix (got ${desc})`,
-        startLine, this.col
+        this.line, this.col
       )
     }
     this.advance() // consume `}`
