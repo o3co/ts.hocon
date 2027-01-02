@@ -136,6 +136,14 @@ describe('value size: substitutions add at most 5,000,000 weight units', () => {
     expectTooLarge(failure(() => receiver.resolveWith(parse(source, { env: {} }))))
   }, TIMEOUT)
 
+  it.each([
+    ['in a concatenation', (i: number) => `f${i} = \${t} { extra = 1 }\n`],
+    ['in two assignments', (i: number) => `f${i} = \${t}\nf${i} = { extra = 1 }\n`],
+  ])('the size of the result is checked before all of it is put together: a key added %s', (_name, field) => {
+    // an object of 50,000 keys in 6,000 fields: 300 million fields would not fit in memory
+    expectTooLarge(resolving(`t = {${lines(50_000, (i) => `k${i} = 1\n`)}}\n${lines(6000, field)}`))
+  }, TIMEOUT)
+
   it('a value both too deep and too large is reported as too large', () => {
     // w_i = ${s_i} ${s_i} / s_i = {x = ${w_(i-1)}}: each holds its own copy, i levels deep
     const w = (n: number) => `w0 = {q = 1}\n${lines(n, (i) => `s${i + 1} = {x = \${w${i}}}\nw${i + 1} = \${s${i + 1}} \${s${i + 1}}\n`)}`

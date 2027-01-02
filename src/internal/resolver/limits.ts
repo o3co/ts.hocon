@@ -337,31 +337,39 @@ export class Limits implements FieldMeter {
    * places counts once per place. Computed without recursion, once per
    * instance (`done`), saturated at `cap`. With `keys`, the size of §10.4:
    * each key adds its text.
+   *
+   * `seen` is the weight of all that was met so far, each place counted. It
+   * ends the walk at `cap`: weighing a lazy merge puts all its fields
+   * together, and 3,000 fields that each add a key to an object of 50,000 would
+   * make 150 million.
    */
   private weigh(root: Val, done: Map<Val, number>, cap: number, keys: boolean): number {
-    const todo: Array<[Val, boolean]> = [[unwrap(root), false]]
+    const todo: Array<[Val, number]> = [[unwrap(root), -1]] // with its own weight and its short parts', once its other parts are weighed
+    let seen = 0
     while (todo.length > 0) {
-      const [v, childrenDone] = todo.pop()!
-      if (done.has(v)) continue
-      const parts = this.parts(v)
-      if (!childrenDone) {
-        todo.push([v, true])
-        for (const p of parts) {
-          if (isShort(p)) continue
-          const u = unwrap(p)
-          if (!done.has(u)) todo.push([u, false])
-        }
+      const [v, own] = todo.pop()!
+      const known = done.get(v)
+      if (known !== undefined) {
+        seen += known
+        if (seen >= cap) return cap
         continue
       }
-      let w = ownWeight(v)
-      if (keys && v instanceof Obj) for (const k of v.fields.keys()) w += textWeight(k)
-      for (const p of parts) {
-        w += isShort(p) ? ownWeight(p) : done.get(unwrap(p))!
-        if (w >= cap) {
-          w = cap
-          break
+      const parts = this.parts(v)
+      if (own < 0) {
+        let w = ownWeight(v)
+        if (keys && v instanceof Obj) for (const k of v.fields.keys()) w += textWeight(k)
+        const at = todo.push([v, 0]) - 1
+        for (const p of parts) {
+          if (isShort(p)) w += ownWeight(p)
+          else todo.push([unwrap(p), -1])
         }
+        todo[at]![1] = w
+        seen += w
+        if (seen >= cap) return cap
+        continue
       }
+      let w = own
+      for (const p of parts) if (!isShort(p)) w += done.get(unwrap(p))!
       done.set(v, w)
     }
     return done.get(unwrap(root))!
