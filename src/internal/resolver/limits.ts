@@ -178,11 +178,6 @@ export class Limits {
   private builtWeight = 0 // §10.4: what concatenations and kept stacks built
   private _sizeLimits: { readonly result: number; readonly built: number } | undefined
 
-  /** The §10.4 weight built so far (diagnostics and probes). */
-  get builtCount(): number {
-    return this.builtWeight
-  }
-
   constructor(
     private readonly document: Obj,
     private readonly origin: string | undefined,
