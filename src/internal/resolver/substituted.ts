@@ -26,6 +26,7 @@ import { Obj, type Path, Slot, Subst, carriesStack, lazyRead } from './values.js
  */
 export class Substituted extends Obj {
   private readonly cache = new Map<string, Slot | undefined>()
+  private readonly _inner: Obj
 
   constructor(
     readonly base: Obj,
@@ -34,6 +35,16 @@ export class Substituted extends Obj {
   ) {
     super(undefined, false)
     this._fields = undefined // built on first iteration
+    this.final = base.final
+    this._inner = base.inner
+  }
+
+  override get inner(): Obj {
+    return this._inner
+  }
+
+  override get clear(): boolean {
+    return true
   }
 
   // §5.5 distinguishes a resolved base (flags cleared) from an unresolved one
@@ -89,18 +100,18 @@ export class Substituted extends Obj {
   override get fields(): Map<string, Slot> {
     if (this._fields === undefined) {
       const fields = new Map<string, Slot>()
-      for (const k of lazyRead(() => this.base.fieldKeys())) fields.set(k, this.getField(k)!)
+      for (const k of this.fieldKeys()) fields.set(k, this.getField(k)!)
       this._fields = fields
     }
     return this._fields
   }
 
   override fieldKeys(): readonly string[] {
-    return lazyRead(() => this.base.fieldKeys()) // the rewrite keeps every key, in order
+    return lazyRead(() => this.inner.fieldKeys()) // the rewrite keeps every key, in order
   }
 
   override nkeys(): number {
-    return lazyRead(() => this.base.nkeys())
+    return lazyRead(() => this.inner.nkeys())
   }
 
   override isResolved(): boolean {

@@ -14,6 +14,7 @@
  */
 
 import { NotResolvedError, ResolveError } from '../../errors.js'
+import { copyOf } from './copied.js'
 import { Environment } from './env.js'
 import { Limits } from './limits.js'
 import { Memo } from './memo.js'
@@ -42,6 +43,7 @@ import {
   Unresolved,
   type Val,
   carriesStack,
+  finished,
   hasPath,
   isResolved,
   pathKey,
@@ -111,7 +113,7 @@ export class SubstitutionResolver {
   constructor(
     private readonly root: Obj,
     private readonly opts: ResolveOptions,
-    private readonly written?: readonly Obj[],
+    written?: readonly Obj[],
   ) {
     this.limits = new Limits(root, opts.originDescription, written)
     this.env = opts.useSystemEnvironment !== false ? new Environment(opts.env) : undefined
@@ -263,13 +265,15 @@ export class SubstitutionResolver {
     if (v instanceof Scalar) return v
     if (v instanceof Lst) {
       if (restrict !== undefined) return v // §3.4: a list is returned unchanged
-      if (v.built && isResolved(v)) return v // again would only copy it
+      if (v.final && isResolved(v)) return copyOf(v, view, this.copyField)
       const items: Val[] = []
       for (const item of v.items) {
         const r: Result = item instanceof Scalar ? item : yield this.resolveValue(item, view, undefined)
         if (!(r instanceof Missing)) items.push(r) // §7.3: a missing item is dropped
       }
-      return new Lst(items, true)
+      const out = new Lst(items, true)
+      out.final = items.every(finished)
+      return out
     }
     if (v instanceof Obj) return yield this.resolveObj(v, view, restrict)
     if (v instanceof Subst) return yield this.resolveSubst(v, view, restrict)
@@ -280,28 +284,34 @@ export class SubstitutionResolver {
     throw new ResolveError(`internal: cannot resolve ${v.constructor.name}`, '', 0, 0)
   }
 
-  /**
-   * `o` holds what resolving it would give. That is asked of a document's
-   * object only for resolveWith, where replace.ts puts one object of the
-   * source in many places.
-   */
-  private *resolvedAlready(o: Obj): Task<boolean> {
-    if (o.constructor === Obj && !o.final && this.written === undefined) return false
-    return (yield o.resolvedTask()) as boolean
+  /** {@link valueOf} of the slot `s` of a finished, resolved object: a copy of its value (§10.2 item 11). */
+  private readonly copyField = (s: Slot, view: View): Val => {
+    const key = `${s.id}|${stackId(s.stack)}|${view.belowSlot(s)}|-`
+    let v = this.memo.stack(key)
+    if (v === undefined) {
+      v = copyOf(s.stack[0]!, view, this.copyField)
+      this.memo.putStack(key, v)
+    }
+    return v
   }
 
   private *resolveObj(o: Obj, view: View, restrict: Restriction | undefined): Task<Obj> {
     if (restrict === undefined) {
       // §3.6: every key in order; an EMPTY slot is absent (§4.3), a missing
       // value is omitted.
-      if ((yield* this.resolvedAlready(o)) as boolean) return finalObj(o.fields, o.flag) // its fields are shared, not copied again
-      const out = new Map<string, Slot>()
+      if (o.final && ((yield o.resolvedTask()) as boolean)) return copyOf(o, view, this.copyField) as Obj
+      const out = new Obj(undefined, o.flag)
+      let final = true
       for (const [k, s] of o.fields) {
         if (this.stackOf(s, view) instanceof Empty) continue
         const r: Result = yield this.valueOf(s, view, undefined)
-        if (!(r instanceof Missing)) out.set(k, new Slot(k, entries(r), s.pathSource))
+        if (r instanceof Missing) continue
+        const st = entries(r)
+        out.fields.set(k, new Slot(k, st, s.pathSource))
+        final &&= st.every(finished)
       }
-      return finalObj(out, o.flag)
+      out.final = final
+      return out
     }
     const res = (yield* this.resolveObjRestricted(o, view, restrict)) as Obj
     return this.dropEmpty(res, view, restrict.head)
@@ -795,13 +805,6 @@ export class SubstitutionResolver {
     const origin = this.opts.originDescription ? `${this.opts.originDescription}: ` : ''
     return new ResolveError(`${origin}${what}: \${${key}}${detail ? ` ${detail}` : ''}`, key, s.line, s.col)
   }
-}
-
-/** The result of an unrestricted resolve of an object. */
-function finalObj(fields: Map<string, Slot>, flag: boolean): Obj {
-  const o = new Obj(fields, flag)
-  o.final = true
-  return o
 }
 
 /** A walk's result as stack entries: a multi-entry result (a partial stack, or an unresolved one) gives its entries. */

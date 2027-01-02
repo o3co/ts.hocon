@@ -15,7 +15,7 @@
  */
 
 import { ResolveError } from '../../errors.js'
-import { Substituted } from './substituted.js'
+import { Flagged } from './flagged.js'
 import { type Task, run } from './task.js'
 import {
   Concat,
@@ -33,6 +33,7 @@ import {
   carriesStack,
   enterLazy,
   fieldResolved,
+  finished,
   inertTask,
   isResolved,
   lazyRead,
@@ -176,7 +177,10 @@ function flagged(t: Obj): Obj {
     copy.chain = t.chain // the same fields: a concatenation's are folded join by join
     return copy
   }
-  return new Obj(new Map(t.fields), true, t.frozen)
+  if (t.lazy) return new Flagged(t)
+  const copy = new Obj(t.frozen ? t.fields : new Map(t.fields), true, t.frozen)
+  copy.final = t.final
+  return copy
 }
 
 /**
@@ -264,9 +268,6 @@ const MAX_SCANNED_LAYERS = 8
 /** An index holds at most this many entries per layer and per key of the distinct objects in them. */
 const MAX_INDEX_REPEAT = 4
 
-/** The object whose field map lists a layer's keys: a §5.5 wrapper has its base's. */
-const keyHolder = (layer: Obj): Obj => (layer instanceof Substituted ? layer.base : layer)
-
 /**
  * What {@link indexByKey} costs, in layers and keys gone through. Infinity if
  * there is to be no index: a layer is an overlay or a patch, whose keys would
@@ -274,7 +275,7 @@ const keyHolder = (layer: Obj): Obj => (layer instanceof Substituted ? layer.bas
  * would make the index far larger than they are.
  */
 function indexCost(layers: readonly Obj[]): number {
-  const holders = layers.map(keyHolder)
+  const holders = layers.map((l) => l.inner)
   if (holders.some((h) => h.constructor !== Obj)) return Infinity
   const keys = (objs: Iterable<Obj>): number => {
     let n = 0
@@ -289,7 +290,7 @@ function indexCost(layers: readonly Obj[]): number {
 function indexByKey(layers: readonly Obj[]): Map<string, Obj[]> {
   const index = new Map<string, Obj[]>()
   for (const layer of layers) {
-    for (const k of keyHolder(layer).fields.keys()) {
+    for (const k of layer.inner.fields.keys()) {
       const holders = index.get(k)
       if (holders === undefined) index.set(k, [layer])
       else holders.push(layer)
@@ -329,6 +330,7 @@ export class Overlay extends Obj {
   ) {
     super(undefined)
     this._fields = undefined // built on first iteration
+    this.final = layers.every(finished)
   }
 
   override get flag(): boolean {
@@ -384,12 +386,17 @@ export class Overlay extends Obj {
   /** Add a bottom layer. Only while the walk that made this overlay still owns it (§3.2 W5: one overlay per walk). */
   append(layer: Obj): void {
     this.layers.push(layer)
-    this.reset()
+    this.added(layer)
   }
 
   /** Add a top layer. Only while the concatenation that made this overlay still owns it ({@link consolidate}). */
   pushTop(layer: Obj): void {
     this.layers.unshift(layer)
+    this.added(layer)
+  }
+
+  private added(layer: Obj): void {
+    this.final &&= layer.final
     this.reset()
   }
 
@@ -530,8 +537,8 @@ export class Overlay extends Obj {
    * Bottom layer first, so existing keys keep their position (F5). One walk
    * through the layers, iterative so a long chain of overlays does not nest
    * the call stack (§10.2 item 6):
-   * - a §5.5 substituted layer has its base's keys in its base's order, so
-   *   the walk goes on into the base (no wrapper field map is built);
+   * - a §5.5 substituted layer and a copy (item 11) have their base's keys in
+   *   its order, so the walk goes on into the base (no field map is built);
    * - a patch gives its base's keys, minus a removed key;
    * - a layer met twice is walked once;
    * - a nested overlay whose keys are known is not walked again, and one the
@@ -566,8 +573,7 @@ export class Overlay extends Obj {
         x.entered._prefix = { list: out, length: out.length }
         continue
       }
-      let o: Obj = x
-      while (o instanceof Substituted) o = o.base
+      const o = x.inner
       if (done.has(o)) continue
       done.add(o)
       if (!(o instanceof Overlay)) {
@@ -732,7 +738,9 @@ function numericObjToList(o: Obj, built: boolean): Lst | undefined {
   }
   if (eligible.length === 0) return undefined
   eligible.sort((a, b) => a[0] - b[0])
-  return new Lst(eligible.map(([, v]) => v), built)
+  const list = new Lst(eligible.map(([, v]) => v), built)
+  list.final = built && list.items.every(finished)
+  return list
 }
 
 /**
@@ -806,6 +814,7 @@ function join(builder: Val[], right: Val, meter: FieldMeter | undefined, line: n
     // Rule 2.
     const out = owned ? left : new Lst([...left.items], !atParse)
     for (const i of right.items) out.items.push(i)
+    out.final = left.final && right.final
     builder[builder.length - 1] = out
     return
   }
