@@ -34,6 +34,7 @@ export class Substituted extends Obj {
   ) {
     super(undefined, false)
     this._fields = undefined // built on first iteration
+    this.final = base.final
   }
 
   // §5.5 distinguishes a resolved base (flags cleared) from an unresolved one

@@ -208,10 +208,28 @@ export class Lst {
   _res: boolean | undefined
   /** {@link freeze} has been through the items. */
   frozen = false
+  /** See {@link finished}. */
+  final = false
+  /** The list this is a copy of (§10.2 item 11), or itself: both have the same items. */
+  readonly source: Lst
   constructor(
     readonly items: Val[],
     readonly built = false,
-  ) {}
+    source?: Lst,
+  ) {
+    this.source = source ?? this
+  }
+}
+
+/**
+ * §10.2 item 11: the result of an unrestricted resolve, and made of nothing
+ * else. If it is resolved too, resolving it again only copies it, in every
+ * view. A restricted object ({@link Patch}) is never finished: the field a
+ * lookup put in stands for the document's, which a view may map. Known when the
+ * value is made, as asking a whole tree costs 2^N on a value doubled N times.
+ */
+export function finished(v: Val): boolean {
+  return v instanceof Scalar || ((v instanceof Lst || v instanceof Obj) && v.final)
 }
 
 /**
@@ -337,11 +355,7 @@ export class Obj {
   protected _fields: Map<string, Slot> | undefined
   protected _flag: boolean
   frozen: boolean
-  /**
-   * The result of an unrestricted resolve. If it is resolved, resolving it
-   * again would only copy it; if it keeps something unresolved (§8.2), that may
-   * change it.
-   */
+  /** See {@link finished}. */
   final = false
   _res: boolean | undefined
   _car: boolean | undefined

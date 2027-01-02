@@ -20,6 +20,8 @@
  */
 
 import type { HoconValue } from '../../value.js'
+import { Copied } from './copied.js'
+import { Substituted } from './substituted.js'
 import { Lst, MAX_VALUE_DEPTH, NestingError, Obj, type Path, type PathSource, Scalar, Slot, type Val, isResolved, pathOf, stackIgnoresFallbacks } from './values.js'
 
 type HoconObject = HoconValue & { kind: 'object' }
@@ -42,8 +44,8 @@ export class Placeholder {
  * A public value as a model value. A string counts as quoted, as in
  * Lightbend's `fromAnyRef` and `.properties` parsing, unless a resolve made it
  * from an unquoted one. `copied`: a source whose values substitutions copy, so
- * none of its objects ignores fallbacks (§5.5) and its lists are as a resolve
- * makes them, which need not be resolved again.
+ * none of its objects ignores fallbacks (§5.5), and all of it is as a resolve
+ * makes it, which need not be resolved again (§10.2 item 11).
  */
 export function fromHocon(v: HoconValue, path: Path, copied = false): Val {
   // Each field's path is a function of its parent's (PathSource), made only
@@ -60,7 +62,11 @@ export function fromHocon(v: HoconValue, path: Path, copied = false): Val {
           ? x.items.map((c) => ({ v: c, path: p }))
           : undefined,
     ({ v: x, path: p }, kids) => {
-      if (x.kind === 'array') return { v: new Lst(kids.map((c) => c.v), copied), path: p }
+      if (x.kind === 'array') {
+        const list = new Lst(kids.map((c) => c.v), copied)
+        list.final = copied
+        return { v: list, path: p }
+      }
       if (x.kind !== 'object') return { v: new Scalar(x.raw, x.valueType, !UNQUOTED.has(x)), path: p }
       const fields = new Map<string, Slot>()
       let i = 0
@@ -68,7 +74,9 @@ export function fromHocon(v: HoconValue, path: Path, copied = false): Val {
         const kid = kids[i++]!
         fields.set(k, new Slot(k, [kid.v], kid.path))
       }
-      return { v: new Obj(fields, !copied && IGNORES_FALLBACKS.has(x)), path: p }
+      const obj = new Obj(fields, !copied && IGNORES_FALLBACKS.has(x))
+      obj.final = copied
+      return { v: obj, path: p }
     },
   ).v
 }
@@ -125,37 +133,50 @@ export function postOrder<T, R>(
  * A value the resolver shares between places (one instance, read through
  * several substitutions) is converted once and shared in the public tree too,
  * so building costs the distinct values only; depths are still counted per
- * place. How large the value is written out was checked before (§10.4,
+ * place. A §5.5 wrapper and a copy (§10.2 item 11) are converted as what they
+ * are of. How large the value is written out was checked before (§10.4,
  * ./limits). `above` is how deep `root` sits (its levels count against
  * MAX_VALUE_DEPTH).
  */
 export function toHocon(root: Val, above = 0): HoconValue {
   // A converted value with its height (objects and lists on its deepest path).
   type Built = { readonly v: HoconValue; readonly height: number }
-  type Node = { readonly v: Val; readonly depth: number; hit?: Built }
+  // `clear`: below a resolved §5.5 wrapper, where no object reached through fields ignores fallbacks.
+  type Node = { readonly v: Val; readonly depth: number; readonly clear: boolean; hit?: Built }
   const limit = MAX_VALUE_DEPTH - above
   const memo = new Map<Val, Built>()
+  const cleared = new Map<Val, Built>()
+  const node = (v: Val, depth: number, clear: boolean): Node => {
+    if (v instanceof Lst) return { v: v.source, depth, clear: false }
+    for (;;) {
+      if (v instanceof Copied) v = v.base
+      else if (v instanceof Substituted && v.isResolved()) {
+        v = v.base
+        clear = true
+      } else return { v, depth, clear }
+    }
+  }
   return postOrder<Node, Built>(
-    { v: root, depth: 1 },
-    (node) => {
-      const { v, depth } = node
+    node(root, 1, false),
+    (at) => {
+      const { v, depth, clear } = at
       if (!(v instanceof Lst || v instanceof Obj)) return undefined
-      const hit = memo.get(v)
+      const hit = (clear ? cleared : memo).get(v)
       if (hit !== undefined) {
         // shared: built once; here it sits `depth` deep
         if (depth + hit.height - 1 > limit) throw new NestingError(undefined, 'value')
-        node.hit = hit
+        at.hit = hit
         return undefined
       }
       if (depth > limit) throw new NestingError(undefined, 'value')
-      if (v instanceof Lst) return v.items.map((i) => ({ v: i, depth: depth + 1 }))
+      if (v instanceof Lst) return v.items.map((i) => node(i, depth + 1, false))
       const kids: Node[] = []
-      for (const s of v.fields.values()) if (s.stack.length === 1) kids.push({ v: s.stack[0]!, depth: depth + 1 })
+      for (const s of v.fields.values()) if (s.stack.length === 1) kids.push(node(s.stack[0]!, depth + 1, clear))
       return kids
     },
-    (node, kids) => {
-      const { v } = node
-      if (node.hit !== undefined) return node.hit
+    (at, kids) => {
+      const { v, clear } = at
+      if (at.hit !== undefined) return at.hit
       let b: Built
       if (v instanceof Scalar) {
         const scalar: HoconValue = { kind: 'scalar', raw: v.raw, valueType: v.valueType }
@@ -178,12 +199,12 @@ export function toHocon(root: Val, above = 0): HoconValue {
           height = Math.max(height, 1 + kid.height)
         }
         const obj: HoconObject = { kind: 'object', fields }
-        if (v.flag) IGNORES_FALLBACKS.add(obj)
+        if (v.flag && !clear) IGNORES_FALLBACKS.add(obj)
         b = { v: obj, height }
       } else {
         b = { v: new Placeholder(v) as unknown as HoconValue, height: 0 }
       }
-      if (v instanceof Lst || v instanceof Obj) memo.set(v, b)
+      if (v instanceof Lst || v instanceof Obj) (clear ? cleared : memo).set(v, b)
       return b
     },
   ).v

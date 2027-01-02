@@ -157,6 +157,21 @@ describe('value size: substitutions add at most 5,000,000 weight units', () => {
   }, TIMEOUT)
 })
 
+// A resolved value that is read again is a value of its own, though it is not
+// copied until something reads it: what its fields are goes by where they stand
+// (xx.hocon resolution-model §10.2 item 11). Lightbend 1.4.10 gives the first
+// result and rejects the second document too.
+describe('a resolved value that is read again', () => {
+  it('has fields of its own', () => {
+    expect(parse('b = ${?a.x} {}\na.x.x = 0\na.x.x = ${?b}\na.x.x = ${b.x}\n', { env: {} }).toObject()).toEqual({ a: { x: { x: 0 } }, b: { x: 0 } })
+  })
+
+  it('does not hide a cycle', () => {
+    const src = 'c.x = ${?c}\nb.x.y = ${c}\na = { z = ${?b.x} } { x = { y = ${a.x} }, z = ${a.x}, x = { y = ${b.x} } }\n' + 'a.x.x = [ ${?a} ]\nc.x = ${b}\na = ${?b} ${c.x}\n'
+    expect(() => parse(src, { env: {} })).toThrow(/circular|cycle/)
+  })
+})
+
 describe('a large value under allowUnresolved', () => {
   it('an object shared between places keeps its resolved fields at each of them', () => {
     // p0 holds a placeholder; p18 holds it at 2^18 places
