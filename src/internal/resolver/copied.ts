@@ -33,7 +33,10 @@ export function copyOf(v: Val, view: View, copyField: CopyField): Val {
 
 /** A finished, resolved object resolved again in `view`. */
 export class Copied extends Obj {
-  readonly base: Obj
+  private readonly base: Obj
+  private readonly _inner: Obj
+  /** Below a §5.5 wrapper: no object reached through fields ignores fallbacks. */
+  readonly clear: boolean
   private readonly cache = new Map<string, Slot>()
 
   constructor(
@@ -44,10 +47,16 @@ export class Copied extends Obj {
     if (base instanceof Copied) base = base.base
     super(undefined, base.flag)
     this.base = base
+    this._inner = base.inner
+    this.clear = base instanceof Substituted
     this._fields = undefined // built on first iteration
     this.final = true
     this._res = true
     this._inert = true // it holds nothing but scalars, resolved lists and such objects
+  }
+
+  override get inner(): Obj {
+    return this._inner
   }
 
   override get lazy(): boolean {
@@ -81,11 +90,11 @@ export class Copied extends Obj {
   }
 
   override fieldKeys(): readonly string[] {
-    return lazyRead(() => this.base.fieldKeys())
+    return lazyRead(() => this.inner.fieldKeys())
   }
 
   override nkeys(): number {
-    return lazyRead(() => this.base.nkeys())
+    return lazyRead(() => this.inner.nkeys())
   }
 
   override isResolved(): boolean {
@@ -105,10 +114,4 @@ export class Copied extends Obj {
   override carryingKeys(): readonly string[] {
     return lazyRead(() => this.base.carryingKeys())
   }
-}
-
-/** The object whose keys, in order, and resolved values `o` has: itself, or what a §5.5 wrapper or a copy is of. */
-export function unwrapped(o: Obj): Obj {
-  while (o instanceof Substituted || o instanceof Copied) o = o.base
-  return o
 }

@@ -148,13 +148,9 @@ export function toHocon(root: Val, above = 0): HoconValue {
   const cleared = new Map<Val, Built>()
   const node = (v: Val, depth: number, clear: boolean): Node => {
     if (v instanceof Lst) return { v: v.source, depth, clear: false }
-    for (;;) {
-      if (v instanceof Copied) v = v.base
-      else if (v instanceof Substituted && v.isResolved()) {
-        v = v.base
-        clear = true
-      } else return { v, depth, clear }
-    }
+    if (v instanceof Copied) return { v: v.inner, depth, clear: clear || v.clear }
+    if (v instanceof Substituted && v.isResolved()) return { v: v.inner, depth, clear: true }
+    return { v, depth, clear }
   }
   return postOrder<Node, Built>(
     node(root, 1, false),

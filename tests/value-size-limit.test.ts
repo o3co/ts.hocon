@@ -136,6 +136,12 @@ describe('value size: substitutions add at most 5,000,000 weight units', () => {
     expectTooLarge(failure(() => receiver.resolveWith(parse(source, { env: {} }))))
   }, TIMEOUT)
 
+  it('a list joined to an object with numeric keys is not resolved again where it is read again', () => {
+    // r would make each of its 2^40 parts
+    const src = doubling('${o} [2]', (p) => `[${p}, ${p}]`, 40)
+    expectTooLarge(resolving(`o = { "0" = 1 }\n${src}w = { v = \${a40} }\ns = \${w}\nr = \${s.v}\n`))
+  }, TIMEOUT)
+
   it('resolveWith goes through a list of the source once, not at each of 5,000 places', () => {
     // 2.5 billion items otherwise: far past the default timeout
     const receiver = unresolved(lines(5000, (i) => `f${i} = \${t}\n`))

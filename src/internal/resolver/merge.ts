@@ -15,7 +15,6 @@
  */
 
 import { ResolveError } from '../../errors.js'
-import { unwrapped } from './copied.js'
 import { type Task, run } from './task.js'
 import {
   Concat,
@@ -272,7 +271,7 @@ const MAX_INDEX_REPEAT = 4
  * would make the index far larger than they are.
  */
 function indexCost(layers: readonly Obj[]): number {
-  const holders = layers.map(unwrapped)
+  const holders = layers.map((l) => l.inner)
   if (holders.some((h) => h.constructor !== Obj)) return Infinity
   const keys = (objs: Iterable<Obj>): number => {
     let n = 0
@@ -287,7 +286,7 @@ function indexCost(layers: readonly Obj[]): number {
 function indexByKey(layers: readonly Obj[]): Map<string, Obj[]> {
   const index = new Map<string, Obj[]>()
   for (const layer of layers) {
-    for (const k of unwrapped(layer).fields.keys()) {
+    for (const k of layer.inner.fields.keys()) {
       const holders = index.get(k)
       if (holders === undefined) index.set(k, [layer])
       else holders.push(layer)
@@ -570,7 +569,7 @@ export class Overlay extends Obj {
         x.entered._prefix = { list: out, length: out.length }
         continue
       }
-      const o = unwrapped(x)
+      const o = x.inner
       if (done.has(o)) continue
       done.add(o)
       if (!(o instanceof Overlay)) {
@@ -735,7 +734,9 @@ function numericObjToList(o: Obj, built: boolean): Lst | undefined {
   }
   if (eligible.length === 0) return undefined
   eligible.sort((a, b) => a[0] - b[0])
-  return new Lst(eligible.map(([, v]) => v), built)
+  const list = new Lst(eligible.map(([, v]) => v), built)
+  list.final = built && list.items.every(finished)
+  return list
 }
 
 /**

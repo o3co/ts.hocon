@@ -357,6 +357,15 @@ export class Obj {
   frozen: boolean
   /** See {@link finished}. */
   final = false
+  /**
+   * What this is a wrapper of (a §5.5 {@link Substituted}, a {@link Copied}), or
+   * itself. It has the same keys in the same order, and the same values once
+   * this is resolved, so it is asked for what does not go by slots. Kept on
+   * each wrapper: a chain of references wraps an object once per link.
+   */
+  get inner(): Obj {
+    return this
+  }
   _res: boolean | undefined
   _car: boolean | undefined
   _unres: string[] | undefined

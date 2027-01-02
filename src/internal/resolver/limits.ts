@@ -25,7 +25,6 @@
  */
 
 import { ResolutionLimitError } from '../../errors.js'
-import { unwrapped } from './copied.js'
 import { type FieldMeter, isWhitespaceString } from './merge.js'
 import { pathToKey } from './utils.js'
 import { Concat, Lst, Obj, type Path, Scalar, Subst, Unresolved, type Val } from './values.js'
@@ -133,7 +132,7 @@ function isShort(v: Val): boolean {
 
 /** §5.5 only clears flags: a substituted object weighs what its base does, and so does a copy (§10.2 item 11). */
 function unwrap(v: Val): Val {
-  return v instanceof Obj ? unwrapped(v) : v instanceof Lst ? v.source : v
+  return v instanceof Obj ? v.inner : v instanceof Lst ? v.source : v
 }
 
 /**
