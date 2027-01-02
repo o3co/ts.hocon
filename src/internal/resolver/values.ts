@@ -28,7 +28,7 @@
  */
 
 import { ResolveError } from '../../errors.js'
-import { MAX_VALUE_DEPTH, valueContainerLimit } from '../depth.js'
+import { MAX_VALUE_DEPTH } from '../depth.js'
 import type { ScalarValueType } from '../../value.js'
 import { type Task, run } from './task.js'
 
@@ -114,34 +114,8 @@ export class NestingError extends ResolveError {
   }
 }
 
-/** The deepest a value may nest, and the most containers it may hold (the limit in effect); defined, with why, in internal/depth. */
-export { MAX_VALUE_DEPTH, valueContainerLimit }
-
-/**
- * A resolved value past `limit` objects and lists (the value-size limit in
- * effect, MAX_VALUE_CONTAINERS in internal/depth): a {@link ResolveError} to
- * the caller. The resolve entry points add the origin description
- * (`withOrigin`).
- */
-export class ValueSizeError extends ResolveError {
-  constructor(
-    readonly limit: number,
-    origin?: string,
-  ) {
-    super(
-      `${origin ? `${origin}: ` : ''}resolved value too large: more than ${limit} objects and lists`,
-      '',
-      0,
-      0,
-    )
-    this.name = 'ValueSizeError'
-  }
-
-  /** The same error naming `origin`, if there is one. */
-  withOrigin(origin: string | undefined): ResolveError {
-    return origin ? new ValueSizeError(this.limit, origin) : this
-  }
-}
+/** The deepest a value may nest; defined, with why, in internal/depth. */
+export { MAX_VALUE_DEPTH }
 
 /** Enter one level of {@link lazyRead} (the hot reads, without a closure). Pair with {@link leaveLazy}. */
 export function enterLazy(): void {

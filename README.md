@@ -421,6 +421,7 @@ Conformance against the [Lightbend HOCON specification](https://github.com/light
 | E22  | Unit helpers can require the unit to be written (Zod: `requireUnit`) | ✅ v1.14.3 |
 | E23  | Substitution cycles are resolved in document order, independent of key names (a deliberate divergence from Lightbend) | ✅ v1.15.0 |
 | E24  | A resolve that keeps working after a cycle break is stopped by a limit (`ResolutionLimitError`) | ✅ v1.15.0 |
+| E25  | A value that substitutions make too large is an error (`ResolutionLimitError`) | ✅ Unreleased |
 
 The E-series items are conventions shared by the o3co implementations beyond HOCON.md; see [`xx.hocon/docs/extra-spec-conventions.md`](https://github.com/o3co/xx.hocon/blob/main/docs/extra-spec-conventions.md).
 
@@ -685,6 +686,7 @@ When parsing untrusted HOCON input, be aware of:
 
 - **Path traversal in includes:** a relative `include` path resolves against `baseDir` and can climb out of it with `..` segments to reach sensitive files such as `/etc/passwd`. Use a custom `readFileSync`/`readFile` that validates paths if parsing untrusted input.
 - **Input size:** The parser has no built-in input size limit. For untrusted input, validate size before calling `parse()`.
+- **Values that substitutions build:** references that copy a value many times (`b = [${a}, ${a}]`, `c = [${b}, ${b}]`, …) can make a small document huge. Substitutions may add at most 5,000,000 units to what the document itself holds: each value is one unit, and a string or a key adds one unit per 16 bytes. Past that, resolving throws a `ResolutionLimitError`. What the document and its includes write out themselves is not limited.
 - **Include depth:** Limited to 50 levels to prevent stack overflow from deep include chains.
 - **Mapped path depth:** an environment variable's `__` segments and a
   `.properties` dotted key are limited to 64 segments. One name produces one

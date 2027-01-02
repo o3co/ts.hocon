@@ -400,7 +400,7 @@ describe('the deferred API around resolved trees', () => {
   it('a resolved value nested past MAX_VALUE_DEPTH is a ResolveError naming the origin', () => {
     // x is 2,990 objects deep; y wraps a copy of it in 20 lists: past 3,000
     // levels, though far below the size bound (a value both too deep and too
-    // large is reported as too large, tests/value-size-cap.test.ts).
+    // large is reported as too large, tests/value-size-limit.test.ts).
     const src = `x${'.k'.repeat(2988)} = {}\ny = ${'['.repeat(20)}${D}{x}${']'.repeat(20)}\n`
     const cfg = parseStringWithOptions(src, { resolveSubstitutions: false, originDescription: 'deep.conf' })
     let err: unknown

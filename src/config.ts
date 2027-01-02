@@ -387,7 +387,8 @@ export class Config {
    *
    * @throws {@link ResolveError} on an unresolvable or circular substitution
    *   (a cycle aborts even under `allowUnresolved`), or a
-   *   {@link ResolutionLimitError} past a limit after a cycle break.
+   *   {@link ResolutionLimitError} past a limit after a cycle
+   *   break, or when substitutions build too large a value.
    * @throws {@link NotResolvedError} under `allowUnresolved`, when a lookup
    *   reaches a value kept unresolved that may still hold or hide its key
    *   (xx.hocon resolution-model §8.2, J7). It aborts the resolve; no optional

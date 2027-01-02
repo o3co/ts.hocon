@@ -24,13 +24,19 @@ export class ResolveError extends Error {
 }
 
 /**
- * Thrown when a resolve passes a limit after a cycle break (xx.hocon
- * `docs/resolution-model.md` §10.3, E24): more than 100,000 lookups, or more
- * than 10,000 weight units per document value built, inside the region of an
- * optional substitution that broke a cycle. The message contains
- * "resolution limit exceeded after a cycle break". No optional substitution
- * catches it; it aborts the whole resolve. Extends `ResolveError`, so a
- * `catch` for `ResolveError` still handles it.
+ * Thrown when a resolve passes a limit of xx.hocon `docs/resolution-model.md`:
+ *
+ * - After a cycle break (§10.3, E24): more than 100,000 lookups, or more than
+ *   10,000 weight units per document value built, inside the region of an
+ *   optional substitution that broke a cycle. The message contains
+ *   "resolution limit exceeded after a cycle break".
+ * - The size of a value (§10.4, E25): substitutions add more than 5,000,000
+ *   units to the document's own size (each value is one unit, and a string or a
+ *   key adds one per 16 bytes). The message contains "resolved value too
+ *   large".
+ *
+ * No optional substitution catches it; it aborts the whole resolve. Extends
+ * `ResolveError`, so a `catch` for `ResolveError` still handles it.
  */
 export class ResolutionLimitError extends ResolveError {
   constructor(message: string, path: string, line: number, col: number, file?: string) {

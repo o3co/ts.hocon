@@ -20,7 +20,7 @@
  */
 
 import type { HoconValue } from '../../value.js'
-import { Lst, MAX_VALUE_DEPTH, NestingError, Obj, ValueSizeError, type Path, type PathSource, Scalar, Slot, type Val, isResolved, pathOf, stackIgnoresFallbacks } from './values.js'
+import { Lst, MAX_VALUE_DEPTH, NestingError, Obj, type Path, type PathSource, Scalar, Slot, type Val, isResolved, pathOf, stackIgnoresFallbacks } from './values.js'
 
 type HoconObject = HoconValue & { kind: 'object' }
 
@@ -123,28 +123,18 @@ export function postOrder<T, R>(
  *
  * A value the resolver shares between places (one instance, read through
  * several substitutions) is converted once and shared in the public tree too,
- * so building costs the distinct values only; sizes and depths are still
- * counted per place. `above` is how deep `root` sits (its levels count against
+ * so building costs the distinct values only; depths are still counted per
+ * place. How large the value is written out was checked before (§10.4,
+ * ./limits). `above` is how deep `root` sits (its levels count against
  * MAX_VALUE_DEPTH).
- *
- * `maxReturned` is the most objects and lists in the value an entry point
- * returns (ts#250), counted once per place, the root included: under
- * allowUnresolved after stripping (an object keeps its resolved fields; any
- * other value holding a placeholder is dropped whole and is not counted). Past
- * it a {@link ValueSizeError}.
  */
-export function toHocon(root: Val, above = 0, maxReturned?: number): HoconValue {
-  // A converted value with its size per place: `full` objects and lists,
-  // `kept` of them by stripping (an object), whether it holds a placeholder,
-  // and its height (objects and lists on its deepest path).
-  type Built = { readonly v: HoconValue; readonly full: number; readonly kept: number; readonly ph: boolean; readonly height: number }
+export function toHocon(root: Val, above = 0): HoconValue {
+  // A converted value with its height (objects and lists on its deepest path).
+  type Built = { readonly v: HoconValue; readonly height: number }
   type Node = { readonly v: Val; readonly depth: number; hit?: Built }
   const limit = MAX_VALUE_DEPTH - above
   const memo = new Map<Val, Built>()
-  // Past MAX_VALUE_DEPTH is reported after the size: a value both too deep
-  // and too large is "too large", as in 1.14.x, which has no depth bound.
-  let tooDeep = false
-  const result = postOrder<Node, Built>(
+  return postOrder<Node, Built>(
     { v: root, depth: 1 },
     (node) => {
       const { v, depth } = node
@@ -152,11 +142,11 @@ export function toHocon(root: Val, above = 0, maxReturned?: number): HoconValue 
       const hit = memo.get(v)
       if (hit !== undefined) {
         // shared: built once; here it sits `depth` deep
-        if (depth + hit.height - 1 > limit) tooDeep = true
+        if (depth + hit.height - 1 > limit) throw new NestingError(undefined, 'value')
         node.hit = hit
         return undefined
       }
-      if (depth > limit) tooDeep = true
+      if (depth > limit) throw new NestingError(undefined, 'value')
       if (v instanceof Lst) return v.items.map((i) => ({ v: i, depth: depth + 1 }))
       const kids: Node[] = []
       for (const s of v.fields.values()) if (s.stack.length === 1) kids.push({ v: s.stack[0]!, depth: depth + 1 })
@@ -169,45 +159,33 @@ export function toHocon(root: Val, above = 0, maxReturned?: number): HoconValue 
       if (v instanceof Scalar) {
         const scalar: HoconValue = { kind: 'scalar', raw: v.raw, valueType: v.valueType }
         if (v.isUnquotedString()) UNQUOTED.add(scalar)
-        b = { v: scalar, full: 0, kept: 0, ph: false, height: 0 }
+        b = { v: scalar, height: 0 }
       } else if (v instanceof Lst) {
-        const full = 1 + kids.reduce((n, k) => n + k.full, 0)
         const height = 1 + kids.reduce((h, k) => Math.max(h, k.height), 0)
-        b = { v: { kind: 'array', items: kids.map((k) => k.v) }, full, kept: full, ph: kids.some((k) => k.ph), height }
+        b = { v: { kind: 'array', items: kids.map((k) => k.v) }, height }
       } else if (v instanceof Obj) {
         const fields = new Map<string, HoconValue>()
-        let full = 1
-        let kept = 1
-        let ph = false
         let height = 1
         let i = 0
         for (const [k, s] of v.fields) {
           if (s.stack.length !== 1) {
             fields.set(k, new Placeholder(s.stack) as unknown as HoconValue)
-            ph = true
             continue
           }
           const kid = kids[i++]!
           fields.set(k, kid.v)
-          full += kid.full
-          ph ||= kid.ph
           height = Math.max(height, 1 + kid.height)
-          // stripping keeps an object field through its own result, any other value only without a placeholder
-          kept += !(kid.v instanceof Placeholder) && kid.v.kind === 'object' ? kid.kept : kid.ph ? 0 : kid.full
         }
         const obj: HoconObject = { kind: 'object', fields }
         if (v.flag) IGNORES_FALLBACKS.add(obj)
-        b = { v: obj, full, kept, ph, height }
+        b = { v: obj, height }
       } else {
-        b = { v: new Placeholder(v) as unknown as HoconValue, full: 0, kept: 0, ph: true, height: 0 }
+        b = { v: new Placeholder(v) as unknown as HoconValue, height: 0 }
       }
       if (v instanceof Lst || v instanceof Obj) memo.set(v, b)
       return b
     },
-  )
-  if (maxReturned !== undefined && result.kept > maxReturned) throw new ValueSizeError(maxReturned)
-  if (tooDeep) throw new NestingError(undefined, 'value')
-  return result.v
+  ).v
 }
 
 /** `next`, a copy of `old` with fields dropped, keeps whether `old` ignores fallbacks. */

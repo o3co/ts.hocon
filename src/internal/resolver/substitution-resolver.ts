@@ -99,7 +99,7 @@ export class SubstitutionResolver {
   private readonly substituted = new Map<string, Substituted>()
   // §6.1: the active (Subst, View) pairs.
   private readonly active = new Set<string>()
-  /** §10.3: the limits after a cycle break (read by the limit probes). */
+  /** §10.3 and §10.4: what the resolve may build (read by the limit probes). */
   readonly limits: Limits
   private readonly useEnv: boolean
   // J7 (§5.3): > 0 while find descends again from the root through a kept stack.
@@ -111,15 +111,18 @@ export class SubstitutionResolver {
   constructor(
     private readonly root: Obj,
     private readonly opts: ResolveOptions,
+    written?: readonly Obj[],
   ) {
-    this.limits = new Limits(root, opts.originDescription)
+    this.limits = new Limits(root, opts.originDescription, written)
     this.useEnv = opts.useSystemEnvironment !== false
     this.allowUnresolved = opts.allowUnresolved === true
   }
 
   /** §3.1: the root object, resolved in the root view. */
   resolve(): Obj {
-    return run(this.resolveObj(this.root, ROOT_VIEW, undefined))
+    const result = run(this.resolveObj(this.root, ROOT_VIEW, undefined))
+    this.limits.finished(result)
+    return result
   }
 
   // ---------------------------------------------------------- §3.2 stacks
@@ -239,11 +242,13 @@ export class SubstitutionResolver {
     if (merged.length === 1) {
       result = merged[0]!
     } else if (restrict !== undefined) {
+      if (hasUnresolved) this.limits.keptStack(merged.length, slot.path) // else only not resolved yet
       result = new Partial(merged)
     } else {
       // Unrestricted, entries stay apart only when one is unresolved
       // (allowUnresolved): the stack stays unresolved, with every entry it
       // kept.
+      this.limits.keptStack(merged.length, slot.path)
       const top = merged.find((x): x is Unresolved => x instanceof Unresolved)
       result = new Unresolved(top?.value, undefined, merged)
     }
@@ -425,9 +430,10 @@ export class SubstitutionResolver {
       // known pieces is joined (E12: a type error among them still raises).
       // The joined runs are kept, as Lightbend keeps them, so objects merged
       // here are merged before a list next to the kept concatenation converts
-      // them. Nothing is charged at a join: the kept concatenation weighs its
-      // resolved pieces one by one, not joined, when a lookup returns it
-      // (§10.3).
+      // them. Nothing is charged at a join (§10.3): the kept concatenation
+      // weighs its resolved pieces one by one, not joined, when a lookup
+      // returns it, and is counted that way here, before the joins (§10.4).
+      this.limits.kept(weighed, c)
       //
       // dk2: the joins Lightbend still makes are checked left to right as
       // §1.3 joins them. A pending merge with an object on top that does not
@@ -477,7 +483,7 @@ export class SubstitutionResolver {
       endRun()
       result = new Unresolved(c, pieces, undefined, weighed)
     } else if (resolved.length > 0) {
-      this.limits.joined(resolved, c) // §10.3: charged before the join
+      this.limits.joined(resolved, c) // §10.3, §10.4: charged before the join
       const joined = consolidate(resolved, false, c.line, c.col)
       if (joined.length !== 1) throw new ResolveError('internal: concatenation did not join', '', c.line, c.col)
       result = joined[0]!
