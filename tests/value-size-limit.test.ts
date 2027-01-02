@@ -136,6 +136,12 @@ describe('value size: substitutions add at most 5,000,000 weight units', () => {
     expectTooLarge(failure(() => receiver.resolveWith(parse(source, { env: {} }))))
   }, TIMEOUT)
 
+  it('resolveWith goes through a list of the source once, not at each of 5,000 places', () => {
+    // 2.5 billion items otherwise: far past the default timeout
+    const receiver = unresolved(lines(5000, (i) => `f${i} = \${t}\n`))
+    expectTooLarge(failure(() => receiver.resolveWith(parse(`t = [1${', 1'.repeat(499_999)}]\n`, { env: {} }))))
+  })
+
   it.each([
     ['in a concatenation', (i: number) => `f${i} = \${t} { extra = 1 }\n`],
     ['in two assignments', (i: number) => `f${i} = \${t}\nf${i} = { extra = 1 }\n`],

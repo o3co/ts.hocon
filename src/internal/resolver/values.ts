@@ -206,6 +206,8 @@ export class Lst {
   readonly id = newId()
   /** Whether it is resolved, once asked of a built list (whose items never change). */
   _res: boolean | undefined
+  /** {@link freeze} has been through the items. */
+  frozen = false
   constructor(
     readonly items: Val[],
     readonly built = false,
@@ -816,6 +818,8 @@ export function freeze(v: Val): void {
       x._inert = undefined
       for (const s of x.fields.values()) for (const e of s.stack) todo.push(e)
     } else if (x instanceof Lst) {
+      if (x.frozen) continue // one list of a source can be in many places
+      x.frozen = true
       for (const i of x.items) todo.push(i)
     } else if (x instanceof Concat) {
       for (const p of x.pieces) todo.push(p)
