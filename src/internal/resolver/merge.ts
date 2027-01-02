@@ -15,6 +15,7 @@
  */
 
 import { ResolveError } from '../../errors.js'
+import { Flagged } from './flagged.js'
 import { type Task, run } from './task.js'
 import {
   Concat,
@@ -176,7 +177,10 @@ function flagged(t: Obj): Obj {
     copy.chain = t.chain // the same fields: a concatenation's are folded join by join
     return copy
   }
-  return new Obj(new Map(t.fields), true, t.frozen)
+  if (t.lazy) return new Flagged(t)
+  const copy = new Obj(t.frozen ? t.fields : new Map(t.fields), true, t.frozen)
+  copy.final = t.final
+  return copy
 }
 
 /**

@@ -21,6 +21,7 @@
 
 import type { HoconValue } from '../../value.js'
 import { Copied } from './copied.js'
+import { Flagged } from './flagged.js'
 import { Substituted } from './substituted.js'
 import { Lst, MAX_VALUE_DEPTH, NestingError, Obj, type Path, type PathSource, Scalar, Slot, type Val, isResolved, pathOf, stackIgnoresFallbacks } from './values.js'
 
@@ -142,15 +143,24 @@ export function toHocon(root: Val, above = 0): HoconValue {
   // A converted value with its height (objects and lists on its deepest path).
   type Built = { readonly v: HoconValue; readonly height: number }
   // `clear`: below a resolved §5.5 wrapper, where no object reached through fields ignores fallbacks.
-  type Node = { readonly v: Val; readonly depth: number; readonly clear: boolean; hit?: Built }
+  // `flag`: what the object here is to carry. A wrapper has a flag of its own (F6), whatever that of the object under it is.
+  type Node = { readonly v: Val; readonly depth: number; readonly clear: boolean; readonly flag: boolean; hit?: Built }
   const limit = MAX_VALUE_DEPTH - above
   const memo = new Map<Val, Built>()
   const cleared = new Map<Val, Built>()
   const node = (v: Val, depth: number, clear: boolean): Node => {
-    if (v instanceof Lst) return { v: v.source, depth, clear: false }
-    if (v instanceof Copied) return { v: v.inner, depth, clear: clear || v.clear }
-    if (v instanceof Substituted && v.isResolved()) return { v: v.inner, depth, clear: true }
-    return { v, depth, clear }
+    if (v instanceof Lst) return { v: v.source, depth, clear: false, flag: false }
+    const flag = v instanceof Obj && v.flag && !clear
+    if (v instanceof Copied || v instanceof Flagged || (v instanceof Substituted && v.isResolved())) {
+      return { v: v.inner, depth, clear: clear || v.clear, flag }
+    }
+    return { v, depth, clear, flag }
+  }
+  const withFlag = (b: Built, flag: boolean): Built => {
+    if (b.v.kind !== 'object' || IGNORES_FALLBACKS.has(b.v) === flag) return b
+    const v: HoconObject = { kind: 'object', fields: b.v.fields }
+    if (flag) IGNORES_FALLBACKS.add(v)
+    return { v, height: b.height }
   }
   return postOrder<Node, Built>(
     node(root, 1, false),
@@ -171,8 +181,8 @@ export function toHocon(root: Val, above = 0): HoconValue {
       return kids
     },
     (at, kids) => {
-      const { v, clear } = at
-      if (at.hit !== undefined) return at.hit
+      const { v, clear, flag } = at
+      if (at.hit !== undefined) return withFlag(at.hit, flag)
       let b: Built
       if (v instanceof Scalar) {
         const scalar: HoconValue = { kind: 'scalar', raw: v.raw, valueType: v.valueType }
@@ -201,7 +211,7 @@ export function toHocon(root: Val, above = 0): HoconValue {
         b = { v: new Placeholder(v) as unknown as HoconValue, height: 0 }
       }
       if (v instanceof Lst || v instanceof Obj) (clear ? cleared : memo).set(v, b)
-      return b
+      return withFlag(b, flag)
     },
   ).v
 }

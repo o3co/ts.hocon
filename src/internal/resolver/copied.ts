@@ -10,7 +10,6 @@
  * by identity, so a slot that two places share can change a result.
  */
 
-import { Substituted } from './substituted.js'
 import { type Task, run } from './task.js'
 import { Lst, Obj, Scalar, Slot, type Val, lazyRead } from './values.js'
 import type { View } from './views.js'
@@ -35,8 +34,6 @@ export function copyOf(v: Val, view: View, copyField: CopyField): Val {
 export class Copied extends Obj {
   private readonly base: Obj
   private readonly _inner: Obj
-  /** Below a §5.5 wrapper: no object reached through fields ignores fallbacks. */
-  readonly clear: boolean
   private readonly cache = new Map<string, Slot>()
 
   constructor(
@@ -48,7 +45,6 @@ export class Copied extends Obj {
     super(undefined, base.flag)
     this.base = base
     this._inner = base.inner
-    this.clear = base instanceof Substituted
     this._fields = undefined // built on first iteration
     this.final = true
     this._res = true
@@ -57,6 +53,10 @@ export class Copied extends Obj {
 
   override get inner(): Obj {
     return this._inner
+  }
+
+  override get clear(): boolean {
+    return this.base.clear
   }
 
   override get lazy(): boolean {

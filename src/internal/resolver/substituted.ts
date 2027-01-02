@@ -43,6 +43,10 @@ export class Substituted extends Obj {
     return this._inner
   }
 
+  override get clear(): boolean {
+    return true
+  }
+
   // §5.5 distinguishes a resolved base (flags cleared) from an unresolved one
   // (carrying children deferred). getField applies the second form to both:
   // for a resolved base it gives the same children (every child object is

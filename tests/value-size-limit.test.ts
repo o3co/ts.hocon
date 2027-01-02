@@ -3,8 +3,10 @@
 // resolve is a ResolutionLimitError, not an out-of-memory crash. The shapes and
 // outcomes are those of xx.hocon generate/reference-model/limit_probes.py.
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { parse, parseAsync, parseStringWithOptions, ResolutionLimitError, ResolveError } from '../src/index.js'
+import { Copied } from '../src/internal/resolver/copied.js'
+import { Flagged } from '../src/internal/resolver/flagged.js'
 import { SubstitutionResolver } from '../src/internal/resolver/substitution-resolver.js'
 import type { Val } from '../src/internal/resolver/values.js'
 
@@ -175,6 +177,31 @@ describe('a resolved value that is read again', () => {
   it('does not hide a cycle', () => {
     const src = 'c.x = ${?c}\nb.x.y = ${c}\na = { z = ${?b.x} } { x = { y = ${a.x} }, z = ${a.x}, x = { y = ${b.x} } }\n' + 'a.x.x = [ ${?a} ]\nc.x = ${b}\na = ${?b} ${c.x}\n'
     expect(() => parse(src, { env: {} })).toThrow(/circular|cycle/)
+  })
+})
+
+describe('an object that replaces a list ignores fallbacks from there on', () => {
+  it('setting the flag does not copy the object', () => {
+    // one of 5,000 keys gets the flag in 2,000 places, which the limit stops; the
+    // fields are not made 2,000 times before that
+    const receiver = unresolved(lines(2000, (i) => `p${i} = [1]\np${i} = \${s}\n`))
+    const source = parse(`s {\n${lines(5000, (i) => `k${i} = 1\n`)}}\n`, { env: {} })
+    const made = vi.spyOn(Copied.prototype, 'fields', 'get')
+    const asked = vi.spyOn(Flagged.prototype, 'fields', 'get')
+    try {
+      expect(() => receiver.resolveWith(source)).toThrow(/too large/)
+      expect(made).not.toHaveBeenCalled()
+      expect(asked).not.toHaveBeenCalled()
+    } finally {
+      made.mockRestore()
+      asked.mockRestore()
+    }
+  }, TIMEOUT)
+
+  it('the flag is kept in the result, and not by what is read through the object', () => {
+    const c = parse('s = {k = {x = 1}}\nc = ${s}\na = [1]\na = ${c}\nb = ${a}\n', { env: {} })
+    const merged = c.withFallback(parse('a.y = 2\na.k.y = 2\nb.y = 2\nc.y = 2\n', { env: {} }))
+    expect(['a.y', 'a.k.y', 'a.k.x', 'b.y', 'c.y'].map((p) => merged.has(p))).toEqual([false, false, true, true, true])
   })
 })
 

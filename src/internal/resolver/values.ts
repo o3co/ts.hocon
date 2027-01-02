@@ -358,13 +358,17 @@ export class Obj {
   /** See {@link finished}. */
   final = false
   /**
-   * What this is a wrapper of (a §5.5 {@link Substituted}, a {@link Copied}), or
+   * What this is a wrapper of (`Substituted`, `Copied`, `Flagged`), or
    * itself. It has the same keys in the same order, and the same values once
    * this is resolved, so it is asked for what does not go by slots. Kept on
    * each wrapper: a chain of references wraps an object once per link.
    */
   get inner(): Obj {
     return this
+  }
+  /** This is, or is a wrapper of, a §5.5 result: no object reached through its fields ignores fallbacks. */
+  get clear(): boolean {
+    return false
   }
   _res: boolean | undefined
   _car: boolean | undefined
