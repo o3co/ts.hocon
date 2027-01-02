@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING: a config whose substitutions build a very large value is now an
+  error** ([xx.hocon#156](https://github.com/o3co/xx.hocon/issues/156)).
+  References that copy a value many times (`b = [${a}, ${a}]`, `c = [${b},
+  ${b}]`, …) could turn a few lines into gigabytes. Substitutions may now add
+  at most 5,000,000 units to what the document itself holds: each value is one
+  unit, and a string or a key adds one unit per 16 bytes. Past that, resolving
+  throws a `ResolutionLimitError`. An ordinary config stays far below the
+  limit, and what the document and its includes write out themselves does not
+  count. What is put together on the way is limited too, such as the merges of
+  objects that references copied. If a config is affected, write the repeated
+  value out, or load its parts as separate configs.
+
+  This replaces the limit of 5,000,000 objects and lists in a resolved value
+  ([#250](https://github.com/o3co/ts.hocon/issues/250)). The message still says
+  "resolved value too large", and the error is still a `ResolveError`, but its
+  `name` is `ResolutionLimitError` instead of `ValueSizeError`. Numbers,
+  strings and keys now count too, so some configs that loaded are an error,
+  while a large document without substitutions always loads. Under
+  `allowUnresolved` the values left out of the result count as well.
+
 ## [1.15.0] - 2027-01-01
 
 **Minor, with breaking changes.** ts.hocon now reads substitutions,

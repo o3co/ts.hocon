@@ -16,6 +16,7 @@ import { parse } from '../src/index.js'
 import type { ReadonlyHoconValue } from '../src/value.js'
 import { Overlay, consolidate, foldInto } from '../src/internal/resolver/merge.js'
 import { Lst, Obj, Scalar, Slot, Subst, Unresolved, type Val, inert, stackIgnoresFallbacks } from '../src/internal/resolver/values.js'
+import { UNMETERED, overlayOf } from './_helpers/unmetered.js'
 
 const RING =
   'a0 = {k1 = 1} ${?a1} {y = ${?a1}} ${?a1}\n' +
@@ -113,7 +114,7 @@ const child = (): Obj => new Obj(new Map([['x', new Slot('x', [one()], ['k', 'x'
 function twoJoins(top: Val[], bottom: Val[]): readonly [Overlay, Slot] {
   const upper = new Slot('k', top, ['u', 'k'])
   const lower = new Slot('k', bottom, ['l', 'k'])
-  const [made] = consolidate([new Obj(new Map([['k', lower]])), new Obj(new Map([['k', upper]]))], false)
+  const [made] = consolidate([new Obj(new Map([['k', lower]])), new Obj(new Map([['k', upper]]))], UNMETERED)
   expect(made).toBeInstanceOf(Overlay)
   return [made as Overlay, upper]
 }
@@ -185,7 +186,7 @@ function modelChainField(k: string, layers: Obj[]): Slot | undefined {
       r = f
       continue
     }
-    r = new Slot(k, foldInto([...f.stack], r.stack), f.pathSource, true)
+    r = new Slot(k, foldInto([...f.stack], r.stack, true, UNMETERED), f.pathSource, true)
   }
   return r
 }
@@ -223,7 +224,7 @@ describe("a concatenation's fold is the model's chain_field (#273)", () => {
   for (const [name, [make, entries]] of Object.entries(chains)) {
     it(name, () => {
       const layers = make()
-      const ov = new Overlay([...layers])
+      const ov = overlayOf([...layers])
       ov.chain = true
       const want = modelChainField('k', layers)
       const got = ov.getField('k')

@@ -4,30 +4,38 @@ import { Lst, Scalar, type Subst, type Val } from './values.js'
 
 export type Env = Readonly<Record<string, string | undefined>>
 
-/** What `env` holds for `s` (E17): the full dotted path first, then the path as written in an included file. */
-export function fromEnv(env: Env, s: Subst): Val | undefined {
-  const names = [s.path.join('.')]
-  if (s.prefixLen > 0) names.push(s.path.slice(s.prefixLen).join('.'))
-  if (s.listSuffix) {
-    // S13c: NAME_0, NAME_1, … as a list; the first name whose _0 is set wins
-    // entirely.
-    for (const base of names) {
-      if (variable(env, `${base}_0`) === undefined) continue
-      const items: Val[] = []
-      for (let i = 0; ; i++) {
-        const v = variable(env, `${base}_${i}`)
-        if (v === undefined) break
-        items.push(new Scalar(v, 'string', true))
-      }
-      return new Lst(items, true)
+/** The environment as one resolve reads it. */
+export class Environment {
+  /** The list of each `NAME` read as `${NAME[]}`: made once, as many places may hold it. */
+  private readonly lists = new Map<string, Lst | undefined>()
+
+  constructor(private readonly env: Env) {}
+
+  /** What the environment holds for `s` (E17): the full dotted path first, then the path as written in an included file. */
+  lookup(s: Subst): Val | undefined {
+    const names = [s.path.join('.')]
+    if (s.prefixLen > 0) names.push(s.path.slice(s.prefixLen).join('.'))
+    for (const name of names) {
+      const value = s.listSuffix ? this.list(name) : this.scalar(name)
+      if (value !== undefined) return value
     }
     return undefined
   }
-  for (const name of names) {
-    const value = variable(env, name)
-    if (value !== undefined) return new Scalar(value, 'string', true)
+
+  private scalar(name: string): Scalar | undefined {
+    const value = variable(this.env, name)
+    return value === undefined ? undefined : new Scalar(value, 'string', true)
   }
-  return undefined
+
+  /** S13c: NAME_0, NAME_1, … as a list; the first name whose _0 is set wins entirely. */
+  private list(name: string): Lst | undefined {
+    if (this.lists.has(name)) return this.lists.get(name)
+    const items: Val[] = []
+    for (let item = this.scalar(`${name}_0`); item !== undefined; item = this.scalar(`${name}_${items.length}`)) items.push(item)
+    const list = items.length === 0 ? undefined : new Lst(items, true)
+    this.lists.set(name, list)
+    return list
+  }
 }
 
 /**

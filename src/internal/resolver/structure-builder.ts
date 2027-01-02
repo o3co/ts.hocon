@@ -183,7 +183,7 @@ function* concat(ast: Extract<AstNode, { kind: 'concat' }>, path: Path, depth: n
     pieces.push((yield value(node, path, depth)) as Val)
   }
   // A separator is dropped only between two other pieces, so at least two remain.
-  const joined = consolidate(pieces, true, ast.pos.line, ast.pos.col)
+  const joined = consolidate(pieces, undefined, ast.pos.line, ast.pos.col)
   if (joined.length === 1) return joined[0]!
   return new Concat(joined, path, ast.pos.line, ast.pos.col)
 }

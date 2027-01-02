@@ -40,6 +40,17 @@ import {
   stackIgnoresFallbacks,
 } from './values.js'
 
+/**
+ * What a resolve counts of the objects it merges (§10.4). Both throw when the
+ * field takes the resolve past its limit. At parse time nothing is counted.
+ */
+export interface FieldMeter {
+  /** A field that several merged objects have is about to have `entries`. */
+  room(entries: number): void
+  /** Such a field was put together, of `entries`. */
+  mergedField(entries: number): void
+}
+
 function isPending(v: Val): boolean {
   return v instanceof Subst || v instanceof Concat || v instanceof Unresolved
 }
@@ -47,16 +58,16 @@ function isPending(v: Val): boolean {
 /**
  * §2.1 `fallback(top, existing)`: the first rule that matches.
  *
- * `synth` is true while resolving: an object merge is then an {@link Overlay}
- * (§10.2) whose merged keys are synthesized slots (§3.5). `receiverFirst` is
- * the key order of `withFallback` (§8.3): the top's keys first at every level
+ * `meter` is the resolve's, undefined at parse time and in `withFallback`.
+ * While resolving, an object merge is an {@link Overlay} (§10.2) whose merged
+ * keys are synthesized slots (§3.5). `receiverFirst` is the key order of `withFallback` (§8.3): the top's keys first at every level
  * merged by the call. Otherwise the order is the parse-time document order
  * (the existing keys first).
  */
 export function fallback(
   top: Stack,
   existing: Stack,
-  synth: boolean,
+  meter: FieldMeter | undefined,
   receiverFirst = false,
 ): Stack {
   // F1 (no existing stack) is the caller's: every caller has one.
@@ -67,7 +78,7 @@ export function fallback(
   const e = existing[0]!
   if (t instanceof Obj && e instanceof Obj) {
     // F5
-    if (synth) return [new Overlay([t, e])]
+    if (meter !== undefined) return [new Overlay([t, e], meter)]
     return [mergeObj(t, e, receiverFirst)]
   }
   if (t instanceof Obj) {
@@ -161,7 +172,7 @@ function ownSlot(s: Slot): Slot {
 /** `t` with the flag set (F6), sharing nothing a later write could change. */
 function flagged(t: Obj): Obj {
   if (t instanceof Overlay) {
-    const copy = new Overlay([...t.layers], true)
+    const copy = new Overlay([...t.layers], t.meter, true)
     copy.chain = t.chain // the same fields: a concatenation's are folded join by join
     return copy
   }
@@ -169,29 +180,32 @@ function flagged(t: Obj): Obj {
 }
 
 /**
- * `fallback(st, nxt)` for a private list `st` (§10.2): F3 / F4 extend it in
- * place. The caller ({@link Overlay.getField}) stops before `st` ignores
+ * `fallback(st, nxt)` as a list of the caller's own (§10.2): F3 / F4 extend
+ * `st` in place when it is one already (`owned`), once `meter` has room for the
+ * result. The caller ({@link Overlay.getField}) stops before `st` ignores
  * fallbacks, so F2 never applies here.
  */
-export function foldInto(st: Stack, nxt: Stack): Stack {
+export function foldInto(st: Stack, nxt: Stack, owned: boolean, meter: FieldMeter): Stack {
   if (st.length > 1 || nxt.length > 1 || isPending(nxt[0]!) || isPending(st[0]!)) {
-    for (const x of nxt) st.push(x)
-    return st
+    meter.room(st.length + nxt.length)
+    const out = owned ? st : [...st]
+    for (const x of nxt) out.push(x)
+    return out
   }
-  return [...fallback(st, nxt, true)]
+  return fallback(st, nxt, meter) // a new list: F5 to F7
 }
 
 /**
  * The left fold `m := [e0]; m := fallback(m, [e])` over `entries` (§4.2
  * substitute), extending `m` in place (§10.2).
  */
-export function foldEntries(entries: Stack): Stack {
+export function foldEntries(entries: Stack, meter: FieldMeter): Stack {
   let m: Stack = [entries[0]!]
   for (let i = 1; i < entries.length; i++) {
     const v = entries[i]!
     if (stackIgnoresFallbacks(m)) break // F2: nothing below is kept
     if (m.length > 1 || isPending(m[0]!)) m.push(v) // F3 / F4
-    else m = [...fallback(m, [v], true)]
+    else m = fallback(m, [v], meter) // a new list: F5 to F7
   }
   return m
 }
@@ -236,7 +250,7 @@ function mergeObj(t0: Obj, e0: Obj, receiverFirst: boolean): Obj {
         todo.push([tt[0], et[0], child])
         continue
       }
-      const stack = fallback(tt, et, false, receiverFirst)
+      const stack = fallback(tt, et, undefined, receiverFirst)
       out.set(k, stack === tt ? ts : new Slot(k, stack, es.pathSource))
     }
     for (const [k, s] of second.fields) if (!out.has(k)) out.set(k, s)
@@ -310,6 +324,7 @@ export class Overlay extends Obj {
 
   constructor(
     readonly layers: Obj[],
+    readonly meter: FieldMeter,
     private readonly setFlag?: boolean,
   ) {
     super(undefined)
@@ -419,14 +434,12 @@ export class Overlay extends Obj {
       if ((yield* folded.allFolded(f.stack)) as boolean) {
         continue // §10.2 item 9: an inert value folded under itself adds nothing
       }
-      if (!owned) {
-        st = [...st]
-        owned = true
-      }
-      st = foldInto(st, f.stack)
+      st = foldInto(st, f.stack, owned, this.meter)
+      owned = true
       folded.add(f.stack)
       if (stackIgnoresFallbacks(st)) break
     }
+    if (owned) this.meter.mergedField(st.length)
     const r = first === undefined ? undefined : !owned ? first : new Slot(k, st, first.pathSource, true)
     this.cache.set(k, r)
     return r
@@ -490,19 +503,22 @@ export class Overlay extends Obj {
       const n = slot !== undefined ? slot.stack.length : rev.length
       const top = slot !== undefined ? slot.stack[0]! : rev[rev.length - 1]!
       if (fs.length > 1 || n > 1 || isPending(top) || isPending(fs[0]!)) {
+        this.meter.room(fs.length + n)
         if (slot !== undefined) rev = [...slot.stack].reverse()
         for (let j = fs.length - 1; j >= 0; j--) {
           rev.push(fs[j]!)
           held.add(fs[j]!)
         }
       } else {
-        rev = [...fallback(fs, [top], true)].reverse()
+        rev = fallback(fs, [top], this.meter).reverse() // a new list: F5 to F7
         held = new Set(rev)
       }
       slot = undefined
       path = f.pathSource
     }
-    return slot ?? new Slot(k, rev.reverse(), path, true)
+    if (slot !== undefined) return slot
+    this.meter.mergedField(rev.length)
+    return new Slot(k, rev.reverse(), path, true)
   }
 
   // §10.2 item 6: the key list, computed once; or, for a nested overlay that
@@ -708,9 +724,9 @@ const isIndexKey = (k: string): boolean => k.length <= 10 && CANONICAL_INT.test(
  */
 function numericObjToList(o: Obj, built: boolean): Lst | undefined {
   const eligible: Array<[number, Val]> = []
-  for (const [k, s] of o.fields) {
-    if (isIndexKey(k)) {
-      const st = s.stack
+  for (const k of o.fieldKeys()) {
+    if (isIndexKey(k)) { // no other field is read: a lazy merge puts only these together
+      const st = o.getField(k)!.stack
       eligible.push([Number(k), st.length === 1 ? st[0]! : new Unresolved(undefined, undefined, st)])
     }
   }
@@ -738,12 +754,14 @@ function kind(v: Val): string {
 /**
  * §1.3: join the last built piece with `right`, in place.
  *
- * `atParse` is true for the parse-time consolidation of §1.4. A side that is
+ * `meter` is undefined for the parse-time consolidation of §1.4. A side that is
  * still a substitution (or an object that cannot be converted to a list yet)
  * is then left as a separate piece, and the concatenation joins it once
- * resolved.
+ * resolved. `owned`: the last piece, when it is a list, is one that joins of
+ * this concatenation made, so it is extended, not copied.
  */
-export function join(builder: Val[], right: Val, atParse: boolean, line = 0, col = 0): void {
+function join(builder: Val[], right: Val, meter: FieldMeter | undefined, line: number, col: number, owned: boolean): void {
+  const atParse = meter === undefined
   let left = builder[builder.length - 1]!
   if (isPending(left) || isPending(right)) {
     builder.push(right) // not joinable yet: kept as its own piece
@@ -761,6 +779,7 @@ export function join(builder: Val[], right: Val, atParse: boolean, line = 0, col
     const converted = numericObjToList(left, !atParse)
     if (converted === undefined) throw sameKindError(left, right, line, col)
     left = converted
+    owned = true
   } else if (left instanceof Lst && right instanceof Obj) {
     if (atParse && indexKeyUndecided(right)) {
       builder.push(right)
@@ -780,12 +799,14 @@ export function join(builder: Val[], right: Val, atParse: boolean, line = 0, col
       return
     }
     // Rule 1: the right piece on top.
-    builder[builder.length - 1] = fallback([right], [left], !atParse)[0]!
+    builder[builder.length - 1] = fallback([right], [left], meter)[0]!
     return
   }
   if (left instanceof Lst && right instanceof Lst) {
     // Rule 2.
-    builder[builder.length - 1] = new Lst([...left.items, ...right.items], !atParse)
+    const out = owned ? left : new Lst([...left.items], !atParse)
+    for (const i of right.items) out.items.push(i)
+    builder[builder.length - 1] = out
     return
   }
   // Rule 3: only unquoted whitespace after a list or an object is dropped, at
@@ -822,28 +843,29 @@ function sameKindError(left: Val, right: Val, line: number, col: number): Resolv
  * is still a substitution (at parse time) or unresolved. A resolved piece is
  * never a Concat (it joins when it resolves), the parser never nests one, and
  * the resolver flattens a kept concatenation before it gets here (§8.2).
+ * `meter` is the resolve's, undefined at parse time.
  */
-export function consolidate(pieces: Val[], atParse: boolean, line = 0, col = 0): Val[] {
+export function consolidate(pieces: Val[], meter: FieldMeter | undefined, line = 0, col = 0): Val[] {
   const out: Val[] = []
-  let own: Overlay | undefined // an overlay this call made (resolve time)
+  let own: Overlay | Lst | undefined // an overlay (resolve time) or a list this call made
   for (const q of pieces) {
     if (out.length === 0) {
       out.push(q)
-    } else if (own !== undefined && out[out.length - 1] === own && q instanceof Obj && !q.flag) {
+    } else if (own instanceof Overlay && out[out.length - 1] === own && q instanceof Obj && !q.flag) {
       // Rule 1 again on an overlay this call built: put the right piece on
       // top of the same overlay instead of nesting one overlay per piece
       // (§10.2), so a long `${a} ${b} ${c} …` does not nest the call stack.
       own.pushTop(q)
     } else {
       const left = out[out.length - 1]
-      join(out, q, atParse, line, col)
+      join(out, q, meter, line, col, left === own)
       const made = out[out.length - 1]
       if (made !== left) {
-        // unchanged (whitespace dropped): still ours. Only an overlay join
-        // just built (not an operand) is ours.
+        // unchanged (whitespace dropped, or our list extended): still ours.
+        // Only what join just built (not an operand) is ours.
         const fresh = made !== q
-        own = !atParse && made instanceof Overlay && fresh ? made : undefined
-        if (own !== undefined) own.chain = true // its fields are folded join by join
+        own = fresh && (made instanceof Lst || (meter !== undefined && made instanceof Overlay)) ? made : undefined
+        if (own instanceof Overlay) own.chain = true // its fields are folded join by join
       }
     }
   }

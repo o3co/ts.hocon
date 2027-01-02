@@ -22,7 +22,7 @@ import { replace } from './replace.js'
 import { buildDocument, runAsync, runSync } from './structure-builder.js'
 import { SubstitutionResolver } from './substitution-resolver.js'
 import type { ResolveOptions } from './types.js'
-import { NestingError, Obj, ValueSizeError, freeze, isResolved, valueContainerLimit } from './values.js'
+import { NestingError, Obj, freeze, isResolved } from './values.js'
 
 export type { ResolveOptions } from './types.js'
 export { Placeholder, pendingView, postOrder, probe, sameMarks, valContainsPlaceholders } from './convert.js'
@@ -65,15 +65,20 @@ export async function buildTreeAsync(ast: AstNode, opts: ResolveOptions): Promis
  * may hold {@link Placeholder} values.
  */
 export function resolveTree(tree: Tree, opts: ResolveOptions): HoconObject {
-  return named(opts.originDescription, () => toHocon(new SubstitutionResolver(tree, opts).resolve(), 0, valueContainerLimit()) as HoconObject)
+  return resolveWritten(tree, opts)
 }
 
-/** `fn()`, with the origin description on a nesting- or size-bound error (as on every other resolve error). */
+/** {@link resolveTree}, of a tree made from what the caller wrote when `written` is given (§10.4 measures that). */
+function resolveWritten(tree: Tree, opts: ResolveOptions, written?: readonly Tree[]): HoconObject {
+  return named(opts.originDescription, () => toHocon(new SubstitutionResolver(tree, opts, written).resolve()) as HoconObject)
+}
+
+/** `fn()`, with the origin description on a nesting-bound error (as on every other resolve error). */
 function named<T>(origin: string | undefined, fn: () => T): T {
   try {
     return fn()
   } catch (e) {
-    if (e instanceof NestingError || e instanceof ValueSizeError) throw e.withOrigin(origin)
+    if (e instanceof NestingError) throw e.withOrigin(origin)
     throw e
   }
 }
@@ -92,7 +97,7 @@ export function pendingOf(tree: Tree, origin: string | undefined): HoconObject {
 export function resolveWithTree(receiver: Tree, source: HoconObject, opts: ResolveOptions): { resolved: HoconObject; left: Tree | undefined } {
   const src = treeFromHocon(source, [], true)
   const env = opts.useSystemEnvironment !== false ? opts.env : undefined
-  const resolved = resolveTree(replace(receiver, src, env, 'resolving'), opts)
+  const resolved = resolveWritten(replace(receiver, src, env, 'resolving'), opts, [receiver, src])
   return { resolved, left: valContainsPlaceholders(resolved) ? replace(receiver, src, env, 'keeping') : undefined }
 }
 
@@ -117,7 +122,7 @@ export function containsPlaceholders(tree: Tree): boolean {
  * §2.1 rules, with the receiver's keys first at every merged level.
  */
 export function withFallbackTree(receiver: Tree, fallbackTree: Tree): Tree {
-  const top = fallback([receiver], [fallbackTree], false, true)[0] as Obj
+  const top = fallback([receiver], [fallbackTree], undefined, true)[0] as Obj
   freeze(top)
   return top
 }

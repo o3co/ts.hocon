@@ -18,7 +18,8 @@
  */
 
 import { ResolveError } from '../../errors.js'
-import { type Env, fromEnv } from './env.js'
+import { type Env, Environment } from './env.js'
+import { Limits } from './limits.js'
 import { consolidate, fallbackInto, joinObjects } from './merge.js'
 import { type Task, run } from './task.js'
 import { Concat, Lst, Obj, type Path, Scalar, Slot, Subst, type Val, freeze } from './values.js'
@@ -41,7 +42,7 @@ export type MadeFor = 'resolving' | 'keeping'
  * defines is left out, as §1.3 and §3 leave out what is missing.
  */
 export function replace(document: Obj, source: Obj, env: Env | undefined, madeFor: MadeFor): Obj {
-  const out = run(new Replace(source, env, madeFor).object(document, [], NOTHING))
+  const out = run(new Replace(source, env && new Environment(env), madeFor, new Limits(document, undefined, [document, source])).object(document, [], NOTHING))
   freeze(out)
   return out
 }
@@ -61,8 +62,9 @@ const IN_LIST: Earlier = { any: false, object: false, inList: true }
 class Replace {
   constructor(
     private readonly source: Obj,
-    private readonly env: Env | undefined,
+    private readonly env: Environment | undefined,
     private readonly madeFor: MadeFor,
+    private readonly limits: Limits,
   ) {}
 
   /** `o`, assigned where `earlier` is what came before. */
@@ -94,7 +96,7 @@ class Replace {
     if (v instanceof Concat) {
       const pieces: Val[] = yield this.each(v.pieces, path, earlier)
       if (pieces.length === 0) return undefined
-      const joined = this.madeFor === 'keeping' ? join(pieces, v) : undefined
+      const joined = this.madeFor === 'keeping' ? join(pieces, v, this.limits) : undefined
       return joined ?? new Concat(pieces, v.fpath, v.line, v.col)
     }
     if (v instanceof Subst) {
@@ -117,7 +119,7 @@ class Replace {
   private subst(s: Subst): Val | undefined {
     let found = this.find(s.path)
     if (found === undefined && s.prefixLen > 0) found = this.find(s.path.slice(s.prefixLen))
-    if (found === undefined && this.env !== undefined) found = fromEnv(this.env, s)
+    if (found === undefined) found = this.env?.lookup(s)
     if (found !== undefined || s.optional) return found
     if (this.madeFor === 'keeping') return s
     return new Subst(s.path, false, s.prefixLen, s.listSuffix, s.line, s.col, undefined, true)
@@ -143,15 +145,17 @@ function mayBeAnObject(v: Val): boolean {
 /**
  * The value `pieces` join to (§1.4), or undefined: a piece is still a
  * substitution, or the pieces do not join, an error for the resolver to raise
- * if it gets there.
+ * if it gets there. Nor are they joined to more than a result may weigh (§10.4):
+ * the resolve that came first did not fail, so a later assignment hides them.
  */
-function join(pieces: Val[], c: Concat): Val | undefined {
+function join(pieces: Val[], c: Concat, limits: Limits): Val | undefined {
   if (pieces.some((p) => p instanceof Subst)) return undefined
   const objects = joinObjects(pieces)
   if (objects !== undefined) return objects
+  if (!limits.fitsResult(pieces)) return undefined
   let joined: Val[]
   try {
-    joined = consolidate(pieces, true, c.line, c.col)
+    joined = consolidate(pieces, undefined, c.line, c.col)
   } catch (e) {
     if (!(e instanceof ResolveError)) throw e
     return undefined
