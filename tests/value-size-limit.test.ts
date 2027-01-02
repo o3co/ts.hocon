@@ -129,10 +129,10 @@ describe('value size: substitutions add at most 5,000,000 weight units', () => {
     ['list', `l = [1${', 1'.repeat(49_999)}]\n`, {}],
     ['object', `l = {${lines(50_000, (i) => `k${i} = 1\n`)}}\n`, {}],
     ['environment list', 'x = 1\n', Object.fromEntries(Array.from({ length: 50_000 }, (_, i) => [`l_${i}`, '1']))],
-  ])('resolveWith puts one %s in 3,000 places without copying it', (name, source, env) => {
-    // 150 million copies would not fit in memory
+  ])('resolveWith puts one %s in 12,000 places without copying it', (name, source, env) => {
+    // 600 million copies would not fit in memory
     const ref = name === 'environment list' ? '${l[]}' : '${l}'
-    const receiver = parseStringWithOptions(lines(3000, (i) => `f${i} = ${ref}\n`), { env, resolveSubstitutions: false })
+    const receiver = parseStringWithOptions(lines(12_000, (i) => `f${i} = ${ref}\n`), { env, resolveSubstitutions: false })
     expectTooLarge(failure(() => receiver.resolveWith(parse(source, { env: {} }))))
   }, TIMEOUT)
 

@@ -33,6 +33,7 @@ export class Environment {
     const items: Val[] = []
     for (let item = this.scalar(`${name}_0`); item !== undefined; item = this.scalar(`${name}_${items.length}`)) items.push(item)
     const list = items.length === 0 ? undefined : new Lst(items, true)
+    if (list !== undefined) list.final = true // only scalars
     this.lists.set(name, list)
     return list
   }
