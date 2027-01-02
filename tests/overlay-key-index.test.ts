@@ -8,6 +8,7 @@ import { parse } from '../src/index.js'
 import { Overlay } from '../src/internal/resolver/merge.js'
 import { Substituted } from '../src/internal/resolver/substituted.js'
 import { Lst, Obj, Scalar, Slot, Subst, type Val } from '../src/internal/resolver/values.js'
+import { overlayOf } from './_helpers/unmetered.js'
 
 const num = (n: number): Scalar => new Scalar(String(n), 'number', false)
 const obj = (fields: Record<string, Val[]>): Obj =>
@@ -51,7 +52,7 @@ function data(v: Val): unknown {
 const slot = (s: Slot | undefined): unknown => s && { stack: s.stack.map(data), path: s.pathSource, synth: s.synth }
 
 function overlay(ls: Obj[], chain: boolean): Overlay {
-  const o = new Overlay(ls)
+  const o = overlayOf(ls)
   o.chain = chain
   return o
 }
@@ -94,7 +95,7 @@ describe('an overlay of more than eight layers (#264, #277)', () => {
     it(`${kind}: a key only a nested overlay holds is found, without merging its other keys`, () => {
       const asked: string[] = []
       const top = counted(obj({ deep: [num(1)], other: [num(1)] }), asked)
-      const nested = new Overlay([top, obj({ deep: [num(2)], own0: [num(3)] })])
+      const nested = overlayOf([top, obj({ deep: [num(2)], own0: [num(3)] })])
       const o = indexed([...layers(), nested], chain)
       asked.length = 0
       expect(slot(o.getField('deep'))).toMatchObject({ stack: ['1'] })

@@ -204,6 +204,8 @@ export class Scalar {
  */
 export class Lst {
   readonly id = newId()
+  /** Whether it is resolved, once asked of a built list (whose items never change). */
+  _res: boolean | undefined
   constructor(
     readonly items: Val[],
     readonly built = false,
@@ -333,6 +335,12 @@ export class Obj {
   protected _fields: Map<string, Slot> | undefined
   protected _flag: boolean
   frozen: boolean
+  /**
+   * The result of an unrestricted resolve. If it is resolved, resolving it
+   * again would only copy it; if it keeps something unresolved (§8.2), that may
+   * change it.
+   */
+  final = false
   _res: boolean | undefined
   _car: boolean | undefined
   _unres: string[] | undefined
@@ -481,6 +489,13 @@ export class Patch extends Obj {
   }
 
   override *resolvedTask(): Task<boolean> {
+    if (this._res === undefined) {
+      // The replaced field first, as a task: patches nest as deep as a path.
+      const st = this.field?.stack
+      const top = st?.[0]
+      if (st !== undefined && st.length > 1) this._res = false
+      else if (top instanceof Obj && !((yield top.resolvedTask()) as boolean)) this._res = false
+    }
     return this.isResolved() // from the unresolved keys, bounded by lazyRead
   }
 
@@ -660,14 +675,37 @@ export function fieldResolved(s: Slot): boolean {
 /** §1.2: no Subst and no stack with more than one entry anywhere inside. */
 export function isResolved(v: Val): boolean {
   // Lists nested in lists are walked without recursion; an object answers for itself.
+  if (v instanceof Scalar) return true
   const todo: Val[] = [v]
+  const lists = new Lists()
   while (todo.length > 0) {
     const x = todo.pop()!
-    if (x instanceof Scalar) continue
-    if (x instanceof Lst) for (const i of x.items) todo.push(i)
-    else if (!(x instanceof Obj && x.isResolved())) return false
+    if (x instanceof Lst ? !lists.open(x, todo) : !(x instanceof Obj && x.isResolved())) {
+      if (v instanceof Lst && v.built) v._res = false
+      return false
+    }
   }
+  lists.resolved()
   return true
+}
+
+/** The lists one walk met, each opened once: a list may stand in many places. */
+class Lists {
+  private readonly met = new Set<Lst>()
+
+  /** Put what `l` holds besides scalars on `todo`. False when it is known not to be resolved. */
+  open(l: Lst, todo: Val[]): boolean {
+    if (l._res !== undefined) return l._res
+    if (this.met.has(l)) return true
+    this.met.add(l)
+    for (const i of l.items) if (!(i instanceof Scalar)) todo.push(i)
+    return true
+  }
+
+  /** All of them turned out resolved. */
+  resolved(): void {
+    for (const l of this.met) if (l.built) l._res = true
+  }
 }
 
 /**
@@ -679,7 +717,8 @@ export function isResolved(v: Val): boolean {
  * object on the way is resolved too and remembers it.
  */
 function* resolvedTree(root: Obj): Task<boolean> {
-  const seen: Obj[] = []
+  const seen = new Set<Obj>()
+  const lists = new Lists()
   const todo: Val[] = []
   for (const s of root.fields.values()) {
     if (s.stack.length !== 1) return false
@@ -689,7 +728,7 @@ function* resolvedTree(root: Obj): Task<boolean> {
     const v = todo.pop()!
     if (v instanceof Scalar) continue
     if (v instanceof Lst) {
-      for (const i of v.items) todo.push(i)
+      if (!lists.open(v, todo)) return false
       continue
     }
     if (v instanceof Obj && v.constructor === Obj) {
@@ -697,7 +736,8 @@ function* resolvedTree(root: Obj): Task<boolean> {
         if (!v._res) return false
         continue
       }
-      seen.push(v)
+      if (seen.has(v)) continue // it stands in several places
+      seen.add(v)
       for (const s of v.fields.values()) {
         if (s.stack.length !== 1) return false
         todo.push(s.stack[0]!)
@@ -712,6 +752,7 @@ function* resolvedTree(root: Obj): Task<boolean> {
     return false // a substitution, a concatenation, a partial stack
   }
   for (const o of seen) if (o.frozen) o._res = true
+  lists.resolved()
   return true
 }
 
@@ -879,10 +920,11 @@ export class Folded {
 
   /** Record `entries` as folded. */
   add(entries: Stack): void {
+    this.kept ||= entries.some((x) => x instanceof Unresolved)
+    if (this.kept) return // not asked any more
     for (const x of entries) {
       if (this.set !== undefined) this.set.add(x)
       else if (this.list.push(x) > SMALL) this.set = new Set(this.list)
-      if (x instanceof Unresolved) this.kept = true
     }
   }
 }

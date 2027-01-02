@@ -42,7 +42,8 @@ export class Placeholder {
  * A public value as a model value. A string counts as quoted, as in
  * Lightbend's `fromAnyRef` and `.properties` parsing, unless a resolve made it
  * from an unquoted one. `copied`: a source whose values substitutions copy, so
- * none of its objects ignores fallbacks (§5.5).
+ * none of its objects ignores fallbacks (§5.5) and its lists are as a resolve
+ * makes them, which need not be resolved again.
  */
 export function fromHocon(v: HoconValue, path: Path, copied = false): Val {
   // Each field's path is a function of its parent's (PathSource), made only
@@ -59,7 +60,7 @@ export function fromHocon(v: HoconValue, path: Path, copied = false): Val {
           ? x.items.map((c) => ({ v: c, path: p }))
           : undefined,
     ({ v: x, path: p }, kids) => {
-      if (x.kind === 'array') return { v: new Lst(kids.map((c) => c.v)), path: p }
+      if (x.kind === 'array') return { v: new Lst(kids.map((c) => c.v), copied), path: p }
       if (x.kind !== 'object') return { v: new Scalar(x.raw, x.valueType, !UNQUOTED.has(x)), path: p }
       const fields = new Map<string, Slot>()
       let i = 0

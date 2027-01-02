@@ -56,16 +56,21 @@ export class Substituted extends Obj {
     if (this._fields !== undefined) return this._fields.get(k)
     if (this.cache.has(k)) return this.cache.get(k)
     const b = this.base
-    let f: Slot | undefined = b.lazy ? yield b.fieldTask(k) : b.getField(k)
+    const own: Slot | undefined = b.lazy ? yield b.fieldTask(k) : b.getField(k)
+    let f = own
     if (f !== undefined) {
       const top = f.stack[0]!
       if (f.stack.length === 1 && top instanceof Obj) {
         // A child object goes through the same rule (flags cleared, or
         // deferred below it), unless it is unresolved and clean. One that is
         // already rewritten has nothing left to clear or defer.
-        if (!(top instanceof Substituted) && (((yield top.resolvedTask()) as boolean) || carriesStack(f.stack))) {
-          const inner = new Substituted(top, this.subst, [...this.path, k])
-          f = new Slot(k, [inner], f.pathSource, f.synth, f.origin)
+        if (!(top instanceof Substituted)) {
+          const resolved = (yield top.resolvedTask()) as boolean
+          if (resolved || carriesStack(f.stack)) {
+            // Only a reference made below it needs the path, and a resolved object gets none.
+            const inner = new Substituted(top, this.subst, resolved ? [] : [...this.path, k])
+            f = new Slot(k, [inner], f.pathSource, f.synth, f.origin)
+          }
         }
       } else if (carriesStack(f.stack)) {
         // Any other child that carries ignored fallbacks is replaced by a
@@ -77,7 +82,7 @@ export class Substituted extends Obj {
         f = new Slot(k, [ref], f.pathSource, true)
       }
     }
-    this.cache.set(k, f)
+    if (f !== own) this.cache.set(k, f) // the base answers again for a field that is its own
     return f
   }
 

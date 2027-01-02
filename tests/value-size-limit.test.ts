@@ -5,6 +5,8 @@
 
 import { describe, expect, it } from 'vitest'
 import { parse, parseAsync, parseStringWithOptions, ResolutionLimitError, ResolveError } from '../src/index.js'
+import { SubstitutionResolver } from '../src/internal/resolver/substitution-resolver.js'
+import type { Val } from '../src/internal/resolver/values.js'
 
 const TIMEOUT = 60_000
 const TOO_LARGE = /^resolved value too large: more than \d+ weight units/
@@ -76,6 +78,32 @@ describe('value size: substitutions add at most 5,000,000 weight units', () => {
     expectTooLarge(resolving(`z = \${?a60.x.y}\n${doubling('${missing}', (p) => p, 60).repeat(2)}`, true))
   }, TIMEOUT)
 
+  it('what grows part by part stops before a part takes it past the limit', () => {
+    expectTooLarge(resolving(`${keptStacks(18)}${'b = ${s18}\n'.repeat(400)}`, true))
+    expectTooLarge(resolving(`${doubling('x${missing}', join, 18)}b = ${'${a18}'.repeat(400)}\n`, true))
+  }, TIMEOUT)
+
+  it('merged objects count by the fields that are put together when they are read', () => {
+    expectTooLarge(resolving(`r = \${a60.x}\ny = 1\n${doubling('{ x = ${y} }', (p) => p, 60).repeat(2)}`))
+    expectTooLarge(resolving(doubling('{ x = [${missing}] }', join, 60), true))
+    expectTooLarge(resolving(doubling('{ x = 1 }', (p) => `{ x = ${p}, y = ${p} }`, 60).repeat(2)))
+  }, TIMEOUT)
+
+  it('a value that is resolved already is not copied when a walk meets it again', () => {
+    // a_i holds a_(i-1) and what a_(i-1).x holds: a few hundred values, written out a Fibonacci number of them
+    const src = (n: number) => `a0 = { x = 1 }\n${lines(n, (i) => `a${i + 1} = \${?a${i}.x}\na${i + 1} = { x = { z = \${a${i}} } }\n`)}`
+    expect(resolving(src(20))).toBeUndefined()
+    expectTooLarge(resolving(src(60)))
+  }, TIMEOUT)
+
+  it('one text referenced 50,000 times in one concatenation loads', () => {
+    expect(resolving(`t = abcdefgh\na = ${'${t}'.repeat(50_000)}\n`)).toBeUndefined()
+  }, TIMEOUT)
+
+  it('whether a list is resolved is asked once per list, however often it stands in a value', () => {
+    expectTooLarge(resolving(`a = [1]\n${'a += [${a}, ${a}]\n'.repeat(40)}`))
+  }, TIMEOUT)
+
   it('a value appended to 4,000 times loads (V² / 8 makes room for it)', () => {
     expect(resolving(lines(4000, (i) => `a += ${i}\n`))).toBeUndefined()
     expect(resolving(`a = x\n${lines(4000, (i) => `a = \${a}" line ${i} of a text"\n`)}`)).toBeUndefined()
@@ -97,6 +125,17 @@ describe('value size: substitutions add at most 5,000,000 weight units', () => {
     expectTooLarge(withText(109))
   }, TIMEOUT)
 
+  it.each([
+    ['list', `l = [1${', 1'.repeat(49_999)}]\n`, {}],
+    ['object', `l = {${lines(50_000, (i) => `k${i} = 1\n`)}}\n`, {}],
+    ['environment list', 'x = 1\n', Object.fromEntries(Array.from({ length: 50_000 }, (_, i) => [`l_${i}`, '1']))],
+  ])('resolveWith puts one %s in 3,000 places without copying it', (name, source, env) => {
+    // 150 million copies would not fit in memory
+    const ref = name === 'environment list' ? '${l[]}' : '${l}'
+    const receiver = parseStringWithOptions(lines(3000, (i) => `f${i} = ${ref}\n`), { env, resolveSubstitutions: false })
+    expectTooLarge(failure(() => receiver.resolveWith(parse(source, { env: {} }))))
+  }, TIMEOUT)
+
   it('a value both too deep and too large is reported as too large', () => {
     // w_i = ${s_i} ${s_i} / s_i = {x = ${w_(i-1)}}: each holds its own copy, i levels deep
     const w = (n: number) => `w0 = {q = 1}\n${lines(n, (i) => `s${i + 1} = {x = \${w${i}}}\nw${i + 1} = \${s${i + 1}} \${s${i + 1}}\n`)}`
@@ -115,10 +154,50 @@ describe('a large value under allowUnresolved', () => {
     expect(c.has(`p18${'.r'.repeat(18)}.a`)).toBe(true) // the placeholder, in the pending view
   }, TIMEOUT)
 
+  it('a value that keeps something unresolved is resolved again where it is read again', () => {
+    const c = unresolved('a = {}\na = [${U}]\np.b = { x = ${a} }\np.b = { x = { w = 3 } }\nc = ${p.b}\n').resolve({ allowUnresolved: true })
+    expect(c.getNumber('c.x.w')).toBe(3)
+  })
+
+  it('what a later assignment hides is not joined in the document that is kept', () => {
+    // 600 texts of 1,000,000 characters are more than one string may hold
+    const text = unresolved(`x = ${'${t}'.repeat(600)}\nx = 0\ny = \${missing}\n`)
+    expect(text.resolveWith(parse(`t = ${textOf(62_500)}\n`, { env: {} }), { allowUnresolved: true }).getNumber('x')).toBe(0)
+    const list = unresolved(`x = ${'${t}'.repeat(100)}\nx = \${u}\ny = \${missing}\n`)
+    const source = parse(`u = 0\nt = [1${', 1'.repeat(399_999)}]\n`, { env: {} })
+    expect(list.resolveWith(source, { allowUnresolved: true }).getNumber('x')).toBe(0)
+  }, TIMEOUT)
+
   it('a placeholder found deep in a shared value marks every value on the way', () => {
     // a_i = [a_(i-1)], a_0 = [${m}]: each field holds the chain at its own depth
     const c = unresolved(`a0 = [\${m}]\n${lines(2000, (i) => `a${i + 1} = [\${a${i}}]\n`)}`).resolve({ allowUnresolved: true })
     expect(c.isResolved()).toBe(false)
     expect(c.keys()).toEqual([]) // every a_i holds the placeholder, so each is dropped
   }, TIMEOUT)
+})
+
+describe('what a resolve builds and the size of its result, as the reference model counts them (§10.4)', () => {
+  const rows: Array<[string, string, boolean, number, number]> = [
+    ['joined texts', `a = ${X16}\nb = \${a}\${a}\nc = \${b} \${b}\n`, false, 11, 11],
+    ['appended list', 'a = [1]\na += 2\na += 3\n', false, 9, 5],
+    ['merged objects', 't = { x = { p = 1 } }\na = ${t}\na = { x = { q = 2 } }\nb = ${t} ${a}\n', false, 20, 12],
+    ['objects read through a path', 'r = ${c.x}\ny = 1\na = { x = ${y} }\nb = ${a}\nb = ${a}\nc = ${b}\nc = ${b}\n', false, 22, 9],
+    ['list and object', 'r = ${?b.x}\ny = 1\na = [${y}]\na = { x = ${y} }\nb = ${a}\nb = ${a}\n', false, 7, 6],
+    ['numeric object and list', 't = { 0 = { x = 1 }, k = { p = 1 } }\na = ${t}\na = { 0 = { y = 2 }, k = { q = 2 } }\nb = ${a} [3]\n', false, 21, 18],
+    ['kept concatenation', 'a = x${missing}\nb = ${a}${a}\nc = ${b}y${b}\n', true, 18, 19],
+    ['kept stack', 'a = [${missing}]\nb = ${a}\nb = ${a}\nc = ${b}\nc = ${b}\n', true, 8, 15],
+    ['list kept in merged objects', 'a = { x = [${missing}] }\nb = ${a}${a}\nc = ${b}${b}\n', true, 26, 18],
+  ]
+  it.each(rows)('%s', (_name, src, allowUnresolved, built, size) => {
+    const resolver = new SubstitutionResolver(unresolved(src)._resObjRoot!, {
+      env: {},
+      baseDir: undefined,
+      readFileSync: () => '',
+      allowUnresolved,
+      useSystemEnvironment: false,
+    })
+    const result = resolver.resolve()
+    const limits = resolver.limits as unknown as { builtWeight: number; weigh(v: Val, done: Map<Val, number>, cap: number, keys: boolean): number }
+    expect([limits.builtWeight, limits.weigh(result, new Map(), Infinity, true)]).toEqual([built, size])
+  })
 })

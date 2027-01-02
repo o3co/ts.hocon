@@ -14,7 +14,7 @@
  */
 
 import { NotResolvedError, ResolveError } from '../../errors.js'
-import { fromEnv } from './env.js'
+import { Environment } from './env.js'
 import { Limits } from './limits.js'
 import { Memo } from './memo.js'
 import { type Restriction, Restrictions } from './restriction.js'
@@ -91,7 +91,7 @@ function stackId(st: Stack): number {
 export class SubstitutionResolver {
   private readonly memo = new Memo()
   private readonly restrictions = new Restrictions()
-  private readonly substitutes = new Substitutes(foldEntries)
+  private readonly substitutes = new Substitutes((entries) => foldEntries(entries, this.limits))
   // §3.5: a merged leaf rebuilt by another lookup is the same stack, interned
   // by its entry instances.
   private readonly interned = new Map<string, Stack>()
@@ -101,7 +101,7 @@ export class SubstitutionResolver {
   private readonly active = new Set<string>()
   /** §10.3 and §10.4: what the resolve may build (read by the limit probes). */
   readonly limits: Limits
-  private readonly useEnv: boolean
+  private readonly env: Environment | undefined // undefined: not looked up
   // J7 (§5.3): > 0 while find descends again from the root through a kept stack.
   private raw = 0
   // J1 (v5): set when Lightbend's peek gave up in the current descent (child).
@@ -111,10 +111,10 @@ export class SubstitutionResolver {
   constructor(
     private readonly root: Obj,
     private readonly opts: ResolveOptions,
-    written?: readonly Obj[],
+    private readonly written?: readonly Obj[],
   ) {
     this.limits = new Limits(root, opts.originDescription, written)
-    this.useEnv = opts.useSystemEnvironment !== false
+    this.env = opts.useSystemEnvironment !== false ? new Environment(opts.env) : undefined
     this.allowUnresolved = opts.allowUnresolved === true
   }
 
@@ -201,6 +201,7 @@ export class SubstitutionResolver {
         if (rs.length === 0) continue
       }
       folded.add(rs)
+      if (merged !== undefined && merged.length + rs.length > 2) this.limits.stackGrows(merged.length + rs.length, slot.path)
       if (merged === undefined) {
         merged = rs
         owned = false
@@ -214,7 +215,7 @@ export class SubstitutionResolver {
       ) {
         // F5 object over object: one overlay per walk, extended in place.
         if (merged[0] !== own) {
-          own = new Overlay([merged[0]])
+          own = new Overlay([merged[0]], this.limits)
           merged = [own]
           owned = true
         }
@@ -232,23 +233,22 @@ export class SubstitutionResolver {
           if (x instanceof Unresolved) hasUnresolved = true
         }
       } else {
-        merged = fallback(merged, rs, true)
+        merged = fallback(merged, rs, this.limits)
         owned = false
         hasUnresolved = merged.some((x) => x instanceof Unresolved) // one entry on each side: short
       }
     }
     if (merged === undefined) return MISSING
+    if (merged.length > 1) this.limits.stack(merged.length, slot.path)
     let result: Val
     if (merged.length === 1) {
       result = merged[0]!
     } else if (restrict !== undefined) {
-      if (hasUnresolved) this.limits.keptStack(merged.length, slot.path) // else only not resolved yet
       result = new Partial(merged)
     } else {
       // Unrestricted, entries stay apart only when one is unresolved
       // (allowUnresolved): the stack stays unresolved, with every entry it
       // kept.
-      this.limits.keptStack(merged.length, slot.path)
       const top = merged.find((x): x is Unresolved => x instanceof Unresolved)
       result = new Unresolved(top?.value, undefined, merged)
     }
@@ -263,6 +263,7 @@ export class SubstitutionResolver {
     if (v instanceof Scalar) return v
     if (v instanceof Lst) {
       if (restrict !== undefined) return v // §3.4: a list is returned unchanged
+      if (v.built && isResolved(v)) return v // again would only copy it
       const items: Val[] = []
       for (const item of v.items) {
         const r: Result = item instanceof Scalar ? item : yield this.resolveValue(item, view, undefined)
@@ -279,17 +280,28 @@ export class SubstitutionResolver {
     throw new ResolveError(`internal: cannot resolve ${v.constructor.name}`, '', 0, 0)
   }
 
+  /**
+   * `o` holds what resolving it would give. That is asked of a document's
+   * object only for resolveWith, where replace.ts puts one object of the
+   * source in many places.
+   */
+  private *resolvedAlready(o: Obj): Task<boolean> {
+    if (o.constructor === Obj && !o.final && this.written === undefined) return false
+    return (yield o.resolvedTask()) as boolean
+  }
+
   private *resolveObj(o: Obj, view: View, restrict: Restriction | undefined): Task<Obj> {
     if (restrict === undefined) {
       // §3.6: every key in order; an EMPTY slot is absent (§4.3), a missing
       // value is omitted.
+      if ((yield* this.resolvedAlready(o)) as boolean) return finalObj(o.fields, o.flag) // its fields are shared, not copied again
       const out = new Map<string, Slot>()
       for (const [k, s] of o.fields) {
         if (this.stackOf(s, view) instanceof Empty) continue
         const r: Result = yield this.valueOf(s, view, undefined)
         if (!(r instanceof Missing)) out.set(k, new Slot(k, entries(r), s.pathSource))
       }
-      return new Obj(out, o.flag)
+      return finalObj(out, o.flag)
     }
     const res = (yield* this.resolveObjRestricted(o, view, restrict)) as Obj
     return this.dropEmpty(res, view, restrict.head)
@@ -413,8 +425,10 @@ export class SubstitutionResolver {
       // one, as Lightbend flattens nested concatenations: its known pieces
       // (joined as far as they went) then meet their new neighbours.
       if (r instanceof Unresolved && r.pieces !== undefined) {
+        const more = r.weighed ?? r.pieces
+        this.limits.keptGrows(weighed.length + more.length, c)
         for (const q of r.pieces) resolved.push(q)
-        for (const q of r.weighed ?? r.pieces) weighed.push(q)
+        for (const q of more) weighed.push(q)
       } else {
         resolved.push(r)
         weighed.push(r)
@@ -448,7 +462,7 @@ export class SubstitutionResolver {
       let pending = false // prev is a pending merge
       const endRun = (): void => {
         if (run.length > 1) {
-          const joined = consolidate(run, false, c.line, c.col)
+          const joined = consolidate(run, this.limits, c.line, c.col)
           if (joined.length !== 1) throw new ResolveError('internal: concatenation did not join', '', c.line, c.col)
           pieces.push(joined[0]!)
           prev = joined[0]!
@@ -484,7 +498,7 @@ export class SubstitutionResolver {
       result = new Unresolved(c, pieces, undefined, weighed)
     } else if (resolved.length > 0) {
       this.limits.joined(resolved, c) // §10.3, §10.4: charged before the join
-      const joined = consolidate(resolved, false, c.line, c.col)
+      const joined = consolidate(resolved, this.limits, c.line, c.col)
       if (joined.length !== 1) throw new ResolveError('internal: concatenation did not join', '', c.line, c.col)
       result = joined[0]!
     }
@@ -505,10 +519,11 @@ export class SubstitutionResolver {
    * [LB 1.4.10 ConfigDelayedMergeObject.attemptPeekWithPartialResolve]. A
    * stack whose top entry is not an object is not an object: not found.
    */
-  private static child(v: Val, key: string, parent: PathSource, requested: Path): Slot | typeof GAVE_UP | undefined {
+  private child(v: Val, key: string, parent: PathSource, requested: Path): Slot | typeof GAVE_UP | undefined {
     if (v instanceof Obj) return v.getField(key)
     if (v instanceof Partial) {
       let st: Stack | undefined
+      let merged = false
       for (let i = 0; i < v.stack.length; i++) {
         const layer = v.stack[i]!
         if (!(layer instanceof Obj)) {
@@ -527,10 +542,17 @@ export class SubstitutionResolver {
         }
         const f = layer.getField(key)
         if (f === undefined) continue
-        st = st === undefined ? f.stack : fallback(st, f.stack, true)
+        if (st === undefined) st = f.stack
+        else {
+          this.limits.room(st.length + f.stack.length)
+          st = fallback(st, f.stack, this.limits)
+          merged = true
+        }
         if (stackIgnoresFallbacks(st)) break // cut (W1): nothing below can contribute
       }
-      return st === undefined ? undefined : new Slot(key, st, () => [...pathOf(parent), key], true)
+      if (st === undefined) return undefined
+      if (merged) this.limits.mergedField(st.length)
+      return new Slot(key, st, () => [...pathOf(parent), key], true)
     }
     return undefined
   }
@@ -594,7 +616,7 @@ export class SubstitutionResolver {
         }
       }
       if (v instanceof Missing) return { slot: undefined, empty: undefined }
-      const nxt = SubstitutionResolver.child(v, path[j + 1]!, slot.pathSource, path)
+      const nxt = this.child(v, path[j + 1]!, slot.pathSource, path)
       if (nxt === GAVE_UP) {
         this.peekGaveUp = true
         return { slot: undefined, empty: undefined }
@@ -655,7 +677,7 @@ export class SubstitutionResolver {
       // §5.4: what find memoized is kept if the leaf's resolution re-enters.
       mark = this.memo.mark()
       if (slot === undefined) {
-        const env = this.useEnv ? fromEnv(this.opts.env, s) : undefined // step 3
+        const env = this.env?.lookup(s) // step 3
         if (env !== undefined) r = env
         else if (empty !== undefined) throw new ReEntry('empty', undefined, empty) // §6.2 (b)
         else r = this.undefinedSubst(s) // step 4
@@ -760,7 +782,7 @@ export class SubstitutionResolver {
   /** §7.2 step 4: nothing found anywhere. */
   private undefinedSubst(s: Subst): Result {
     if (s.optional) return MISSING
-    if (s.listSuffix && this.useEnv) {
+    if (s.listSuffix && this.env !== undefined) {
       const base = s.path.join('.')
       throw this.error(s, 'could not resolve substitution', `(no environment variables ${base}_0, ${base}_1, … set)`)
     }
@@ -773,6 +795,13 @@ export class SubstitutionResolver {
     const origin = this.opts.originDescription ? `${this.opts.originDescription}: ` : ''
     return new ResolveError(`${origin}${what}: \${${key}}${detail ? ` ${detail}` : ''}`, key, s.line, s.col)
   }
+}
+
+/** The result of an unrestricted resolve of an object. */
+function finalObj(fields: Map<string, Slot>, flag: boolean): Obj {
+  const o = new Obj(fields, flag)
+  o.final = true
+  return o
 }
 
 /** A walk's result as stack entries: a multi-entry result (a partial stack, or an unresolved one) gives its entries. */

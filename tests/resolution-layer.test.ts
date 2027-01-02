@@ -17,6 +17,7 @@ import { Substituted } from '../src/internal/resolver/substituted.js'
 import { run } from '../src/internal/resolver/task.js'
 import { SubstitutionResolver } from '../src/internal/resolver/substitution-resolver.js'
 import { Lst, Obj, Patch, Scalar, Slot, Subst, UnresolvedKeys, type Val, inert } from '../src/internal/resolver/values.js'
+import { UNMETERED, overlayOf } from './_helpers/unmetered.js'
 
 const D = '$'
 const load = (src: string): unknown => parse(src, { env: {} }).toObject()
@@ -95,26 +96,26 @@ describe('§10.2 lazy objects', () => {
     Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${i}`, [scalar(String(i))]]))
 
   it('an overlay answers "resolved" from the unresolved keys only', () => {
-    const overlay = new Overlay([obj({ u: [new Subst(['nope'], true)] }), obj(wide(100))])
+    const overlay = overlayOf([obj({ u: [new Subst(['nope'], true)] }), obj(wide(100))])
     expect(overlay.isResolved()).toBe(false)
     expect(overlay.fieldsBuilt).toBe(false)
   })
   it('an overlay of resolved layers is resolved; a layer met twice is looked at once', () => {
     const pending = obj({ u: [new Subst(['nope'], true)] })
     const resolved = obj(wide(3))
-    expect(new Overlay([resolved, obj(wide(2))]).isResolved()).toBe(true)
-    const twice = new Overlay([pending, pending, resolved])
+    expect(overlayOf([resolved, obj(wide(2))]).isResolved()).toBe(true)
+    const twice = overlayOf([pending, pending, resolved])
     expect([...twice.unresolvedKeys()]).toEqual(['u'])
   })
   it('a key resolved in the top layer hides an unresolved one below it (F2)', () => {
-    const overlay = new Overlay([obj({ u: [scalar('1')] }), obj({ u: [new Subst(['nope'], true)] })])
+    const overlay = overlayOf([obj({ u: [scalar('1')] }), obj({ u: [new Subst(['nope'], true)] })])
     expect(overlay.isResolved()).toBe(true)
   })
   it('an overlay carries ignored fallbacks exactly (the fold can flag a child, F6)', () => {
     const top = obj({ c: [obj({ x: [scalar('1')] })] })
     const below = obj({ c: [scalar('5')] })
-    expect(new Overlay([top, below]).carries()).toBe(true)
-    expect(new Overlay([top, obj({})]).carries()).toBe(false)
+    expect(overlayOf([top, below]).carries()).toBe(true)
+    expect(overlayOf([top, obj({})]).carries()).toBe(false)
   })
   it('a patch answers "resolved" and "carries" from its base and the one key', () => {
     const rest = wide(99)
@@ -131,7 +132,7 @@ describe('§10.2 lazy objects', () => {
   })
   it('answers are cached, and keys unresolved in several layers are merged once', () => {
     const u = (): Val[] => [new Subst(['nope'], true)]
-    const overlay = new Overlay([obj({ u: u(), v: u() }), obj({ u: u() }), obj({}, true)])
+    const overlay = overlayOf([obj({ u: u(), v: u() }), obj({ u: u() }), obj({}, true)])
     expect([...overlay.unresolvedKeys()]).toEqual(['u', 'v'])
     expect(overlay.isResolved()).toBe(false)
     expect(overlay.isResolved()).toBe(false)
@@ -152,9 +153,9 @@ describe('§10.2 lazy objects', () => {
     expect([...plain.unresolvedKeys()]).toEqual(['b'])
   })
   it('a lazy object inside a plain one answers "resolved" for itself', () => {
-    const lazy = new Overlay([obj({ u: [new Subst(['nope'], true)] })])
+    const lazy = overlayOf([obj({ u: [new Subst(['nope'], true)] })])
     expect(obj({ a: [lazy] }).isResolved()).toBe(false)
-    expect(obj({ a: [new Overlay([obj({ x: [scalar('1')] })])] }).isResolved()).toBe(true)
+    expect(obj({ a: [overlayOf([obj({ x: [scalar('1')] })])] }).isResolved()).toBe(true)
   })
   it('a slot reads its pending tops (parse-time appends) on top of its stack', () => {
     const slot = new Slot('a', [scalar('1')], ['a'])
@@ -174,15 +175,15 @@ describe('§10.2 lazy objects', () => {
   it('an overlay answers "carries" from the widest layer\'s carrying keys and the other layers\' keys', () => {
     const flagged = new Obj(new Map([['x', new Slot('x', [scalar('1')], ['x'])]]), true)
     const widest = obj({ ...wide(100), c: [flagged] })
-    const overlay = new Overlay([obj({ u: [new Subst(['nope'], true)] }), widest])
+    const overlay = overlayOf([obj({ u: [new Subst(['nope'], true)] }), widest])
     expect(overlay.carries()).toBe(true)
     expect(overlay.carryingKeys()).toEqual(['c'])
     expect(overlay.fieldsBuilt).toBe(false)
     // A key in a narrower layer is merged and looked at: the fold flags it (F6).
-    const folded = new Overlay([obj({ k1: [obj({ y: [scalar('2')] })] }), obj(wide(100))])
+    const folded = overlayOf([obj({ k1: [obj({ y: [scalar('2')] })] }), obj(wide(100))])
     expect(folded.carryingKeys()).toEqual(['k1'])
     expect(folded.fieldsBuilt).toBe(false)
-    expect(new Overlay([obj({ u: [new Subst(['nope'], true)] }), obj(wide(100))]).carries()).toBe(false)
+    expect(overlayOf([obj({ u: [new Subst(['nope'], true)] }), obj(wide(100))]).carries()).toBe(false)
   })
   it('a §5.5 wrapper lists and counts its base\'s keys', () => {
     const base = obj(wide(3))
@@ -205,15 +206,15 @@ describe('§10.2 lazy objects', () => {
   })
   // §10.2 item 6: an overlay lists its keys once, through wrappers.
   it('a nested overlay walked first keeps its keys as a prefix of the outer list', () => {
-    const inner = new Overlay([obj({ b: [scalar('1')] }), obj({ a: [scalar('1')] })])
-    const outer = new Overlay([obj({ c: [scalar('1')] }), inner])
+    const inner = overlayOf([obj({ b: [scalar('1')] }), obj({ a: [scalar('1')] })])
+    const outer = overlayOf([obj({ c: [scalar('1')] }), inner])
     expect(outer.fieldKeys()).toEqual(['a', 'b', 'c'])
     expect(outer.fieldKeys()).toBe(outer.fieldKeys()) // listed once
     expect(inner.fieldKeys()).toEqual(['a', 'b'])
     expect(outer.nkeys()).toBe(3)
     expect(inner.fieldsBuilt || outer.fieldsBuilt).toBe(false)
     // A nested overlay whose keys are known is not walked again.
-    const again = new Overlay([obj({ d: [scalar('1')] }), inner, inner])
+    const again = overlayOf([obj({ d: [scalar('1')] }), inner, inner])
     expect(again.fieldKeys()).toEqual(['a', 'b', 'd'])
   })
   it('a plain object answers a field read and "resolved" as tasks too', () => {
@@ -260,7 +261,7 @@ describe('§10.2 lazy objects', () => {
     expect(() => [...failing.keys()]).toThrow(boom)
   })
   it('an unflagged object over a scalar is flagged once resolved (F6)', () => {
-    const merged = fallback([obj({ x: [scalar('1')] })], [scalar('5')], true)
+    const merged = fallback([obj({ x: [scalar('1')] })], [scalar('5')], UNMETERED)
     expect(merged).toHaveLength(1)
     expect((merged[0] as Obj).flag).toBe(true)
   })

@@ -17,8 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unit, and a string or a key adds one unit per 16 bytes. Past that, resolving
   throws a `ResolutionLimitError`. An ordinary config stays far below the
   limit, and what the document and its includes write out themselves does not
-  count. If a config is affected, write the repeated value out, or load its
-  parts as separate configs.
+  count. What is put together on the way is limited too, such as the merges of
+  objects that references copied. If a config is affected, write the repeated
+  value out, or load its parts as separate configs.
 
   This replaces the limit of 5,000,000 objects and lists in a resolved value
   ([#250](https://github.com/o3co/ts.hocon/issues/250)). The message still says

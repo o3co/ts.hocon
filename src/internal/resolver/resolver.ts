@@ -65,11 +65,11 @@ export async function buildTreeAsync(ast: AstNode, opts: ResolveOptions): Promis
  * may hold {@link Placeholder} values.
  */
 export function resolveTree(tree: Tree, opts: ResolveOptions): HoconObject {
-  return resolveWritten(tree, opts, [tree])
+  return resolveWritten(tree, opts)
 }
 
-/** {@link resolveTree} of a tree made from what the caller wrote (§10.4 measures that). */
-function resolveWritten(tree: Tree, opts: ResolveOptions, written: readonly Tree[]): HoconObject {
+/** {@link resolveTree}, of a tree made from what the caller wrote when `written` is given (§10.4 measures that). */
+function resolveWritten(tree: Tree, opts: ResolveOptions, written?: readonly Tree[]): HoconObject {
   return named(opts.originDescription, () => toHocon(new SubstitutionResolver(tree, opts, written).resolve()) as HoconObject)
 }
 
@@ -122,7 +122,7 @@ export function containsPlaceholders(tree: Tree): boolean {
  * §2.1 rules, with the receiver's keys first at every merged level.
  */
 export function withFallbackTree(receiver: Tree, fallbackTree: Tree): Tree {
-  const top = fallback([receiver], [fallbackTree], false, true)[0] as Obj
+  const top = fallback([receiver], [fallbackTree], undefined, true)[0] as Obj
   freeze(top)
   return top
 }
